@@ -1,4 +1,4 @@
-import { DEFAULT_OPTIONS, planEdit, planStats, RECIPES, type PlanMedia, type PlanOptions, type Recipe } from '../src/engine/autoEdit';
+import { beatTime, DEFAULT_OPTIONS, planEdit, planStats, RECIPES, type PlanMedia, type PlanOptions, type Recipe } from '../src/engine/autoEdit';
 import type { MusicInfo } from '../src/engine/musicAnalysis';
 import type { MediaInfo } from '../src/engine/mediaAnalysis';
 import { SPEED_VARIANTS } from '../src/engine/speedRamp';
@@ -26,6 +26,22 @@ const withOptions = (settings: PlanOptions, seed = 42, recipe: Recipe = RECIPES.
 const plan = planEdit(input);
 
 ok(JSON.stringify(plan) === JSON.stringify(planEdit(input)), '相同種子結果固定');
+ok(beatTime(beats, 1.5) === (beats[1].t + beats[2].t) / 2, '半拍時間線性插值');
+ok(Math.abs(beatTime(beats, 127.5) - (beats[127].t + (beats[127].t - beats[126].t) / 2)) < 1e-9, '最後一拍後線性外插');
+const variedShots = planEdit({ ...input, seeds: { ...plan.seeds, shots: plan.seeds.shots + 1 } });
+const variedTr = planEdit({ ...input, seeds: { ...plan.seeds, tr: plan.seeds.tr + 1 } });
+ok(JSON.stringify(variedShots.shots.map((s) => [s.b0, s.b1])) === JSON.stringify(plan.shots.map((s) => [s.b0, s.b1])) &&
+  JSON.stringify(variedShots.shots.map((s) => s.transition)) === JSON.stringify(plan.shots.map((s) => s.transition)) &&
+  JSON.stringify(variedShots.overlays.map((o) => [o.b0, o.b1])) === JSON.stringify(plan.overlays.map((o) => [o.b0, o.b1])), '換素材種子不改切點、轉場、特效時間');
+ok(JSON.stringify(variedTr.shots.map((s) => [s.b0, s.b1, s.mediaId])) ===
+  JSON.stringify(plan.shots.map((s) => [s.b0, s.b1, s.mediaId])), '換轉場種子不改切點和素材');
+const layered = options({ speed: { variants: ['hitRamp', 'beatPulse'], per32: 4, intensity: 0.5 },
+  rules: [{ id: 'zoom', moduleId: 'fx-zoompulse', when: 'section', levels: [0, 1, 2], chance: 1, group: 'zoom', hit: false },
+    { id: 'hit', moduleId: 'fx-flash', when: 'accent', levels: [0, 1, 2], chance: 1, group: 'flash', hit: true }] });
+const layeredPlan = planEdit({ ...input, options: layered, seeds: plan.seeds });
+const layeredOther = planEdit({ ...input, options: layered, seeds: { ...plan.seeds, shots: plan.seeds.shots + 1 } });
+ok(JSON.stringify(layeredPlan.overlays.map((o) => [o.b0, o.b1, o.moduleId])) ===
+  JSON.stringify(layeredOther.overlays.map((o) => [o.b0, o.b1, o.moduleId])), '換素材種子不改變速規則的特效時間');
 ok(JSON.stringify(plan) !== JSON.stringify(planEdit({ ...input, seed: 43 })), '不同種子結果不同');
 ok(plan.shots[0].b0 === 0 && plan.shots.at(-1)?.b1 === 128 && plan.shots.every((s, i) => i === 0 || s.b0 === plan.shots[i - 1].b1), '鏡頭連續覆蓋範圍');
 ok(plan.shots.every((s, i) => i === 0 || s.mediaId !== plan.shots[i - 1].mediaId), '素材不連續重複');
@@ -49,9 +65,23 @@ ok(plan.overlays.every((o, i) => i === 0 || plan.overlays[i - 1].b1 <= o.b0) && 
 ok(planEdit({ ...input, media: [] }).shots.length === 0, '無素材無鏡頭');
 ok(planEdit({ ...input, media: media.slice(0, 1) }).shots.length > 1, '單一素材仍可排片');
 const shortVideo = planEdit({ ...input, media: [{ id: 'short', kind: 'video', duration: 1.1 }] });
-ok(shortVideo.shots.every((s) => s.in + (s.b1 - s.b0) * 60 / 128 <= 1.1 + 1e-6), '短影片不超界');
+ok(shortVideo.shots.some((s) => (s.b1 - s.b0) * 60 / 128 > 1.1 && s.in === 0), '短影片保留鏡頭並從開頭播放');
+const fitVideo = planEdit({ ...input, media: [{ id: 'short', kind: 'video', duration: 0.1 }, { id: 'fit', kind: 'video', duration: 20 }] });
+ok(fitVideo.shots[0].mediaId === 'fit', '優先選長度足夠的影片');
 const ranged = planEdit({ ...input, range: [16, 96] });
 ok(ranged.shots[0].b0 === 16 && ranged.shots.at(-1)?.b1 === 96, '指定範圍連續');
+const fractional = planEdit({ ...input, range: [1.5, 9.5] });
+ok(fractional.shots[0].b0 === 1.5 && fractional.shots.at(-1)?.b1 === 9.5, '小數拍範圍保留');
+const boardCuts = [{ b: 5.5, pin: true as const }, { b: 17.25 }, { b: 48.5 }];
+const boardInput = { ...input, board: { cuts: boardCuts, keepCuts: true, shots: [{ b0: 5.5, mediaId: 'a', in: 3 }] } };
+const boardPlan = planEdit(boardInput);
+ok(JSON.stringify(boardPlan.shots.map((s) => s.b0)) === JSON.stringify([0, 5.5, 17.25, 48.5]), '保留切點精確重現 board');
+const pinnedA = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });
+const pinnedB = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, seeds: { ...pinnedA.seeds, cuts: pinnedA.seeds.cuts + 1 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });
+ok(pinnedA.shots.some((s) => s.b0 === 5.5) && pinnedB.shots.some((s) => s.b0 === 5.5) &&
+  JSON.stringify(pinnedA.shots.map((s) => s.b0)) !== JSON.stringify(pinnedB.shots.map((s) => s.b0)), '固定切點保留，重抽切點改變其他鏡頭');
+ok(boardPlan.shots.find((s) => s.b0 === 5.5)?.mediaId === 'a' && boardPlan.shots.find((s) => s.b0 === 5.5)?.in === 3, '固定鏡頭素材與起點');
+ok(JSON.stringify(boardPlan) === JSON.stringify(planEdit(boardInput)), '相同 board 與種子產生相同 JSON');
 
 // 輪流隨機：每輪每個素材用一次；同一支影片的片段盡量分開
 {

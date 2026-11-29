@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { $t } from '../i18n';
-import { audioBufferPeak, fadeGain, getAudioBuffer, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
+import { audioBufferPeak, fadeGain, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
+import { audioLocalTime, audioSourceEnd, audioSourceTime } from '../engine/audioFx';
 import { evalKeys } from '../engine/keyframes';
-import { detectNotes, hzToMidi, midiName, type Note } from '../engine/pitchNotes';
+import { hzToMidi, midiName, type Note } from '../engine/pitchNotes';
 import { uid, useStore, type AudioClip } from '../store';
 import { dragPan } from './middlePan';
 import { useLayout } from './uiStore';
@@ -28,6 +29,7 @@ const SPAN_MAX = M_MAX - M_MIN;
 /** 音量包絡每格幾秒（音符塊的粗細） */
 const ENV_STEP = 0.005;
 const BLACK = new Set([1, 3, 6, 8, 10]);
+const EMPTY_NOTES: Note[] = [];
 const isBlack = (m: number) => BLACK.has(((Math.round(m) % 12) + 12) % 12);
 
 const regionFor = (a: AudioClip, note: Note) => a.regions?.find((r) => r.a < a.in + note.b && r.b > a.in + note.a);
@@ -60,7 +62,7 @@ export function AudioWave({ id }: { id: string }) {
   const [size, setSize] = useState({ w: 0, h: 0 });
   const dur = a?.duration ?? 0;
   const rate = a?.rate ?? 1;
-  const sourceEnd = a ? a.in + a.duration * rate : 0;
+  const sourceEnd = a ? Math.round(audioSourceEnd(a) * 1e6) / 1e6 : 0;
   // 輸出的聲道：立體聲 / 對調 = 兩條（各自是哪個素材聲道），其他 = 一條
   const stereoSrc = (buf?.numberOfChannels ?? 2) > 1;
   const lanes: { label: string; src: number[]; side: -1 | 0 | 1 }[] = !stereoSrc ? [{ label: '', src: [0], side: 0 }]
@@ -82,7 +84,7 @@ export function AudioWave({ id }: { id: string }) {
   const bar = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
 
-  const notes = useMemo(() => (analysis ? detectNotes(analysis.f0, analysis.hop, analysis.sr) : []), [analysis]);
+  const notes = analysis?.notes ?? EMPTY_NOTES;
   // 音量包絡（各聲道取最大，整段正規化到 0~1）：音符塊的粗細、下面的波形都用它
   const env = useMemo(() => {
     if (!buf || !a) return null;
@@ -105,7 +107,7 @@ export function AudioWave({ id }: { id: string }) {
     return out;
   }, [buf, a?.in, sourceEnd]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { setView([0, dur]); setSelected(new Set()); }, [id, dur]);
+  useEffect(() => { setView([0, dur]); setSelected(new Set()); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setSelected(new Set()), [notes]);
   useEffect(() => {
     setBuf(null);
@@ -146,13 +148,14 @@ export function AudioWave({ id }: { id: string }) {
   const ph = Math.max(1, size.h - RULER - WAVE); // 音高區的高度
   const pw = Math.max(1, size.w - AXIS);
   const xOf = (t: number) => AXIS + ((t - view[0]) / Math.max(1e-6, view[1] - view[0])) * pw;
+  const noteTime = (source: number) => a ? audioLocalTime(a, a.in + source) : source / rate;
   const yOf = (m: number) => RULER + ((pv[1] - m) / (pv[1] - pv[0])) * ph;
   const rowH = ph / (pv[1] - pv[0]);
   const shiftOf = (note: Note) => (a?.pitch ?? 0) + (a ? (regionFor(a, note)?.pitch ?? 0) : 0);
   const inPitch = (y: number) => y >= RULER && y < RULER + ph;
   const hit = (x: number, y: number) => {
     if (x < AXIS || !inPitch(y)) return -1;
-    return notes.findIndex((n) => x >= xOf(n.a / rate) && x <= xOf(n.b / rate) && Math.abs(y - yOf(n.midi + shiftOf(n))) <= Math.max(6, rowH * 0.5));
+    return notes.findIndex((n) => x >= xOf(noteTime(n.a)) && x <= xOf(noteTime(n.b)) && Math.abs(y - yOf(n.midi + shiftOf(n))) <= Math.max(6, rowH * 0.5));
   };
 
   /** 一次改好幾個音符的音調（null = 還原）；整批一次寫進去 */
@@ -165,12 +168,13 @@ export function AudioWave({ id }: { id: string }) {
       const old = regions.find((r) => r.a < last && r.b > first);
       regions = regions.filter((r) => r.b <= first || r.a >= last);
       if (pitch !== null && Math.abs(pitch) > 0.005) regions.push({ ...old, id: old?.id ?? uid(), a: first, b: last, pitch });
+      else if (old?.stretch && Math.abs(old.stretch - 1) > 1e-3) regions.push({ ...old, pitch: undefined });
     }
     useStore.getState().updateAudio(id, { regions: [...regions].sort((x, y) => x.a - y.a) });
   };
   const pitchOf = (note: Note) => (a ? (regionFor(a, note)?.pitch ?? 0) : 0);
   /** 音符塊在畫面上的範圍（框選用） */
-  const boxOf = (n: Note) => { const yc = yOf(n.midi + shiftOf(n)); return { x0: xOf(n.a / rate), x1: xOf(n.b / rate), y0: yc - rowH * 0.5, y1: yc + rowH * 0.5 }; };
+  const boxOf = (n: Note) => { const yc = yOf(n.midi + shiftOf(n)); return { x0: xOf(noteTime(n.a)), x1: xOf(noteTime(n.b)), y0: yc - rowH * 0.5, y1: yc + rowH * 0.5 }; };
 
   // ── 滾輪：水平照時間軸規則；在鍵盤上 = 垂直 ──
   useEffect(() => {
@@ -258,7 +262,7 @@ export function AudioWave({ id }: { id: string }) {
         ctx.beginPath();
         let on = false;
         for (let i = 0; i < analysis.f0.length; i++) {
-          const hz = analysis.f0[i], srcT = srcAt(i), t = srcT / rate;
+          const hz = analysis.f0[i], srcT = srcAt(i), t = noteTime(srcT);
           const sh = hz ? pick(srcT) : null;
           if (sh === null || t < v0 - 0.05 || t > v1 + 0.05) { on = false; continue; }
           const x = xOf(t), y = yOf(hzToMidi(hz) + sh);
@@ -273,7 +277,7 @@ export function AudioWave({ id }: { id: string }) {
 
       // 音符塊：粗細跟著音量（像 Melodyne 的 blob）
       notes.forEach((note, i) => {
-        const x0 = xOf(note.a / rate), x1 = xOf(note.b / rate);
+        const x0 = xOf(noteTime(note.a)), x1 = xOf(noteTime(note.b));
         if (x1 < AXIS || x0 > w) return;
         const edited = !!regionFor(a, note)?.pitch;
         const yc = yOf(note.midi + shiftOf(note));
@@ -293,10 +297,15 @@ export function AudioWave({ id }: { id: string }) {
           ctx.lineTo(x0 + ((x1 - x0) * s) / steps, yc + half(k));
         }
         ctx.closePath();
-        ctx.globalAlpha = edited ? 0.85 : 0.5;
+        ctx.globalAlpha = note.voiced === false ? 0.28 : edited ? 0.85 : 0.5;
         ctx.fillStyle = edited ? accent : text;
         ctx.fill();
         if (selected.has(i)) { ctx.globalAlpha = 1; ctx.strokeStyle = accentBright; ctx.lineWidth = 1.5; ctx.stroke(); }
+        if (x1 - x0 > 18) {
+          ctx.globalAlpha = 0.8; ctx.fillStyle = edited ? accentBright : muted;
+          ctx.fillRect(x0 + 3, yc - 5, 2, 10);
+          ctx.fillRect(x1 - 5, yc - 5, 2, 10);
+        }
       });
       // 改過的音符：變調後的曲線
       ctx.globalAlpha = 1; ctx.lineWidth = 1.5; ctx.strokeStyle = accentBright;
@@ -356,7 +365,13 @@ export function AudioWave({ id }: { id: string }) {
       }
       ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
       lanes.forEach((lane, li) => {
-        const levels = waveformLevels(lane.src.map((k) => chans[Math.min(k, chans.length - 1)]), buf.sampleRate, a.in + v0 * rate, span * rate, pw, peak);
+        const levels = a.regions?.some((r) => r.stretch && r.stretch !== 1)
+          ? Array.from({ length: pw }, (_, x) => {
+            const srcT = audioSourceTime(a, v0 + (x / pw) * span, sourceEnd);
+            const srcEnd = audioSourceTime(a, v0 + ((x + 1) / pw) * span, sourceEnd);
+            return waveformLevels(lane.src.map((k) => chans[Math.min(k, chans.length - 1)]), buf.sampleRate, srcT, srcEnd - srcT, 1, peak)[0];
+          })
+          : waveformLevels(lane.src.map((k) => chans[Math.min(k, chans.length - 1)]), buf.sampleRate, a.in + v0 * rate, span * rate, pw, peak);
         const mid = wy + 3 + LANE * li + LANE / 2, amp = LANE / 2 - 2;
         if (li) { ctx.fillStyle = line; ctx.globalAlpha = 0.6; ctx.fillRect(AXIS, wy + 3 + LANE * li, w - AXIS, 1); ctx.globalAlpha = 1; }
         ctx.fillStyle = wave;
@@ -399,6 +414,14 @@ export function AudioWave({ id }: { id: string }) {
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);
   };
+  const edgeOf = (index: number, x: number): 'left' | 'right' | null => {
+    if (index < 0) return null;
+    const note = notes[index], x0 = xOf(noteTime(note.a)), x1 = xOf(noteTime(note.b));
+    if (x1 - x0 < 18) return null;
+    if (Math.abs(x - x0) <= 7) return 'left';
+    if (Math.abs(x - x1) <= 7) return 'right';
+    return null;
+  };
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
@@ -416,6 +439,29 @@ export function AudioWave({ id }: { id: string }) {
     const index = hit(x, y);
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (index >= 0) {
+      const edge = !additive && edgeOf(index, x);
+      if (edge) {
+        const note = notes[index], first = a.in + note.a, last = a.in + note.b;
+        const old = regionFor(a, note);
+        const initial = old?.stretch ?? 1;
+        const width = Math.max(1, r.width - AXIS), seconds = v[1] - v[0];
+        const startX = e.clientX;
+        setSelected(new Set([index]));
+        holdAudioProcessing(true);
+        return listen(el, e.pointerId, (ev) => {
+          const delta = (ev.clientX - startX) * seconds / width * (edge === 'right' ? 1 : -1);
+          const next = Math.max(0.1, Math.min(8, initial + delta * rate / (note.b - note.a)));
+          useStore.getState().stretchAudioNote(id, first, last, next);
+          const updated = useStore.getState().audios.find((c) => c.id === id);
+          const applied = updated?.regions?.find((item) => Math.abs(item.a - first) < 1e-4 && Math.abs(item.b - last) < 1e-4)?.stretch ?? 1;
+          setLabel({ x: ev.clientX - r.left, y: ev.clientY - r.top, text: Math.abs(applied - next) < 0.005 ? `${applied.toFixed(2)}×` : $t('無法拉長') });
+          if (v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, useStore.getState().audios.find((c) => c.id === id)?.duration ?? dur]);
+        }, () => { setLabel(null); holdAudioProcessing(false); });
+      }
+      if (notes[index].voiced === false) {
+        setSelected(new Set([index]));
+        return;
+      }
       // Ctrl / Shift + 點：加入 / 移出選取；點選取中的音符 = 整組一起拖
       let sel = selected;
       if (additive) {
@@ -429,6 +475,7 @@ export function AudioWave({ id }: { id: string }) {
       }
       const group = [...sel].filter((k) => notes[k]).map((k) => ({ note: notes[k], start: pitchOf(notes[k]) }));
       const main = notes[index], y0 = e.clientY, start = pitchOf(main), base = main.midi + (a.pitch ?? 0);
+      holdAudioProcessing(true);
       return listen(el, e.pointerId, (ev) => {
         const raw = start + (y0 - ev.clientY) / rowH;
         // 對齊半音：以按住的那個音符為準，其他音符移一樣多
@@ -436,7 +483,7 @@ export function AudioWave({ id }: { id: string }) {
         const delta = pitch - start;
         writePitches(group.map((g) => ({ note: g.note, pitch: Math.max(-24, Math.min(24, g.start + delta)) })));
         setLabel({ x: ev.clientX - r.left, y: ev.clientY - r.top, text: `${midiName(base + pitch)} ${pitch >= 0 ? '+' : ''}${pitch.toFixed(ev.altKey ? 2 : 1)}${group.length > 1 ? ` · ${group.length}` : ''}` });
-      }, () => setLabel(null));
+      }, () => { setLabel(null); holdAudioProcessing(false); });
     }
     // 音高區的空白處：拖曳 = 框選音符（Ctrl / Shift = 加選）；沒拖動 = 移動播放頭、取消選取
     if (inPitch(y)) {
@@ -472,7 +519,8 @@ export function AudioWave({ id }: { id: string }) {
   const hover = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.buttons) return;
     const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    e.currentTarget.style.cursor = x < AXIS && inPitch(y) ? 'grab' : hit(x, y) >= 0 ? 'ns-resize' : 'crosshair';
+    const index = hit(x, y);
+    e.currentTarget.style.cursor = x < AXIS && inPitch(y) ? 'grab' : edgeOf(index, x) ? 'ew-resize' : index >= 0 && notes[index].voiced !== false ? 'ns-resize' : 'crosshair';
   };
   const dbl = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
@@ -487,7 +535,7 @@ export function AudioWave({ id }: { id: string }) {
       e.preventDefault(); e.stopPropagation();
       return setSelected(new Set(notes.map((_, k) => k)));
     }
-    const group = [...selected].filter((k) => notes[k]).map((k) => notes[k]);
+    const group = [...selected].filter((k) => notes[k]?.voiced !== false).map((k) => notes[k]);
     if (!group.length) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault(); e.stopPropagation();

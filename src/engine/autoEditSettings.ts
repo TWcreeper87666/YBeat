@@ -79,7 +79,17 @@ export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number }
 
 /** 要剪的歌：素材的 a..b 秒；chorus = 使用者標的副歌（歌的秒數，空 / 沒有 = 自動找）；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
-export interface AeSong { mediaId: string; a: number; b: number; chorus?: number[]; zones?: AeZone[] }
+export interface AeSong { mediaId: string; a: number; b: number; chorus?: number[]; zones?: AeZone[]; board?: AeBoard }
+
+export interface AeBoard {
+  /** 產生這一版時的歌（拍數）：不一樣 = 作廢 */
+  n: number;
+  seeds: { cuts: number; shots: number; tr: number; fx: number };
+  /** 所有切點（小數拍號，排序）；pin = 指定 */
+  cuts: { b: number; pin?: true }[];
+  /** 指定的鏡頭（用 b0 對應）：footage id，起點相對 footage（秒） */
+  shots: { b0: number; mediaId: string; in?: number }[];
+}
 
 /**
  * 分段：歌的 t0..t1 秒（吸附在拍上、不重疊）；沒寫的欄位 = 照風格。
@@ -195,7 +205,10 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
       myStyles: [],
       analysis: null,
       direction: null,
-      set: (p) => set(p),
+      set: (p) => set((state) => {
+        if (!p.song?.board || !state.song || songKey(p.song) === songKey(state.song)) return p;
+        return { ...p, song: { ...p.song, board: undefined } };
+      }),
       reset: () => set(DEFAULTS()),
     }),
     {

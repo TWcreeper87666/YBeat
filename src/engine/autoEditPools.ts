@@ -38,7 +38,7 @@ const FX_ACCENT: Record<string, Omit<AccentOpt, 'id'>> = {
 
 /** 不適合自動放的工具型特效（去背、遮罩、跟隨、調色…）：預設不勾 */
 export const ACCENT_OFF_BY_DEFAULT = new Set([
-  'fx-chromakey', 'fx-clipmask', 'fx-mosaic', 'fx-followzoom', 'fx-grade', 'fx-entrance', 'fx-outline', 'fx-kaleido', 'fx-mirror', 'fx-tilezoom', 'fx-hue', 'fx-matteoutline', 'fx-blur',
+  'fx-chromakey', 'fx-clipmask', 'fx-mosaic', 'fx-followzoom', 'fx-followpush', 'fx-grade', 'fx-entrance', 'fx-outline', 'fx-kaleido', 'fx-mirror', 'fx-tilezoom', 'fx-hue', 'fx-matteoutline', 'fx-blur',
 ]);
 
 export function transitionOpt(m: Module): TransitionOpt {

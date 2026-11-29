@@ -8,6 +8,7 @@ import { clipSource, plainSpeed } from './engine/remap';
 import { DEFAULT_TRANSFORM, EASES, normalizeScale, type EaseName, type Fit, type Transform } from './engine/transform';
 import { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, tracksFromOrder, visualRows, type TrackKind, type TrackState, type Tracks } from './engine/tracks';
 import { remapDriveTracks } from './engine/audioReact';
+import { audioLocalTime, audioShiftIn, audioSourceEnd, audioSourceTime, audioStretchDelta, linkedVideoKeys, retimeAudioKeys } from './engine/audioFx';
 export { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, tracksFromOrder, visualRows, type TrackKind, type TrackState, type Tracks };
 import { splitTiming, type FxTiming, type FxTrigger } from './engine/trigger';
 import { ANIM_PROPS, newKey, scaleKeyList, scaleKeyMap, splitKeys, type Ease, type Keyframe, type Keys } from './engine/keyframes';
@@ -106,6 +107,8 @@ export interface Clip extends ItemBase {
   in: number;
   /** keys：曲線模式（remap-curve）的素材時間曲線（片段內時間 → 素材時間，相對 in） */
   remap: { moduleId: string; params: ParamValues; keys?: Keyframe[] };
+  /** Video time curve generated from edits to its linked audio. */
+  audioWarp?: boolean;
   transitionIn: TransitionRef | null;
   /** 片段特效（由上往下依序套用） */
   effects?: ClipFx[];
@@ -280,6 +283,7 @@ interface State {
   addAudio(mediaId: string, start?: number, track?: number, range?: { in: number; duration: number }): void;
   updateClip(id: string, patch: Partial<Clip>): void;
   updateAudio(id: string, patch: Partial<AudioClip>): void;
+  stretchAudioNote(id: string, sourceA: number, sourceB: number, amount: number): void;
   addAnim(item: AnimItem): void;
   updateAnim(id: string, patch: Partial<AnimItem>): void;
   patchItems(patches: Record<string, Partial<AnyItem>>): void;
@@ -671,7 +675,7 @@ export const useStore = create<State>()(
         if (type === 'audio') {
           const a = it as AudioClip;
           const [ka, kb] = splitKeys(a.keys ?? {}, local);
-          return [{ ...a, duration: local, fadeOut: 0, keys: ka, regions: a.regions }, { ...a, id: uid(), start: t, duration: a.duration - local, in: a.in + local * (a.rate ?? 1), fadeIn: 0, keys: kb, regions: a.regions }];
+          return [{ ...a, duration: local, fadeOut: 0, keys: ka, regions: a.regions }, { ...a, id: uid(), start: t, duration: a.duration - local, in: audioSourceTime(a, local), fadeIn: 0, keys: kb, regions: a.regions }];
         }
         const f = it as FxItem;
         // 有觸發的方塊：關鍵影格是「每次觸發」的時間，兩半都照原樣保留；手動的 Hit 分到兩段
@@ -943,8 +947,43 @@ export const useStore = create<State>()(
           set({ audios: [...s.audios, a], selection: { type: 'audio', id: a.id }, selected: [keyOf('audio', a.id)], leftTab: 'editor' });
         },
 
-        updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.track) && !trackLocked(s, 'clip', patch.track ?? c.track) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
+        updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.track) && !trackLocked(s, 'clip', patch.track ?? c.track) ? { ...c, ...(c.locked ? unGeo(patch) : patch), ...(patch.remap ? { audioWarp: undefined } : {}) } : c)) })),
         updateAudio: (id, patch) => set((s) => ({ audios: s.audios.map((c) => (c.id === id && !trackLocked(s, 'audio', c.track) && !trackLocked(s, 'audio', patch.track ?? c.track) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
+        stretchAudioNote: (id, sourceA, sourceB, amount) => set((s) => {
+          const clip = s.audios.find((c) => c.id === id);
+          if (!clip || clip.locked || trackLocked(s, 'audio', clip.track) || sourceB - sourceA < 0.05) return {};
+          const regions = clip.regions ?? [];
+          const prior = regions.find((r) => Math.abs(r.a - sourceA) < 1e-4 && Math.abs(r.b - sourceB) < 1e-4);
+          if (regions.some((r) => r !== prior && r.a < sourceB && r.b > sourceA)) return {};
+          const region = prior ?? { id: uid(), a: sourceA, b: sourceB };
+          const nextStretch = Math.max(0.1, Math.min(8, amount));
+          const delta = audioStretchDelta(clip, region, nextStretch);
+          if (Math.abs(delta) < 1e-6) return {};
+          const end = clip.start + clip.duration;
+          const later = s.audios.filter((c) => c.id !== id && c.track === clip.track && c.start >= end - 1e-4);
+          if (later.some((c) => c.locked || c.start + delta < 0)) return {};
+          const from = audioLocalTime(clip, sourceA), to = audioLocalTime(clip, sourceB);
+          const changed = { ...region, stretch: nextStretch };
+          const nextRegions = [...regions.filter((r) => r !== prior), changed].sort((a, b) => a.a - b.a);
+          const shift = new Set(later.map((c) => c.id));
+          const video = clip.link ? s.clips.find((c) => c.link === clip.link && c.mediaId === clip.mediaId) : undefined;
+          const videoLater = video ? s.clips.filter((c) => c.id !== video.id && c.track === video.track && c.start >= video.start + video.duration - 1e-4) : [];
+          const animLater = video ? s.anims.filter((c) => c.track === video.track && c.start >= video.start + video.duration - 1e-4) : [];
+          if (video && (video.locked || trackLocked(s, 'clip', video.track) || Math.abs(video.start - clip.start) > 1e-4 || Math.abs(video.duration - clip.duration) > 1e-4 || Math.abs(video.in - clip.in) > 1e-4
+            || videoLater.some((c) => c.locked || c.start + delta < 0) || animLater.some((c) => c.locked || c.start + delta < 0))) return {};
+          if (video && (video.remap.moduleId === CURVE_ID ? !video.audioWarp
+            : video.remap.moduleId !== 'remap-none' && video.remap.moduleId !== 'remap-speed'
+              || Math.abs((plainSpeed(video, new Map(s.modules.map((m) => [m.id, m]))) ?? 0) - clip.rate) > 0.02)) return {};
+          const nextAudio = { ...clip, duration: clip.duration + delta, regions: nextRegions };
+          const videoShift = new Set(videoLater.map((c) => c.id));
+          const animShift = new Set(animLater.map((c) => c.id));
+          return { audios: s.audios.map((c) => c.id === id
+            ? { ...c, duration: c.duration + delta, regions: nextRegions, keys: retimeAudioKeys(c.keys, from, to, delta) }
+            : shift.has(c.id) ? { ...c, start: c.start + delta } : c),
+          ...(video ? { clips: s.clips.map((c) => c.id === video.id ? { ...c, duration: c.duration + delta, audioWarp: true, remap: { moduleId: CURVE_ID, params: {}, keys: linkedVideoKeys(nextAudio, c.in) } }
+            : videoShift.has(c.id) ? { ...c, start: c.start + delta } : c),
+            anims: s.anims.map((c) => animShift.has(c.id) ? { ...c, start: c.start + delta } : c) } : {}) };
+        }),
         addAnim: (item) => set((s) => {
           if (trackLocked(s, 'anim', item.track)) return {};
           const start = fitStart(spansOf(s), laneOf('anim', item.track), Math.max(0, item.start), item.duration);
@@ -1139,7 +1178,7 @@ export const useStore = create<State>()(
 
         setRemap: (clipId, moduleId) =>
           set((s) => ({
-            clips: s.clips.map((c) => (c.id === clipId ? { ...c, remap: remapFor(c, moduleId, s.modules, srcAvail(c, s.media)), ...(moduleId === 'remap-none' ? { rate: 1 } : {}) } : c)),
+            clips: s.clips.map((c) => (c.id === clipId ? { ...c, remap: remapFor(c, moduleId, s.modules, srcAvail(c, s.media)), audioWarp: undefined, ...(moduleId === 'remap-none' ? { rate: 1 } : {}) } : c)),
             selection: { type: 'clip', id: clipId },
             selected: [keyOf('clip', clipId)],
             leftTab: 'editor',
@@ -1844,7 +1883,7 @@ export const useStore = create<State>()(
                 joined = { ...a, duration: a.duration + b.duration, keys, transitionOut: b.transitionOut ?? null, effects };
               } else if (type === 'audio') {
                 const a = A as AudioClip, b = B as AudioClip;
-                if (a.mediaId !== b.mediaId || (a.rate ?? 1) !== (b.rate ?? 1) || (a.channels ?? 'stereo') !== (b.channels ?? 'stereo') || (a.pan ?? 0) !== (b.pan ?? 0) || (a.volL ?? 1) !== (b.volL ?? 1) || (a.volR ?? 1) !== (b.volR ?? 1) || (a.pitch ?? 0) !== (b.pitch ?? 0) || Math.abs(a.in + a.duration * (a.rate ?? 1) - b.in) > 0.05) continue;
+                if (a.mediaId !== b.mediaId || (a.rate ?? 1) !== (b.rate ?? 1) || (a.channels ?? 'stereo') !== (b.channels ?? 'stereo') || (a.pan ?? 0) !== (b.pan ?? 0) || (a.volL ?? 1) !== (b.volL ?? 1) || (a.volR ?? 1) !== (b.volR ?? 1) || (a.pitch ?? 0) !== (b.pitch ?? 0) || Math.abs(audioSourceEnd(a) - b.in) > 0.05) continue;
                 const keys: NonNullable<AudioClip['keys']> = {};
                 for (const k of ['volume', 'pan', 'volL', 'volR'] as const) {
                   const ka = a.keys?.[k], kb = b.keys?.[k];
@@ -1997,8 +2036,16 @@ useStore.subscribe((s, p) => {
     const want: Partial<AudioClip> = {};
     if (!near(a.start, c.start)) want.start = c.start;
     if (!near(a.duration, c.duration)) want.duration = c.duration;
-    if (!near(a.in, c.in)) want.in = c.in;
+    // 跟著音訊拉長的影片：左邊緣移動時，音訊的起點照拉長後的時間換算（不是影片的線性 in）
+    const prev = prevClips.get(c.id);
+    if (!near(a.in, c.in)) want.in = c.audioWarp && prev && !near(prev.in, c.in) && !near(prev.start, c.start) ? audioShiftIn(a, c.start - prev.start) : c.in;
     if (sp !== null && !near(a.rate ?? 1, sp)) want.rate = sp;
+    // Ctrl 拖邊緣整段變速：曲線被縮放了，音訊的速率跟著變
+    if (c.audioWarp && prev && c.remap !== prev.remap && !near(prev.duration, c.duration)) {
+      const k = c.duration / prev.duration;
+      want.rate = (a.rate ?? 1) / k;
+      want.keys = scaleKeyMap(a.keys, k);
+    }
     if (Object.keys(want).length && !trackLocked(s, 'audio', a.track)) aPatch.set(a.id, want);
   }
   for (const a of s.audios) {
@@ -2010,6 +2057,18 @@ useStore.subscribe((s, p) => {
     if (!near(a.duration, c.duration)) want.duration = a.duration;
     if (!near(a.in, c.in)) want.in = a.in;
     if (Object.keys(want).length && !trackLocked(s, 'clip', c.track)) cPatch.set(c.id, want);
+  }
+  // 跟著音訊拉長的影片：素材時間曲線一律從（同步後的）音訊重新算，修剪 / 延長後畫面和聲音才對得上
+  for (const c of s.clips) {
+    if (!c.audioWarp || !c.link || trackLocked(s, 'clip', c.track)) continue;
+    const a0 = audioByLink.get(c.link);
+    if (!a0 || (prevClips.get(c.id) === c && prevAudios.get(a0.id) === a0)) continue;
+    const a = { ...a0, ...aPatch.get(a0.id) };
+    const want: Partial<Clip> = { ...cPatch.get(c.id), in: a.in };
+    const keys = linkedVideoKeys({ ...a, duration: want.duration ?? c.duration }, a.in);
+    const old = c.remap.keys ?? [];
+    const same = near(c.in, a.in) && old.length === keys.length && keys.every((k, i) => near(k.t, old[i].t) && near(k.v, old[i].v));
+    if (!same) cPatch.set(c.id, { ...want, remap: { moduleId: CURVE_ID, params: {}, keys } });
   }
   if (!aPatch.size && !cPatch.size) return;
   syncing = true;

@@ -177,17 +177,17 @@ console.log('PASS animation store operations and undo');
   useStore.setState({ anims: [item], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
   patchAnimSlot('same', 'p2', { mediaId: 'b', sourceTime: 3 });
   const get = () => useStore.getState().anims[0];
-  assert.deepEqual(get().slots.map((s) => s.mediaId), ['a', 'b', 'a']);
+  assert.deepEqual(get().slots.map((s) => s.mediaId), ['a', 'a', 'b', 'a']);
   setAnimSameMedia('same', true, 'p2');
   assert.ok(get().sameMedia);
-  assert.deepEqual(get().slots.map((s) => [s.mediaId, s.sourceTime]), [['b', 3], ['b', 3], ['b', 3]]);
+  assert.deepEqual(get().slots.map((s) => [s.mediaId, s.sourceTime]), [['b', 3], ['b', 3], ['b', 3], ['b', 3]]);
   setAnimSlot('same', 'p3', 'c');
-  assert.deepEqual(get().slots.map((s) => s.mediaId), ['c', 'c', 'c']);
+  assert.deepEqual(get().slots.map((s) => s.mediaId), ['c', 'c', 'c', 'c']);
   patchAnimSlot('same', 'p1', { cutout: { mode: 'off' } });
   assert.equal(get().slots.filter((s) => s.cutout?.mode === 'off').length, 1, 'cut-out stays per slot');
   setAnimSameMedia('same', false);
   setAnimSlot('same', 'p1', 'd');
-  assert.deepEqual(get().slots.map((s) => s.mediaId), ['d', 'c', 'c']);
+  assert.deepEqual(get().slots.map((s) => s.mediaId), ['c', 'd', 'c', 'c']);
   console.log('PASS same image for all slots');
 }
 
@@ -217,19 +217,21 @@ console.log('PASS animation store operations and undo');
   const triple = comboItem('tripleSlide', { id: 't', start: 0, duration: 2, track: 0, under: { mediaId: 'old', sourceTime: 0 } });
   const fly = animTemplate('fly', { id: 'f', start: 0, duration: 2, subject: 'old', reveal: 'oldR' });
   const echo = comboItem('zoomEcho', { id: 'z', start: 0, duration: 2, track: 0, under: { mediaId: 'old', sourceTime: 0 } });
-  const src3 = copySlots(usedImageSlots({ ...triple, slots: triple.slots.map((s, i) => ({ ...s, mediaId: ['A', 'B', 'C'][i] })) }));
+  // 背景 = bg、p1 ~ p3 = A、B、C
+  const filled = triple.slots.map((s) => ({ ...s, mediaId: s.role === 'background' ? 'bg' : ({ p1: 'A', p2: 'B', p3: 'C' } as Record<string, string>)[s.id] }));
+  const src3 = copySlots(usedImageSlots({ ...triple, slots: filled }));
   // 一個人 → 三人：三個都是他；背景來源沒有 → 保留
   const one = copySlots(usedImageSlots({ ...fly, slots: fly.slots.map((s) => (s.role === 'subject' ? { ...s, mediaId: 'P' } : s)) }));
-  assert.deepEqual(ids({ slots: pasteSlots(triple, one, { usable }).slots }), { p1: 'P', p2: 'P', p3: 'P' });
+  assert.deepEqual(ids({ slots: pasteSlots(triple, one, { usable }).slots }), { background: 'old', p1: 'P', p2: 'P', p3: 'P' });
   const duo = comboItem('duoClash', { id: 'd', start: 0, duration: 2, track: 0, under: { mediaId: 'old', sourceTime: 0 } });
   assert.deepEqual(ids({ slots: pasteSlots(duo, one, { usable }).slots }), { background: 'old', p1: 'P', p2: 'P' });
   // 三人 → 一個主體：用第一個
   assert.equal(pasteSlots(fly, src3, { usable }).slots.find((s) => s.role === 'subject')!.mediaId, 'A');
   // 分身沒有對應的：跟著主體
-  assert.deepEqual(ids({ slots: pasteSlots(echo, src3, { usable }).slots }), { echo1: 'A', echo2: 'A', subject: 'A' });
+  assert.deepEqual(ids({ slots: pasteSlots(echo, src3, { usable }).slots }), { background: 'bg', echo1: 'A', echo2: 'A', subject: 'A' });
   // 遺失的素材略過
   const lost = { slots: [{ role: 'subject' as const, image: { mediaId: 'gone', sourceTime: 0 } }, { role: 'subject' as const, image: { mediaId: 'Q', sourceTime: 1 } }] };
-  assert.deepEqual(ids({ slots: pasteSlots(triple, lost, { usable }).slots }), { p1: 'Q', p2: 'Q', p3: 'Q' });
+  assert.deepEqual(ids({ slots: pasteSlots(triple, lost, { usable }).slots }), { background: 'old', p1: 'Q', p2: 'Q', p3: 'Q' });
   // 全用同一張：全部第一個主體
   assert.ok(pasteSlots({ ...triple, sameMedia: true }, src3, { usable }).slots.every((s) => s.mediaId === 'A'));
   // 多個動畫：依序分配（6 人 → 前三、後三），一次就好
@@ -240,12 +242,12 @@ console.log('PASS animation store operations and undo');
   // 透過 store：複製 → 貼到兩個動畫
   const media = ['bg', 'A', 'B', 'C', 'old'].map((id) => ({ id, name: id, kind: 'image', url: '', thumb: '', duration: 1, width: 10, height: 10 })) as any;
   const t2 = { ...triple, id: 't2', start: 3 };
-  const src = { ...triple, id: 'src', start: 6, slots: triple.slots.map((s, i) => ({ ...s, mediaId: ['A', 'B', 'C'][i] })) };
+  const src = { ...triple, id: 'src', start: 6, slots: filled };
   useStore.setState({ media, anims: [triple, t2, src], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
   assert.ok(copyAnimImages('src'));
   assert.equal(pasteAnimImages(['t2', 't']), 2);
   const got = useStore.getState().anims.find((a) => a.id === 't2')!;
-  assert.deepEqual(ids(got), { p1: 'A', p2: 'B', p3: 'C' });
+  assert.deepEqual(ids(got), { background: 'bg', p1: 'A', p2: 'B', p3: 'C' });
   // 單一列
   assert.ok(copyAnimImages('src', 'p3'));
   pasteAnimImages(['t'], 'p1');

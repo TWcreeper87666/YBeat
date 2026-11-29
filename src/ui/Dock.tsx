@@ -33,15 +33,20 @@ export const PANELS: { id: PanelId; title: string }[] = [
 ];
 const TITLE = Object.fromEntries(PANELS.map((p) => [p.id, p.title])) as Record<PanelId, string>;
 const LIB: PanelId[] = ['media', 'color', 'text', 'transition', 'effect', 'anim', 'mask', 'remap', 'lyrics'];
-const SIDE: PanelId[] = ['inspector', 'ai', 'auto', 'code'];
+const SIDE: PanelId[] = ['inspector', 'ai', 'code'];
+/** 時間軸那一組：自動剪輯排在時間軸後面 */
+const TL: PanelId[] = ['timeline', 'auto'];
 
 /** 內建版面 */
 export const PRESETS: { id: string; name: string; build: () => DockNode }[] = [
-  { id: 'edit', name: $t('剪輯'), build: () => C([R([T(LIB), T(SIDE, 'inspector'), T(['preview'])], [0.27, 0.33, 0.4]), T(['timeline'])], [0.6, 0.4]) },
-  { id: 'right', name: $t('預覽在右'), build: () => R([C([R([T(LIB), T(SIDE, 'inspector')], [0.42, 0.58]), T(['timeline'])], [0.56, 0.44]), T(['preview'])], [0.72, 0.28]) },
+  { id: 'edit', name: $t('剪輯'), build: () => C([R([T(LIB), T(SIDE, 'inspector'), T(['preview'])], [0.27, 0.33, 0.4]), T(TL)], [0.6, 0.4]) },
+  { id: 'right', name: $t('預覽在右'), build: () => R([C([R([T(LIB), T(SIDE, 'inspector')], [0.42, 0.58]), T(TL)], [0.56, 0.44]), T(['preview'])], [0.72, 0.28]) },
   // 素材用最小寬度（比例給 0，實際由 minWidth 撐開）
-  { id: 'auto', name: $t('自動剪輯'), build: () => R([C([R([T(LIB), T(SIDE, 'auto')], [0, 1]), T(['timeline'])], [0.56, 0.44]), T(['preview'])], [0.72, 0.28]) },
-  { id: 'timeline', name: $t('大時間軸'), build: () => C([R([T([...LIB, ...SIDE], 'media'), T(['preview'])], [0.62, 0.38]), T(['timeline'])], [0.42, 0.58]) },
+  { id: 'auto', name: $t('自動剪輯'), build: () => R([
+    C([R([T(LIB), T(SIDE, 'inspector')], [0, 1]), T(TL, 'auto')], [0.4, 0.6]),
+    T(['preview']),
+  ], [0.72, 0.28]) },
+  { id: 'timeline', name: $t('大時間軸'), build: () => C([R([T([...LIB, ...SIDE], 'media'), T(['preview'])], [0.62, 0.38]), T(TL)], [0.42, 0.58]) },
 ];
 
 interface Custom { id: string; name: string; layout: DockNode }
@@ -124,6 +129,9 @@ export const useDock = create<DockState>()(
       merge: (saved, cur) => {
         const p = saved as Partial<DockState> & { known?: PanelId[] };
         let layout = p.layout ?? cur.layout;
+        // 已經拿掉的分頁（例如舊的「編排」分頁）從存檔的版面移除
+        const ids = new Set<string>(PANELS.map((x) => x.id));
+        for (const id of panelsIn(layout)) if (!ids.has(id)) layout = removePanel(layout, id);
         const known = p.known ?? PANELS.map((x) => x.id).filter((id) => id !== 'anim');
         for (const { id } of PANELS) {
           if (known.includes(id) || !layout || panelsIn(layout).includes(id)) continue;

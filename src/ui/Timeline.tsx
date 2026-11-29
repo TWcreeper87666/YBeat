@@ -20,6 +20,7 @@ import { nextStart, prevEnd, selectedItemsAtTime, spansOverlap, type Span } from
 import { markerSnapPoints, snapTargetIfApplied } from '../engine/snap';
 import { plainSpeed } from '../engine/remap';
 import { audioBufferPeak, getAudioBuffer, setScrubbing, waveformLevels } from '../engine/audio';
+import { audioLocalTime, audioShiftIn, audioSourceEnd } from '../engine/audioFx';
 import { useBeatVersion } from '../engine/beats';
 import { fps, PPS_MAX, PPS_MIN, rulerLabel, rulerSteps, snapFrame } from '../engine/rulerTicks';
 import { undo, redo, useHistory, beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
@@ -29,6 +30,7 @@ import { rememberScroll, savedScroll } from './timelineView';
 import { revealMedia, useDock } from './Dock';
 import { panScroll } from './middlePan';
 import { aeRowOf, removeClipsFromAutoEdit, revealInAutoEdit } from './AeSegments';
+import { swapClips } from '../engine/aeSwap';
 import { aeSong, songChorus, songSource, useAutoEdit } from '../engine/autoEditApply';
 import { findGroup } from './dockTree';
 import { songKey } from '../engine/autoEditSettings';
@@ -356,6 +358,8 @@ function clipMaxDur(c: Clip): number {
   const s = useStore.getState();
   const m = s.media.find((x) => x.id === c.mediaId);
   if (!m || m.kind !== 'video' || m.missing) return Infinity;
+  const la = c.audioWarp ? linkedAudioOf(s, c) : undefined;
+  if (la) return c.in + audioLocalTime(la, m.duration);
   const sp = plainSpeed(c, makeCtx(s).modules);
   return sp ? c.in + (m.duration - c.in) / sp : Infinity;
 }
@@ -492,6 +496,9 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   );
 }
 
+/** 音訊片段右邊緣的上限（跟 clipMaxDur 一樣是「in + 最長的時間軸長度」）：考慮速率和拉長的音符 */
+const audioMaxEnd = (a: AudioClip, m: Media | undefined) => (m && !m.missing ? a.in + audioLocalTime(a, m.duration) : Infinity);
+
 function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l' | 'r', hasIn: boolean, maxEnd = Infinity) {
   if (e.button !== 0) return;
   e.stopPropagation();
@@ -551,7 +558,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
     const sourceMax = itemType === 'clip'
       ? item.id === it.id && itemType === type ? maxEnd : clipMaxDur(item as Clip)
       : itemType === 'audio'
-        ? item.id === it.id && itemType === type ? maxEnd : S.media.find((media) => media.id === (item as AudioClip).mediaId)?.duration ?? Infinity
+        ? item.id === it.id && itemType === type ? maxEnd : audioMaxEnd(item as AudioClip, S.media.find((media) => media.id === (item as AudioClip).mediaId))
         : Infinity;
     const inPoint = itemType === 'effect' ? 0 : (item as Clip | AudioClip).in ?? 0;
     return { min: item.start + 0.05, max: item.start + sourceMax - inPoint };
@@ -567,7 +574,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
       patch = {
         start: audio.start + delta,
         duration: Math.max(0.05, audio.duration - delta),
-        in: Math.max(0, audio.in + delta * (audio.rate ?? 1)),
+        in: audioShiftIn(audio, delta),
       };
     }
     patches[keyOf('audio', audio.id)] = reset ? { ...audio, ...patch } : patch;
@@ -636,7 +643,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           const itemPatch: Partial<AnyItem> = {
             start,
             duration: itemEnd - start,
-            ...(itemHasIn(itemType, item) ? { in: Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
+            ...(itemHasIn(itemType, item) ? { in: itemType === 'audio' ? audioShiftIn(item as AudioClip, start - item.start) : Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
           };
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
           resizedSpans.push({ lane: laneOf(itemType, item.track), start, duration: itemPatch.duration! });
@@ -660,7 +667,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
       showEffectiveSnap(sn, s);
       patch = { start: s, duration: end - s };
       // 素材起點跟著移動（考慮速度：2× 時拉 1 秒 = 素材 2 秒）
-      if (hasIn) patch.in = Math.max(0, inT + (s - it.start) * (itemSpeed(type, it) ?? 1));
+      if (hasIn) patch.in = type === 'audio' ? audioShiftIn(it as AudioClip, s - it.start) : Math.max(0, inT + (s - it.start) * (itemSpeed(type, it) ?? 1));
       trimView('l', s, 0);
       patches[key] = speedMode !== speeding ? { ...it, ...patch } : patch;
       resizedSpans.push({ lane, start: patch.start!, duration: patch.duration! });
@@ -730,7 +737,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
                 ...item,
                 start,
                 duration: itemEnd - start,
-                ...(itemHasIn(itemType, item) ? { in: Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
+                ...(itemHasIn(itemType, item) ? { in: itemType === 'audio' ? audioShiftIn(item as AudioClip, start - item.start) : Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
               };
               if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, start, true);
             }
@@ -742,7 +749,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           useStore.getState().patchItems({ [key]: { ...it, duration } });
         } else {
           const start = Math.max(limitL, hasIn ? Math.max(0, it.start - inT / (itemSpeed(type, it) ?? 1)) : 0);
-          useStore.getState().patchItems({ [key]: { ...it, start, duration: end - start, ...(hasIn ? { in: Math.max(0, inT + (start - it.start) * (itemSpeed(type, it) ?? 1)) } : {}) } });
+          useStore.getState().patchItems({ [key]: { ...it, start, duration: end - start, ...(hasIn ? { in: type === 'audio' ? audioShiftIn(it as AudioClip, start - it.start) : Math.max(0, inT + (start - it.start) * (itemSpeed(type, it) ?? 1)) } : {}) } });
         }
       } else if (mode) {
         const current = (useStore.getState()[LIST[type]] as AnyItem[]).find((x) => x.id === it.id)!;
@@ -895,6 +902,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     const clips = sel.filter((x) => x.type === 'clip').map(({ id }) => st.clips.find((c) => c.id === id)).filter((c): c is Clip => !!c && !!aeRowOf(c));
     items.push(
       { label: $t('在自動剪輯清單顯示'), action: () => revealInAutoEdit(it as Clip) },
+      { label: $t('換一個'), action: () => { if (!swapClips((clips.length ? clips : [it as Clip]).map((c) => c.id))) toast($t('沒有可以換的素材')); } },
       { label: clips.length > 1 ? $t('從自動剪輯素材移除（{0}）', clips.length) : $t('從自動剪輯素材移除'), action: () => { if (removeClipsFromAutoEdit(clips.length ? clips : [it as Clip])) toast($t('已從自動剪輯素材移除')); } },
     );
   }
@@ -1249,7 +1257,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       )}
       {la && (
         <div className="av-strip" title={$t('連結的音訊（右鍵「取消影音連結」可以分開成獨立的音訊片段）')}>
-          {ok && <Waveform media={m!} inT={la.in} dur={la.duration * (la.rate ?? 1)} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} />}
+          {ok && <Waveform media={m!} inT={la.in} dur={audioSourceEnd(la) - la.in} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} />}
           {la.fadeIn > 0 && <div className="fade in" style={{ width: la.fadeIn * pps }} />}
           {la.fadeOut > 0 && <div className="fade out" style={{ width: la.fadeOut * pps }} />}
         </div>
@@ -1375,7 +1383,7 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       onDoubleClick={() => openItemEditor('audio', a.id)}
       onContextMenu={(e) => itemMenu(e, 'audio', a, m)}
     >
-      {ok && <Waveform media={m} inT={a.in} dur={a.duration * (a.rate ?? 1)} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} />}
+      {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} />}
       {ok && <AudioBeats a={a} pps={pps} />}
       {ok && a.take && <AudioChorus a={a} pps={pps} />}
       {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
@@ -1388,7 +1396,7 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       {a.group && <Group size={11} className="link-ico" />}
       {a.locked && <LockBadge type="audio" item={a} />}
       <span className="clip-name" title={`${label} · ${a.duration.toFixed(2)}s`}>{ok ? label : $t('遺失：{0}', label)}</span>
-      <div className="handle r" onPointerDown={(e) => resizeItem(e, 'audio', a, 'r', true, ok ? m.duration : Infinity)} />
+      <div className="handle r" onPointerDown={(e) => resizeItem(e, 'audio', a, 'r', true, audioMaxEnd(a, ok ? m : undefined))} />
     </div>
   );
 });
@@ -2332,8 +2340,7 @@ function AudioChorus({ a, pps }: { a: AudioClip; pps: number }) {
   if (!shown || !song || !src || st.lastTake?.id !== a.take || a.mediaId !== song.mediaId) return null;
   const music = st.analysis?.key === songKey(song) ? shapeMusic(st.analysis.info, st.shape) : null;
   const { auto, t: list } = songChorus(song, src.beats, music);
-  const rate = a.rate || 1;
-  return <>{list.map((t) => (t - a.in) / rate).filter((x) => x >= 0 && x <= a.duration).map((x) => (
+  return <>{list.map((t) => audioLocalTime(a, t)).filter((x) => x >= 0 && x <= a.duration).map((x) => (
     <i key={x} className={`audio-chorus ${auto ? 'auto' : ''}`} style={{ left: x * pps }} />
   ))}</>;
 }

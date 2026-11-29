@@ -1,4 +1,6 @@
 import { $t, displayName } from '../i18n';
+import { useAeBoardEdit } from '../engine/aeBoardEdit';
+import { AeInspector } from './aeboard/AeProps';
 import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -731,7 +733,9 @@ useStore.subscribe((s, p) => {
 export function InspectorPanel() {
   const sel = useStore((s) => s.selection);
   const source = useSource((s) => (s.open && s.inspect ? s.mediaId : null));
+  const ae = useAeBoardEdit((s) => !!s.selection);
   if (source) return <div className="inspector-panel"><MediaInspector id={source} /></div>;
+  if (!sel && ae) return <div className="inspector-panel"><AeInspector /></div>;
   return (
     <div className="inspector-panel">
       {!sel && <div className="empty">{$t('在時間軸上選取片段、轉場或特效')}</div>}

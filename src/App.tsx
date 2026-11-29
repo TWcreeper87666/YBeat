@@ -21,6 +21,7 @@ import { ConfirmHost, DragGhost, MenuBar, MenuHost, Toasts } from './ui/Menu';
 import { TabRecHost } from './ui/TabRecord';
 import { fps } from './engine/rulerTicks';
 import { copyHits, copyKeys, cutHits, deleteSelectedHit, deleteSelectedKey, duplicateHits, hitEdge, hitsFocused, keysFocused, navHit, navHitEdge, nudgeHits, nudgeKeys, pasteHits, pasteKeys, selectAllHits, selectAllKeys, splitHit, trimHit } from './ui/EffectControls';
+import { boardKey } from './ui/aeboard/focus';
 import { ShapeDrawerHost } from './ui/ShapeDrawer';
 import { HELP_GPU, SHORTCUTS, TUTORIAL } from './ui/helpText';
 import { useLayout, toast, setBusy, stopPreviewFx, confirmDialog, confirmCheckDialog, promptDialog, openMenu, closeMenu, useConfirm, useMenu, type MenuItem } from './ui/uiStore';
@@ -34,10 +35,10 @@ import { beginHistoryTransaction, endHistoryTransaction, stepsFrom, undo, redo, 
 import { newProject, saveNow, useSaveState, exportProjectPack, importProjectPack } from './engine/project';
 import { importFiles, pickFiles } from './engine/media';
 import { LyricsPanel } from './ui/SubtitlesDialog';
-import { AutoEditPanel } from './ui/AutoEditPanel';
 import { canReplaceLast, generateAutoEdit } from './engine/autoEditApply';
 import { ColorPanel } from './ui/ColorPanel';
 import { EditorWindow, openEditorWindow, useEditorWindow } from './ui/EditorWindow';
+import { AutoEditTab } from './ui/aeboard/AutoEditTab';
 import { snapToDevicePixels } from './ui/pixelSnap';
 import { Seg, Switch } from './ui/Toggle';
 import { MODELS, ModelDeclined, deleteModel, ensureModel, refreshModelStatus, useModels } from './engine/models';
@@ -794,6 +795,7 @@ function onKey(e: KeyboardEvent) {
   }
   // 編輯視窗開著：只留播放、移動播放頭、復原 / 存檔這類；分割、刪除、貼上等改時間軸結構的不作用（會改到正在編輯的片段）
   if (useEditorWindow.getState().open && !editorKeyOk(e, mod, k)) return;
+  if (boardKey(e)) return;
   const frame = 1 / fps();
   // 有選取文字（例如程式碼的錯誤訊息）：Ctrl+C 交給瀏覽器複製文字
   if (mod && k === 'c' && getSelection()?.toString()) return;
@@ -990,7 +992,7 @@ export default function App() {
       {createPortal(<InspectorPanel />, hosts.inspector)}
       {createPortal(<CodePanel />, hosts.code)}
       {createPortal(<AiPanel />, hosts.ai)}
-      {createPortal(<AutoEditPanel />, hosts.auto)}
+      {createPortal(<AutoEditTab />, hosts.auto)}
       {createPortal(<PreviewPanel />, hosts.preview)}
       {createPortal(<Timeline />, hosts.timeline)}
 

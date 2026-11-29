@@ -50,6 +50,7 @@ const MAP: Record<string, string> = {
   'fx-pixelate': 'glitch',
   'fx-mosaic': 'style',
   'fx-followzoom': 'motion',
+  'fx-followpush': 'motion',
   'fx-vhs': 'glitch',
   'fx-grain': 'glitch',
   'fx-mirror': 'frame',

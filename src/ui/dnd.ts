@@ -19,6 +19,10 @@ import { moveKey } from './sortKeys';
 import { setClipMask, setEffectMask } from './MaskPanel';
 import { dropSong, dropToAutoEdit } from './AeSegments';
 import { songMedia } from '../engine/autoEditSettings';
+import { editBoard, useAeBoardEdit } from '../engine/aeBoardEdit';
+import { replaceBoardShot } from './aeboard/trackLayout';
+import { beatSeconds } from './aeboard/beatView';
+import { songSource } from '../engine/autoEditApply';
 import { confirmDialog, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
 const SNAP_PX = 10;
@@ -81,6 +85,18 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
 
   // 拖到自動剪輯分頁：音訊（或拖到「音樂」卡片上的影片）= 換歌；影片 / 圖片 = 加入指定片段
   if ((payload.kind === 'media' || payload.kind === 'mediaBatch') && els.some((e) => e.classList?.contains('ae-segs-drop'))) {
+    const shotEl = payload.kind === 'media' && els.find((e) => e.classList?.contains('aeb-shot'));
+    if (shotEl && payload.kind === 'media') {
+      const { prep, plan } = useAeBoardEdit.getState();
+      const shot = plan?.shots.find((v) => v.b0 === Number(shotEl.dataset.b0));
+      const source = prep && songSource(s, prep.song);
+      const seconds = shot && source ? beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0) : 0;
+      const item = prep?.media.find((m) => (m.id === payload.id || m.srcId === payload.id) &&
+        (m.kind === 'image' || m.duration + 1e-6 >= seconds));
+      if (shot && item && (item.kind === 'image' || item.duration + 1e-6 >= seconds))
+        return { kind: 'aeShot', b0: shot.b0, mediaId: item.id };
+      return null;
+    }
     const ids = payload.kind === 'media' ? [payload.id] : payload.ids;
     const onSong = els.some((e) => e.classList?.contains('ae-song-drop'));
     const song = ids.length === 1 && songMedia(s).find((m) => m.id === ids[0] && (m.kind === 'audio' || onSong));
@@ -322,6 +338,18 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
   }
   if (target.kind === 'aeSong') {
     dropSong(target.mediaId, target.whole);
+    return;
+  }
+  if (target.kind === 'aeShot') {
+    if (payload.kind !== 'media') return;
+    const { prep, board, plan } = useAeBoardEdit.getState();
+    const item = prep?.media.find((m) => m.id === target.mediaId && (m.id === payload.id || m.srcId === payload.id));
+    const shot = plan?.shots.find((v) => v.b0 === target.b0);
+    const source = prep && songSource(s, prep.song);
+    if (board && item && shot && source) {
+      const next = replaceBoardShot(board, shot.b0, item, beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0));
+      if (next) await editBoard(next);
+    }
     return;
   }
   if (target.kind === 'autoEdit') {

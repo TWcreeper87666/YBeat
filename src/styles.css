@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   /* 畫布與容器 */
   --bg: #0e0f13;
   --panel: #16181f;
@@ -251,7 +251,7 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .check-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .check .switch { flex: none; }
 .seg { display: flex; background: var(--field); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.seg button { flex: 1; background: none; border: none; padding: 4px; cursor: pointer; color: var(--muted); font-size: 12px; }
+.seg button { flex: 1; background: none; border: none; padding: 4px; cursor: pointer; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .seg button.on { background: var(--accent2); color: var(--on-accent2); font-weight: 600; }
 .shortcuts { margin-top: 18px; display: grid; gap: 4px; text-align: left; font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
 .shortcuts kbd { color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
@@ -531,7 +531,7 @@ kbd { font: 11px ui-monospace, Consolas, monospace; color: var(--muted); }
 .lane.drop-no { opacity: .45; }
 .lane.drop-here { background: var(--accent2-tint); box-shadow: inset 0 0 0 1px var(--accent2-tint-strong); }
 .drop-ghost-block { position: absolute; top: 5px; bottom: 5px; border-radius: 6px; border: 2px dashed var(--accent2); background: var(--accent2-tint-strong); display: flex; align-items: center; padding: 0 8px; pointer-events: none; z-index: 4; font-size: 11px; color: var(--accent2); overflow: hidden; white-space: nowrap; }
-.clip.drop-target { outline: 2px solid var(--accent2); outline-offset: -1px; box-shadow: 0 0 0 4px #29d3c240; }
+.clip.drop-target, .aeb-shot.drop-target { outline: 2px solid var(--accent2); outline-offset: -1px; box-shadow: 0 0 0 4px #29d3c240; }
 .clip.drop-bad { outline: 2px solid var(--err); outline-offset: -1px; }
 .transition.ghost { background: #29d3c2cc; border-color: #bff7ee; pointer-events: none; }
 .transition.ghost.invalid { background: #ff5d5d99; }
@@ -777,7 +777,7 @@ body.drag-no, body.drag-no * { cursor: grabbing !important; }
 .panel-host > * { flex: 1; min-height: 0; }
 .panel-inspector.drop-here { box-shadow: inset 0 0 0 2px var(--accent2); background: var(--accent2-tint); }
 /* 面板預設可以捲動（上面 .panel-host 的 overflow: auto；新增面板不用再加進任何清單）；只有自己處理大小的面板不捲 */
-.panel-preview, .panel-timeline, .panel-code, .panel-ai { overflow: hidden; }
+.panel-preview, .panel-timeline, .panel-aeboard, .panel-code, .panel-ai { overflow: hidden; }
 /* 屬性面板：播放頭在最右邊時（含箭頭）不要撐出水平捲軸。
    不要改用 .ec 的 overflow-x: clip：sticky 標題列包在 clip 裡，捲到最底時滑鼠一動畫面就會上下抖 1px */
 .panel-inspector { overflow-x: hidden; }
@@ -1347,6 +1347,67 @@ body.rotating, body.rotating * { cursor: var(--cursor-rotate) !important; }
 
 /* ───────── 編輯視窗（屬性 + 預覽，置中、不能移動） ───────── */
 .editor-overlay { z-index: var(--z-editor); }
+.panel-auto { overflow: hidden; }
+.ae-tab { display: flex; width: 100%; height: 100%; min-height: 0; }
+.ae-tab-board { flex: 1; min-width: 0; display: flex; }
+.ae-tab-side { flex: none; min-width: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); }
+.ae-tab-side > .auto-edit-panel { flex: 1; }
+.ae-tab-sash { flex: none; width: 4px; cursor: col-resize; position: relative; z-index: 5; }
+.ae-tab-sash:hover, .ae-tab-sash:active { background: var(--accent-bright); }
+.aeb-row .marquee { position: absolute; }
+.aeb-stat { margin-left: auto; font-size: 12px; color: var(--muted); }
+.aeb-panel { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; outline: none; }
+.aeb-toolbar { white-space: nowrap; overflow-x: auto; min-height: 32px; }
+.aeb-toolbar .seg { flex: none; }
+.aeb-empty { display: flex; align-items: center; justify-content: center; gap: 10px; flex: 1; color: var(--muted); }
+.aeb-time { font-size: 12px; color: var(--muted); }
+.aeb-body { display: grid; grid-template-columns: 100px minmax(0,1fr);
+  grid-template-rows: max-content; min-height: 0; flex: 1; overflow-y: auto; }
+.aeb-labels { min-height: 0; border-right: 1px solid var(--line); }
+.aeb-row-label { display: flex; align-items: center; justify-content: space-between; gap: 3px; padding: 0 8px; border-bottom: 1px solid var(--line); font-size: 12px; position: relative; cursor: pointer; }
+.aeb-row-label:first-child { position: sticky; top: 0; z-index: 4; background: var(--field); }
+.aeb-row-label.on { background: var(--accent2-tint); }
+.aeb-row-label > span:first-child { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.aeb-row-label .switch { transform: scale(.7); transform-origin: right center; margin-left: auto; }
+.aeb-resize { position: absolute; bottom: -3px; left: 0; right: 0; height: 6px; z-index: 2; cursor: row-resize; }
+.aeb-center { position: relative; min-width: 0; min-height: 0; touch-action: none; }
+.aeb-rows { position: relative; min-width: 0; user-select: none; }
+.aeb-row { position: relative; overflow: hidden; border-bottom: 1px solid var(--line); background: var(--panel); }
+.aeb-ruler { position: sticky; top: 0; z-index: 4; background: var(--field); cursor: crosshair; }
+.aeb-ruler span { position: absolute; bottom: 0; height: 7px; border-left: 1px solid var(--line-strong); font-size: 10px; }
+.aeb-ruler span.major { height: 100%; padding: 11px 0 0 3px; color: var(--muted); }
+.aeb-sections > div { position: absolute; height: 100%; }
+.aeb-cuts { cursor: crosshair; }
+.aeb-cut { position: absolute; top: 3px; bottom: 3px; width: 3px; border-left: 2px dashed var(--text); opacity: .45; cursor: ew-resize; }
+.aeb-cut.pin { border-left-style: solid; opacity: .95; }
+.aeb-cut.on { color: var(--accent); border-color: var(--accent); opacity: 1; }
+.aeb-cut svg { position: absolute; top: 0; left: 1px; }
+.aeb-shots { display: block; }
+.aeb-shot { position: absolute; top: 8px; bottom: 8px; display: flex; flex-direction: column; overflow: hidden; border: 1px dashed var(--line-strong); border-radius: 3px; opacity: .7; cursor: pointer; font-size: 11px; min-width: 0; }
+.aeb-shot.pin { border-style: solid; opacity: 1; }
+.aeb-shot.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); opacity: 1; }
+.aeb-shot img { display: block; width: 100%; height: 0; min-height: 0; flex: 1 1 auto; object-fit: cover; }
+.aeb-shot-name { display: block; flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 4px; }
+.aeb-shot-badges { position: absolute; top: 2px; right: 2px; display: flex; gap: 2px; pointer-events: none; }
+.aeb-shot.drop-target { opacity: 1; }
+.aeb-edge { position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
+.aeb-edge.end { left: auto; right: 0; }
+.aeb-music { display: flex; align-items: center; }
+.aeb-music i { position: absolute; width: .5%; max-width: 3px; background: var(--accent); opacity: .5; }
+.aeb-energy.ae-curve { border-radius: 0; }
+.aeb-zones, .aeb-pops, .aeb-speed, .aeb-overlay { cursor: crosshair; }
+.aeb-block { position: absolute; top: 4px; bottom: 4px; display: flex; align-items: center; min-width: 2px;
+  padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; background: var(--panel2); cursor: pointer; overflow: hidden; }
+.aeb-block.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.aeb-block span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.aeb-block img { height: calc(100% - 4px); width: auto; aspect-ratio: 1; object-fit: cover; margin-right: 3px; }
+.aeb-block img { max-height: 100%; flex: none; }
+.aeb-playhead { position: absolute; top: 0; bottom: 12px; z-index: 2; width: 1px; background: var(--accent); pointer-events: none; }
+.aeb-inspector .ec-node { min-width: 0; flex: 1; justify-content: flex-end; }
+.aeb-inspector .ec-node:has(.seg) { min-width: min-content; }
+.aeb-inspector .ec-left:has(.seg) { flex-wrap: wrap; padding-block: 3px; }
+.aeb-inspector .ec-node .seg { min-width: max-content; }
+.aeb-inspector .ec-node .select, .aeb-inspector .ec-node .text-input { min-width: 0; max-width: 100%; }
 .editor-window { width: min(1400px, 94vw); height: min(880px, 90vh); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 20px 60px var(--shadow); display: flex; flex-direction: column; overflow: hidden; }
 .editor-head { display: flex; align-items: center; gap: 10px; height: 40px; flex: none; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); background: var(--field); }
 .editor-title { font-weight: 600; }
@@ -1622,15 +1683,14 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .cue-text { width: 100%; resize: vertical; min-height: 30px; font-size: 14px; line-height: 1.4; }
 
 /* 自動剪輯面板：上面是常用的卡片，下面是收起的細節（沿用屬性面板的 .ec 列） */
-/* 分頁本身不捲動：上方工具列固定，下面的內容自己捲（寬的時候左右兩欄各自捲） */
+/* 分頁本身不捲動：上方工具列固定，下面的內容自己捲 */
 .auto-edit-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: hidden; container-type: inline-size; }
 .ae-cols { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-bottom: 12px; }
 .ae-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-/* 分頁夠寬：左右兩欄（左 = 音樂地圖；右 = 分頁），各自捲動 */
+/* 分頁夠寬時內容仍占滿可用寬度 */
 @container (min-width: 760px) {
   .ae-cols { flex-direction: row; overflow: hidden; padding: 0 8px; gap: 10px; }
   .ae-col { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
-  .ae-col.ae-map { flex: 1.15; }
   .ae-col > .ae-card { margin: 0; }
   .ae-col > .ae-tabs { margin: 0; }
 }
@@ -1768,32 +1828,6 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .ae-layer-when { flex: 0 1 96px; min-width: 0; }
 .ae-layer-lv button { padding: 3px 6px; white-space: nowrap; font-size: 11px; }
 .ae-addon-head .link, .ae-zone-edit .link { display: inline-flex; align-items: center; gap: 2px; }
-/* 自動剪輯：分段（曲線下面那一條 + 分頁裡的設定） */
-.ae-zone-lane { position: relative; height: 18px; margin-top: -4px; border-radius: 3px; background: var(--sunken); cursor: crosshair; touch-action: none; }
-.ae-zone { position: absolute; top: 1px; bottom: 1px; display: flex; align-items: center; gap: 3px; padding: 0 5px; min-width: 4px; box-sizing: border-box; overflow: hidden;
-  font-size: 10.5px; line-height: 1; white-space: nowrap; color: var(--text); cursor: pointer;
-  background: color-mix(in srgb, var(--accent2) 22%, transparent); border: 1px solid color-mix(in srgb, var(--accent2) 55%, transparent); border-radius: 3px; }
-.ae-zone > span { overflow: hidden; text-overflow: ellipsis; }
-.ae-zone > svg { flex: none; color: var(--accent2); }
-.ae-zone.auto { border-style: dashed; }
-.ae-zone.on { background: color-mix(in srgb, var(--accent2) 42%, transparent); border-color: var(--accent2); }
-.ae-zone.ghost { pointer-events: none; border-style: dashed; background: color-mix(in srgb, var(--accent2) 14%, transparent); }
-.ae-zone-edge { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
-.ae-zone-edge.l { left: -1px; }
-.ae-zone-edge.r { right: -1px; }
-.ae-pop-mark { position: absolute; bottom: 3px; width: 9px; height: 9px; margin-left: -4.5px; z-index: 3; background: var(--accent2); border: 1.5px solid var(--sunken); transform: rotate(45deg); border-radius: 2px; cursor: pointer; }
-.ae-pop-mark:hover { scale: 1.3; }
-.ae-curve .zone { fill: color-mix(in srgb, var(--accent2) 7%, transparent); }
-.ae-curve .zone.on { fill: color-mix(in srgb, var(--accent2) 16%, transparent); }
-.ae-zones { display: flex; flex-direction: column; gap: 8px; }
-.ae-zone-list { display: flex; flex-direction: column; gap: 2px; }
-.ae-zone-list .ae-stat { min-width: 92px; }
-.ae-zone-edit { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
-.ae-zone-edit .ae-addon-head .seg { flex: none; }
-.ae-zone-edit .ae-addon-head .seg button { padding: 3px 10px; }
-.ae-zone-picks { display: flex; flex-direction: column; gap: 3px; }
-.ae-prompt { resize: vertical; min-height: 44px; font-size: 12.5px; line-height: 1.4; }
-.ae-ask { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .ae-dim { opacity: .45; }
 .ae-seg input.ae-seg-name { height: 22px; padding: 0 6px; }
 .ae-seg-btns { display: inline-flex; flex: none; }
@@ -2000,3 +2034,5 @@ input[type=color]::-moz-color-swatch { border: none; border-radius: 3px; box-sha
 .auto-sub { width: 340px; display: flex; flex-direction: column; gap: 12px; }
 .auto-sub-range { justify-content: flex-start; gap: 8px; }
 .auto-sub-range .dragnum { width: 90px; }
+
+

@@ -15,6 +15,8 @@ import type { EditPlan } from '../src/engine/autoEdit';
 import { speedCurve } from '../src/engine/speedRamp';
 import { clipSource } from '../src/engine/remap';
 import { makeCtx } from '../src/engine/renderer';
+import { FOLLOW_PUSH_ID } from '../src/modules/extra';
+import { parseParams } from '../src/engine/params';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
@@ -239,6 +241,26 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   const s1 = clip.keys!.scaleX![1].v;
   const [l, t] = mediaToFrame(clip, m, 2, aspect, 0, 0);
   ok(l <= 1e-6 && t <= 1e-6 && s1 > 1, '臉在角落：不露黑邊');
+}
+
+// 推近到臉（有追蹤目標）：用跟隨推近特效（中心跟著追蹤、縮放打關鍵影格），不寫死片段的關鍵影格
+{
+  reset();
+  const face = { x: 0.5, y: 0.4, h: 0.15 };
+  const plan: EditPlan = { seed: 1, recipe: 'rhythm', overlays: [], pops: [], shots: [
+    { b0: 0, b1: 8, mediaId: 'v', in: 0, face, push: true },
+    { b0: 8, b1: 16, mediaId: 'i', in: 0, face, push: true, anchor: { t: 0, x: 0.5, y: 0.4, w: 0.1, h: 0.15 } },
+  ] };
+  const [a, b] = planItems(plan, src, S()).clips;
+  ok(!!a.subject && !a.keys.scaleX, `影片：有追蹤目標、沒有寫死的縮放（${JSON.stringify(Object.keys(a.keys))}）`);
+  const push = a.effects?.find((f) => f.moduleId === FOLLOW_PUSH_ID);
+  const zk = push?.keys?.zoom;
+  ok(!!push && !!zk && zk[0].v < zk[1].v && zk[1].v >= 1.12 && zk[1].v <= 1.45, '跟隨推近：縮放從寬推近（1.12..1.45）');
+  const c = push?.params.center as number[];
+  ok(!!c && Math.abs(c[0] - 0.5) < 1e-6 && Math.abs(c[1] - 0.4) < 1e-6, `沒有追蹤結果時中心 = 臉的位置（${c}）`);
+  ok(!!b.subject && b.effects?.some((f) => f.moduleId === FOLLOW_PUSH_ID) && !b.keys.scaleX, '圖片也一樣');
+  const def = parseParams(S().modules.find((m) => m.id === FOLLOW_PUSH_ID)!.code).find((d) => d.name === 'center');
+  ok(!!def?.follow, '中心參數預設跟隨目標');
 }
 
 // 使用者標的副歌（歌的秒數）→ 最近的拍號；範圍外的不算

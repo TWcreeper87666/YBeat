@@ -3,6 +3,7 @@
  */
 import { $t } from '../i18n';
 import { attachedAudioIds, keyOf, laneOf, parseKey, spansOf, useStore, type AnyItem, type Clip } from '../store';
+import { audioLocalTime } from '../engine/audioFx';
 import { beatIndexAtOrAfter, layoutOnBeats, snapBeats, subdivideBeats, timelineBeats, useBeatVersion, type Beat } from '../engine/beats';
 import { useBeatAnalysis } from '../engine/beatAnalysis';
 import { usePrefs } from '../prefs';
@@ -120,7 +121,7 @@ export function fitToBeats(every: number) {
         for (const a of s.audios) {
           if (a.link !== c.link) continue;
           const am = s.media.find((m) => m.id === a.mediaId);
-          const amax = am ? (am.duration - a.in) / (a.rate || 1) : Infinity;
+          const amax = am ? audioLocalTime(a, am.duration) : Infinity;
           patches[keyOf('audio', a.id)] = { start: a.start + (start - c.start), duration: Math.min(duration, amax) };
           moving.add(keyOf('audio', a.id));
         }

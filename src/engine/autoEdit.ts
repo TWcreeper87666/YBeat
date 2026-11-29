@@ -176,7 +176,7 @@ export interface PlanOverlay {
 }
 /** speedSkip：變速沒套上的影片鏡頭，各原因幾個（產生結果裡顯示，方便調整） */
 export type SpeedSkip = 'spacing' | 'kind' | 'short' | 'cut' | 'motion' | 'ban';
-export interface EditPlan { seed: number; recipe: string; shots: PlanShot[]; overlays: PlanOverlay[]; pops: PlanPop[]; speedSkip?: Partial<Record<SpeedSkip, number>>;
+export interface EditPlan { seed: number; seeds: PlanSeeds; recipe: string; shots: PlanShot[]; overlays: PlanOverlay[]; pops: PlanPop[]; speedSkip?: Partial<Record<SpeedSkip, number>>;
   /** 主體跳出的位置（drop + 能量上升）有幾個、能用的主體有幾個（沒有跳出時告訴使用者為什麼） */
   popStats?: { slots: number; subjects: number } }
 export interface PlanInput {
@@ -185,9 +185,12 @@ export interface PlanInput {
   media: PlanMedia[];
   recipe: Recipe;
   seed: number;
+  seeds?: PlanSeeds;
   range?: [number, number];
   options?: PlanOptions;
+  board?: { cuts?: { b: number; pin?: true }[]; keepCuts?: boolean; shots?: { b0: number; mediaId: string; in?: number }[] };
 }
+export interface PlanSeeds { cuts: number; shots: number; tr: number; fx: number }
 
 function random(seed: number): () => number {
   let state = seed >>> 0;
@@ -210,23 +213,25 @@ function ruleHash(seed: number, id: string, beat?: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-function beatTime(beats: { t: number }[], i: number): number {
-  if (i < beats.length) return beats[i].t;
+export function beatTime(beats: { t: number }[], i: number): number {
+  if (i < beats.length && i >= 0) {
+    const lo = Math.floor(i);
+    if (lo === i) return beats[lo].t;
+    if (lo + 1 < beats.length) return beats[lo].t + (beats[lo + 1].t - beats[lo].t) * (i - lo);
+  }
   const n = beats.length;
   if (!n) return i * 0.5;
   const period = n >= 2 ? (beats[n - 1].t - beats[Math.max(0, n - 9)].t) / Math.min(8, n - 1) : 0.5;
   return beats[n - 1].t + (i - n + 1) * period;
 }
 
-/** 用拍號產生可重現的剪輯計畫。 */
-export function planEdit(input: PlanInput): EditPlan {
+function createContext(input: PlanInput) {
   const { beats, music, media, recipe, seed } = input;
   const settings = input.options ?? DEFAULT_OPTIONS;
-  const start = Math.max(0, Math.min(beats.length, Math.floor(input.range?.[0] ?? 0)));
-  const end = Math.max(start, Math.min(beats.length, Math.floor(input.range?.[1] ?? beats.length)));
-  const plan: EditPlan = { seed, recipe: recipe.id, shots: [], overlays: [], pops: [] };
-  if (!media.length || start === end) return plan;
-  const rng = random(seed);
+  const start = Math.max(0, Math.min(beats.length, input.range?.[0] ?? 0));
+  const end = Math.max(start, Math.min(beats.length, input.range?.[1] ?? beats.length));
+  const seeds = input.seeds ?? { cuts: ruleHash(seed, 'cuts'), shots: ruleHash(seed, 'shots'), tr: ruleHash(seed, 'tr'), fx: ruleHash(seed, 'fx') };
+  const plan: EditPlan = { seed, seeds: { ...seeds }, recipe: recipe.id, shots: [], overlays: [], pops: [] };
   const hard = new Set<number>([start, end]);
   for (const section of music.sections) {
     if (section.b0 > start && section.b0 < end) hard.add(section.b0);
@@ -239,12 +244,41 @@ export function planEdit(input: PlanInput): EditPlan {
   const lockedShots = settings.locked?.shots ?? [], lockedFx = settings.locked?.fx ?? [];
   const inLocked = (b0: number, b1: number) => lockedShots.some(([a, b]) => b0 < b && a < b1);
   const hardCuts = [...new Set([...hard, ...zones.flatMap((z) => [z.b0, z.b1]), ...lockedShots.flat()].filter((b) => b > start && b < end))].sort((a, b) => a - b);
+  const pins = (input.board?.cuts ?? []).filter((c) => c.pin && Number.isFinite(c.b) && c.b > start && c.b < end &&
+    beatTime(beats, c.b) - beatTime(beats, start) >= 1 / 60 && beatTime(beats, end) - beatTime(beats, c.b) >= 1 / 60).map((c) => c.b);
+  pins.push(...(input.board?.shots ?? []).map((s) => s.b0).filter((b) => Number.isFinite(b) && b > start && b < end));
+  hardCuts.push(...pins.filter((b) => !hardCuts.some((c) => Math.abs(c - b) < 1e-6)));
+  hardCuts.sort((a, b) => a - b);
   const duration = (b0: number, b1: number) => beatTime(beats, b1) - beatTime(beats, b0);
 
-  // 用獨立亂數決定跳出，避免改動原本的剪輯順序。
+  const reveal = new Map<number, PlanPop>();
+  const blockedMedia = (id: string, b0: number, b1: number) => plan.pops.some((p) =>
+    (p.mediaId === id || p.revealMediaId === id) && b0 < p.b1 && p.b0 < b1);
+  const speedOptions = settings.speed;
+  const every = !!speedOptions?.every;
+  const boost = Math.max(1, speedOptions?.boost ?? 1);
+  const reserveReverse = !every && !!speedOptions?.per32 && speedOptions.variants.some((v) =>
+    v === 'rewindToCut' || v === 'reverseForwardB' || v === 'rewindReturn');
+  const speedRng = reserveReverse ? random(ruleHash(seeds.cuts, 'speed')) : undefined;
+  const speedBudget = new Map<number, number>(), speedCounts = new Map<number, number>();
+  const fixed = new Map<number, PlanShot>();
+  const fixedRamp = new Set<number>();
+  const spans: { b0: number; b1: number; fixed?: true }[] = [];
+  return { beats, music, media, recipe, seed, seeds, settings, start, end, plan, hard, zones, board: input.board, pins,
+    zoneAt, inZone, lockedShots, lockedFx, inLocked, hardCuts, duration, reveal, blockedMedia,
+    speedOptions, every, boost, reserveReverse, speedRng, speedBudget, speedCounts, fixed, fixedRamp, spans };
+}
+type Context = ReturnType<typeof createContext>;
+
+function skeleton(ctx: Context) {
+  const { beats, music, media, recipe, seeds, settings, start, end, plan, hardCuts, duration,
+    inZone, inLocked, reveal, speedOptions, boost, reserveReverse, speedRng, speedBudget,
+    speedCounts, fixed, fixedRamp, spans, lockedShots, zoneAt } = ctx;
+  const rng = random(seeds.cuts);
+  const crossesPin = (a: number, b: number) => ctx.pins.some((pin) => pin > a && pin < b);
   const popOptions = settings.pops;
   if (popOptions?.variants.length && popOptions.per32 > 0) {
-    const popRng = random(seed ^ 0x504f5053);
+    const popRng = rng;
     const enabled = [...new Set(popOptions.variants)].filter((v): v is PopVariant =>
       ['step', 'mono', 'fly', 'shake', 'crossShot', 'textBehind', 'trail', 'grid', 'spin', 'dim', 'halo', 'blur',
         'silhouetteWindow', 'subjectHole'].includes(v));
@@ -259,8 +293,8 @@ export function planEdit(input: PlanInput): EditPlan {
       if (!budget.has(bucket)) budget.set(bucket, Math.floor(popOptions.per32) + (popRng() < popOptions.per32 % 1 ? 1 : 0));
       if (!marked.length && (counts.get(bucket) ?? 0) >= budget.get(bucket)!) continue;
       if (plan.pops.some((p) => Math.abs(p.b1 - b1) < 16)) continue;
-      if (inZone('noPop', b1 - 4, b1 + 1) || inLocked(b1 - 4, b1 + 1)) continue;
-      const sectionKind = music.sections.find((s) => s.b0 <= b1 && b1 < s.b1)?.kind;
+      if (inZone('noPop', b1 - 4, b1 + 1) || inLocked(b1 - 4, b1 + 1) || crossesPin(b1 - 4, b1)) continue;
+      const sectionKind = music.sections.find((s) => s.b0 <= Math.floor(b1) && Math.floor(b1) < s.b1)?.kind;
       const candidates = media.filter((m) => m.kind === 'image' && (m.pop?.ok || m.pop?.loose) &&
         (m.weight !== 0 || !media.some((item) => item.weight !== 0)));
       const subjects = candidates.some((m) => m.popSuit !== 0)
@@ -312,33 +346,32 @@ export function planEdit(input: PlanInput): EditPlan {
         break;
       }
       if (!picked) continue;
+      if (crossesPin(picked.b0, picked.b1)) continue;
+      if (ctx.board?.keepCuts && ctx.board.cuts && ![picked.b0, picked.b1].every((b) =>
+        b === start || b === end || ctx.board!.cuts!.some((c) => Math.abs(c.b - b) < 1e-6))) continue;
       plan.pops.push(picked);
       lastVariant = picked.variant;
       counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
     }
     plan.pops.sort((a, b) => a.b1 - b.b1);
   }
-  const reveal = new Map(plan.pops.map((p) => [p.b1, p]));
-  const blockedMedia = (id: string, b0: number, b1: number) => plan.pops.some((p) =>
-    (p.mediaId === id || p.revealMediaId === id) && b0 < p.b1 && p.b0 < b1);
-
-  const speedOptions = settings.speed;
-  const every = !!speedOptions?.every;
-  const boost = Math.max(1, speedOptions?.boost ?? 1);
-  // 每個鏡頭都套用：不另外預留倒播的位置（每個鏡頭本來就會輪到）
-  const reserveReverse = !every && !!speedOptions?.per32 && speedOptions.variants.some((v) =>
-    v === 'rewindToCut' || v === 'reverseForwardB' || v === 'rewindReturn');
-  const speedRng = reserveReverse ? random(seed ^ 0x53504545) : undefined;
-  const speedBudget = new Map<number, number>();
-  const speedCounts = new Map<number, number>();
-  const fixed = new Map<number, PlanShot>();
-  const usedReverse = new Map<string, { t0: number; t1: number }[]>();
+  for (const p of plan.pops) reveal.set(p.b1, p);
+  if (ctx.board?.keepCuts && ctx.board.cuts) {
+    const cuts = [start, ...ctx.board.cuts.map((c) => c.b).filter((b) => Number.isFinite(b) && b > start && b < end), end]
+      .sort((a, b) => a - b).reduce<number[]>((out, b) => {
+        if (!out.length || beatTime(beats, b) - beatTime(beats, out[out.length - 1]) >= 1 / 60) out.push(b);
+        return out;
+      }, []);
+    if (cuts[cuts.length - 1] !== end) cuts[cuts.length - 1] = end;
+    for (let i = 1; i < cuts.length; i++) if (!inLocked(cuts[i - 1], cuts[i])) spans.push({ b0: cuts[i - 1], b1: cuts[i] });
+    return;
+  }
   if (reserveReverse && speedOptions && speedRng) {
     const enabled = new Set(speedOptions.variants);
     const events = [...new Set([...music.drops, ...music.sections.flatMap((s) => [s.b0, s.b1])])]
       .filter((b) => b > start && b < end);
     const downbeats = Array.from({ length: end - start }, (_, i) => start + i)
-      .filter((b) => beats[b]?.down && music.level[b] === 2);
+      .filter((b) => beats[Math.floor(b)]?.down && music.level[Math.floor(b)] === 2);
     const proposals: { b0: number; b1: number; variant: SpeedVariant; event: number }[] = [];
     for (const b of events) {
       const first = proposals.length;
@@ -354,7 +387,7 @@ export function planEdit(input: PlanInput): EditPlan {
         [proposals[first], proposals[first + 1]] = [proposals[first + 1], proposals[first]];
     }
     for (const b of downbeats) if (enabled.has('rewindReturn') && b + 4 <= end &&
-      Array.from({ length: 4 }, (_, i) => music.level[b + i]).every((level) => level === 2) &&
+      Array.from({ length: 4 }, (_, i) => music.level[Math.floor(b + i)]).every((level) => level === 2) &&
       !hardCuts.some((cut) => cut > b && cut < b + 4))
       proposals.push({ b0: b, b1: b + 4, variant: 'rewindReturn', event: b });
     const chosenEvents: number[] = [];
@@ -363,6 +396,7 @@ export function planEdit(input: PlanInput): EditPlan {
     const reserveCounts = new Map<number, number>();
     for (const proposal of proposals) {
       const { b0, b1, variant, event } = proposal;
+      if (ctx.board?.shots?.some((pin) => pin.b0 >= b0 && pin.b0 < b1)) continue;
       if (chosenEvents.some((b) => Math.abs(b - event) < 8) ||
         [...fixed.values()].some((shot) => b0 < shot.b1 + 4 && shot.b0 < b1 + 4) ||
         plan.pops.some((pop) => b0 < pop.b1 && pop.b0 < b1 || pop.b1 >= b0 && pop.b1 < b1) || inZone('noSpeed', b0, b1) || inLocked(b0, b1)) continue;
@@ -375,41 +409,54 @@ export function planEdit(input: PlanInput): EditPlan {
       if (!raw) continue;
       const curve = boostSpeed(raw, boost);
       const window = curve.sourceMax - curve.sourceMin;
-      const sectionKind = music.sections.find((s) => s.b0 <= b0 && b0 < s.b1)?.kind;
-      const candidates = media.filter((m) => m.kind === 'video' &&
-        (m.weight !== 0 || !media.some((item) => item.weight !== 0)))
-        .map((m) => {
-          const latest = m.duration - 0.02 - curve.sourceMax;
-          if (!(window > 0) || latest < -curve.sourceMin) return null;
-          const w0 = m.info
-            ? Math.min(bestIn(m.info, window, 1, usedReverse.get(m.id) ?? [], speedRng, m.highlights, m.ban),
-              m.duration - 0.02 - window)
-            : speedRng() * Math.max(0, latest + curve.sourceMin);
-          const w1 = w0 + window;
-          const margin = (m.info?.step ?? 0.2) / 2;
-          const samples = m.info?.motion.slice(Math.max(0, Math.floor(w0 / m.info.step)),
-            Math.min(m.info.motion.length, Math.ceil(w1 / m.info.step)));
-          const motion = samples?.length ? samples.reduce((sum, value) => sum + value, 0) / samples.length : m.info ? 0 : 1;
-          if (w0 < -1e-8 || w1 > m.duration - 0.02 + 1e-8 || motion < 0.15 || banned(m.ban, w0, w1) ||
-            m.info?.cuts.some((cut) => w0 < cut + margin && w1 > cut - margin)) return null;
-          const role = m.roles === undefined ? 0.5 : sectionKind && m.roles.includes(sectionKind) ? 1 : 0;
-          return { m, w0, w1, rank: motion + role * 0.1 + (m.weight ?? 0.5) * 0.05 };
-        }).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null)
-        .sort((a, b) => b.rank - a.rank || a.m.id.localeCompare(b.m.id));
-      const choice = candidates[0];
-      if (!choice) continue;
-      const w0 = alignPeak(choice.m, choice.w0, window, speedFocus(curve, b0, b1, (b) => beatTime(beats, b)) - curve.sourceMin, usedReverse.get(choice.m.id) ?? []);
-      fixed.set(b0, { b0, b1, mediaId: choice.m.id, in: w0 - curve.sourceMin, speed: curve });
-      const regions = usedReverse.get(choice.m.id) ?? [];
-      regions.push({ t0: choice.w0, t1: choice.w1 });
-      usedReverse.set(choice.m.id, regions);
+      if (!media.some((m) => m.kind === 'video' &&
+        (m.weight !== 0 || !media.some((item) => item.weight !== 0)) &&
+        m.duration >= window + 0.02 && (!m.info || m.info.motion.some((v) => v >= 0.15)))) continue;
+      fixed.set(b0, { b0, b1, mediaId: '', in: 0, speed: curve });
+      if (variant === 'rewindToCut') fixedRamp.add(b0);
       speedCounts.set(bucket, (speedCounts.get(bucket) ?? 0) + 1);
       reserveCounts.set(bucket, (reserveCounts.get(bucket) ?? 0) + 1);
       chosenEvents.push(event);
     }
   }
 
-  // 每輪用完素材，依設定洗牌。
+  for (let b0 = start; b0 < end;) {
+    // 鎖住的範圍：上一版的片段留在那裡，跳過去
+    const lock = lockedShots.find(([a, b]) => a <= b0 && b0 < b);
+    if (lock) { b0 = lock[1]; continue; }
+    const fixedShot = fixed.get(b0);
+    if (fixedShot) {
+      spans.push({ b0, b1: fixedShot.b1, fixed: true });
+      b0 = fixedShot.b1;
+      continue;
+    }
+    const level = music.level[Math.floor(b0)] ?? 1;
+    const zone = zoneAt(b0);
+    let length = Math.max(1, zone?.beatsPerShot ?? recipe.beatsPerShot[level]);
+    if (rng() < recipe.jitter) length = rng() < 0.5 ? Math.max(1, Math.round(length / 2)) : length * 2;
+    const stop = reserveReverse
+      ? Math.min(hardCuts.find((b) => b > b0) ?? end,
+        [...fixed.keys()].filter((b) => b > b0).sort((a, b) => a - b)[0] ?? end)
+      : hardCuts.find((b) => b > b0) ?? end;
+    let b1 = Math.min(stop, b0 + length);
+    if (length >= 4 && b1 < stop && !beats[Math.floor(b1)]?.down) {
+      const aligned = [b1 - 1, b1 + 1, b1 - 2, b1 + 2].find((b) => b > b0 && b < stop && beats[Math.floor(b)]?.down);
+      if (aligned !== undefined) b1 = aligned;
+    }
+    const pinnedStop = ctx.pins.some((pin) => Math.abs(pin - stop) < 1e-6);
+    while (b1 < stop && duration(b0, b1) < recipe.minShotSec) b1 = Math.min(stop, b1 + 1);
+    while (!pinnedStop && b1 > b0 + 1 && duration(b0, b1) > recipe.maxShotSec) b1--;
+    if (!pinnedStop && b1 < stop && duration(b1, stop) < recipe.minShotSec && duration(b0, stop) <= recipe.maxShotSec) b1 = stop;
+    if (pinnedStop && b1 < stop && duration(b1, stop) < 1 / 60) b1 = stop;
+    spans.push({ b0, b1 });
+    b0 = b1;
+  }
+}
+
+function shots(ctx: Context) {
+  const { beats, music, media, recipe, seeds, settings, plan, duration, zoneAt, reveal, blockedMedia,
+    fixed, spans } = ctx;
+  const rng = random(seeds.shots);
   let queue: PlanMedia[] = [];
   let previousMedia = '';
   const normal = media.filter((item) => !item.popOnly);
@@ -456,49 +503,59 @@ export function planEdit(input: PlanInput): EditPlan {
       [queue[0], queue[i]] = [queue[i], queue[0]];
     }
   };
-  const usedVideo = new Map<string, { b0: number; b1: number }[]>(
-    [...usedReverse].map(([id, regions]): [string, { b0: number; b1: number }[]] =>
-      [id, regions.map((region) => ({ b0: region.t0, b1: region.t1 }))]));
+  const usedVideo = new Map<string, { b0: number; b1: number }[]>();
   let previousMotion = 0;
-  let previousTransition = '';
-  for (let b0 = start; b0 < end;) {
-    // 鎖住的範圍：上一版的片段留在那裡，跳過去
-    const lock = lockedShots.find(([a, b]) => a <= b0 && b0 < b);
-    if (lock) { b0 = lock[1]; previousTransition = ''; continue; }
-    const fixedShot = fixed.get(b0);
-    if (fixedShot) {
+  for (const { b0, b1, fixed: isFixed } of spans) {
+    if (isFixed) {
+      const shot = fixed.get(b0)!;
+      const curve = shot.speed!, window = curve.sourceMax - curve.sourceMin;
+      const sectionKind = music.sections.find((s) => s.b0 <= Math.floor(b0) && Math.floor(b0) < s.b1)?.kind;
+      const candidates = media.filter((m) => m.kind === 'video' &&
+        (m.weight !== 0 || !media.some((item) => item.weight !== 0)))
+        .map((m) => {
+          const latest = m.duration - 0.02 - curve.sourceMax;
+          if (!(window > 0) || latest < -curve.sourceMin) return null;
+          const prior = (usedVideo.get(m.id) ?? []).map((r) => ({ t0: r.b0, t1: r.b1 }));
+          const w0 = m.info ? Math.min(bestIn(m.info, window, 1, prior, rng, m.highlights, m.ban), m.duration - 0.02 - window)
+            : rng() * Math.max(0, latest + curve.sourceMin);
+          const w1 = w0 + window, margin = (m.info?.step ?? 0.2) / 2;
+          const samples = m.info?.motion.slice(Math.max(0, Math.floor(w0 / m.info.step)),
+            Math.min(m.info.motion.length, Math.ceil(w1 / m.info.step)));
+          const motion = samples?.length ? samples.reduce((sum, value) => sum + value, 0) / samples.length : m.info ? 0 : 1;
+          if (w0 < -1e-8 || w1 > m.duration - 0.02 + 1e-8 || motion < 0.15 || banned(m.ban, w0, w1) ||
+            m.info?.cuts.some((cut) => w0 < cut + margin && w1 > cut - margin)) return null;
+          const role = m.roles === undefined ? 0.5 : sectionKind && m.roles.includes(sectionKind) ? 1 : 0;
+          return { m, w0, w1, rank: motion + role * 0.1 + (m.weight ?? 0.5) * 0.05 };
+        }).filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null)
+        .sort((a, b) => b.rank - a.rank || a.m.id.localeCompare(b.m.id));
+      const choice = candidates[0];
+      if (choice) {
+        const prior = (usedVideo.get(choice.m.id) ?? []).map((r) => ({ t0: r.b0, t1: r.b1 }));
+        const w0 = alignPeak(choice.m, choice.w0, window, speedFocus(curve, b0, b1, (b) => beatTime(beats, b)) - curve.sourceMin, prior);
+        shot.mediaId = choice.m.id;
+        shot.in = w0 - curve.sourceMin;
+        usedVideo.set(choice.m.id, [...(usedVideo.get(choice.m.id) ?? []), { b0: choice.w0, b1: choice.w1 }]);
+      } else {
+        const fallback = media.find((m) => m.kind === 'video' && m.duration >= duration(b0, b1)) ?? media[0];
+        shot.mediaId = fallback.id;
+        delete shot.speed;
+      }
       if (!queue.length) refill();
-      const index = queue.findIndex((m) => m.id === fixedShot.mediaId);
+      const index = queue.findIndex((m) => m.id === shot.mediaId);
       if (index >= 0) queue.splice(index, 1);
-      plan.shots.push(fixedShot);
-      previousMedia = fixedShot.mediaId;
-      { const fm = media.find((m) => m.id === fixedShot.mediaId); if (fm) previousSrc = srcOf(fm); }
-      previousTransition = '';
-      b0 = fixedShot.b1;
+      plan.shots.push(shot);
+      previousMedia = shot.mediaId;
+      { const fm = media.find((m) => m.id === shot.mediaId); if (fm) previousSrc = srcOf(fm); }
       continue;
     }
-    const level = music.level[b0] ?? 1;
+    const level = music.level[Math.floor(b0)] ?? 1;
     const zone = zoneAt(b0);
-    let length = Math.max(1, zone?.beatsPerShot ?? recipe.beatsPerShot[level]);
-    if (rng() < recipe.jitter) length = rng() < 0.5 ? Math.max(1, Math.round(length / 2)) : length * 2;
-    const stop = reserveReverse
-      ? Math.min(hardCuts.find((b) => b > b0) ?? end,
-        [...fixed.keys()].filter((b) => b > b0).sort((a, b) => a - b)[0] ?? end)
-      : hardCuts.find((b) => b > b0) ?? end;
-    let b1 = Math.min(stop, b0 + length);
-    if (length >= 4 && b1 < stop && !beats[b1]?.down) {
-      const aligned = [b1 - 1, b1 + 1, b1 - 2, b1 + 2].find((b) => b > b0 && b < stop && beats[b]?.down);
-      if (aligned !== undefined) b1 = aligned;
-    }
-    while (b1 < stop && duration(b0, b1) < recipe.minShotSec) b1++;
-    while (b1 > b0 + 1 && duration(b0, b1) > recipe.maxShotSec) b1--;
-    if (b1 < stop && duration(b1, stop) < recipe.minShotSec && duration(b0, stop) <= recipe.maxShotSec) b1 = stop;
-
     if (!queue.length) refill();
     const shotSec = duration(b0, b1);
-    const sectionKind = music.sections.find((section) => section.b0 <= b0 && b0 < section.b1)?.kind;
+    const sectionKind = music.sections.find((section) => section.b0 <= Math.floor(b0) && Math.floor(b0) < section.b1)?.kind;
     let choice = -1, bestScore = -Infinity;
     const reserved = reveal.get(b0);
+    const pinned = ctx.board?.shots?.find((s) => Math.abs(s.b0 - b0) < 1e-6 && media.some((m) => m.id === s.mediaId && !m.popOnly));
     // 輪流隨機：照排好的順序，第一個能用的就用（不看適合度）
     if (settings.order === 'bag' && !reserved)
       choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && m.id !== previousMedia && (m.kind !== 'video' || freeRoom(m.duration, m.ban) + 1e-9 >= shotSec));
@@ -525,13 +582,14 @@ export function planEdit(input: PlanInput): EditPlan {
       refill();
       choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1));
     }
-    const item = reserved ? media.find((m) => m.id === (reserved.revealMediaId ?? reserved.mediaId))! : queue[choice] ?? queue[0];
-    if (choice >= 0) queue.splice(choice, 1);
-    if (item.kind === 'video' && item.duration + 1e-9 < duration(b0, b1)) {
-      while (b1 > b0 + 1 && duration(b0, b1) > item.duration + 1e-9) b1--;
-    }
+    const item = pinned ? media.find((m) => m.id === pinned.mediaId)! : reserved ? media.find((m) => m.id === (reserved.revealMediaId ?? reserved.mediaId))! : queue[choice] ?? queue[0];
+    if (pinned) {
+      const pinIndex = queue.findIndex((m) => m.id === item.id);
+      if (pinIndex >= 0) queue.splice(pinIndex, 1);
+    } else if (choice >= 0) queue.splice(choice, 1);
     const shot: PlanShot = { b0, b1, mediaId: item.id, in: 0 };
     if (item.kind === 'video') {
+      if (item.duration + 1e-9 < shotSec) { plan.shots.push(shot); previousMedia = item.id; previousSrc = srcOf(item); continue; }
       const latest = Math.max(0, item.duration - duration(b0, b1));
       const regions = usedVideo.get(item.id) ?? [];
       if (item.info) {
@@ -544,6 +602,7 @@ export function planEdit(input: PlanInput): EditPlan {
         const distance = (candidate: number) => regions.length ? Math.min(...regions.map((r) => Math.max(r.b0 - (candidate + duration(b0, b1)), candidate - r.b1, 0))) : 0;
         shot.in = options.sort((a, b) => distance(b) - distance(a))[0];
       }
+      if (pinned?.in !== undefined && Number.isFinite(pinned.in)) shot.in = Math.min(latest, Math.max(0, pinned.in));
       regions.push({ b0: shot.in, b1: shot.in + duration(b0, b1) });
       usedVideo.set(item.id, regions);
     } else if (settings.kenBurns && !reserved) {
@@ -559,11 +618,28 @@ export function planEdit(input: PlanInput): EditPlan {
         : { from: { scale: 1 + delta, x, y }, to: { scale: 1, x: 0, y: 0 } };
     }
     // 分段：這段的轉場清單 / 頻率（null = 不用轉場）
+    plan.shots.push(shot);
+    previousMedia = item.id;
+    previousSrc = srcOf(item);
+  }
+}
+
+function transitions(ctx: Context) {
+  const { music, recipe, seeds, settings, plan, start, hard, zoneAt, reveal, fixed } = ctx;
+  const rng = random(seeds.tr);
+  let previousTransition = '';
+  for (let i = 0; i < plan.shots.length; i++) {
+    const shot = plan.shots[i], b0 = shot.b0;
+    if (i && plan.shots[i - 1].b1 !== b0) previousTransition = '';
+    if (fixed.has(b0)) { previousTransition = ''; continue; }
+    const level = music.level[Math.floor(b0)] ?? 1;
+    const zone = zoneAt(b0);
+    const reserved = reveal.get(b0);
     const trList = zone?.transitions === undefined ? settings.transitions : zone.transitions ?? [];
-    if (plan.shots.length && trList.length && !reserved) {
+    if (i && trList.length && !reserved) {
       const special = hard.has(b0) && b0 !== start;
       // 上一個鏡頭剪前倒抽：倒帶衝進硬切或強烈的轉場（柔和的轉場會把倒帶的力道吃掉）
-      const rewound = plan.shots.at(-1)?.speed?.variant === 'rewindToCut';
+      const rewound = plan.shots[i - 1]?.speed?.variant === 'rewindToCut';
       if (rng() < (zone?.transitionRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate))) {
         const usable = trList.filter((option) => (option.weight ?? 1) > 0 && (!rewound || STRONG_TR.has(option.id)));
         // 不連續用同一個；只開了一種（例如全部都要 Crash Zoom）就照用
@@ -582,70 +658,14 @@ export function planEdit(input: PlanInput): EditPlan {
       }
     }
     if (!shot.transition) previousTransition = '';
-    plan.shots.push(shot);
-    previousMedia = item.id;
-    previousSrc = srcOf(item);
-    b0 = b1;
   }
+}
 
-  // Drop 強調固定保留；其餘點綴受預算與冷卻限制。
-  const flashes: PlanOverlay[] = settings.dropHit === null ? [] : music.drops.filter((d) => d >= start && d < end)
-    .map((d) => ({ b0: d, b1: d + 1, moduleId: settings.dropHit! }));
-  const candidates: PlanOverlay[] = [];
-  const sectionAt = (beat: number) => music.sections.find((section) => section.b0 <= beat && beat < section.b1);
-  const levelMatches = (mood: AccentOpt['mood'], beat: number) => {
-    const level = music.level[beat] ?? 0;
-    return mood === 'calm' ? level === 0 : mood === 'intense' ? level === 2 : level >= 1;
-  };
-  const energyMatches = (mood: AccentOpt['mood'], energy: number, intro: boolean, hold: boolean) =>
-    !(hold && intro && mood !== 'calm') &&
-    (mood === 'calm' ? energy < 0.45 : mood === 'intense' ? energy >= 0.75 : hold || energy >= 0.45);
-  const addSpan = (at: number, sectionEnd: number, length: number, option: AccentOpt) => {
-    if (at < start || at >= end || at >= sectionEnd) return;
-    candidates.push({ b0: at, b1: Math.min(end, sectionEnd, at + Math.max(1, length)), moduleId: option.id,
-      ...(option.everyBeat ? { everyBeat: true } : {}) });
-  };
-  for (const option of settings.accents) {
-    if (option.hit) {
-      const positions = new Set(music.accents.filter((beat) => beat >= start && beat < end));
-      for (let beat = start; beat < end; beat++) if (beat % 8 === 0 && beats[beat]?.down) positions.add(beat);
-      for (const beat of positions) {
-        const section = sectionAt(beat);
-        if (section && levelMatches(option.mood, beat)) addSpan(beat, section.b1, option.beats ?? 1, option);
-      }
-      continue;
-    }
-    for (const section of music.sections) {
-      const b0 = Math.max(start, section.b0), b1 = Math.min(end, section.b1);
-      if (b0 >= b1 || !energyMatches(option.mood, section.energy, section.kind === 'intro', !option.everyBeat)) continue;
-      if (option.everyBeat) {
-        for (let beat = b0; beat < b1; beat++) if (beat % 8 === 0 && beats[beat]?.down)
-          addSpan(beat, b1, option.beats ?? (rng() < 0.5 ? 4 : 8), option);
-      } else {
-        for (const beat of [section.b0, section.b0 + 8])
-          addSpan(beat, b1, option.beats ?? (rng() < 0.5 ? 4 : 8), option);
-      }
-    }
-  }
-  const selected = [...flashes];
-  const order = candidates.map((item) => ({ item, rank: rng() })).sort((a, b) => a.rank - b.rank);
-  const accentBudgets = new Map<number, number>();
-  for (const { item } of order) {
-    if (selected.some((other) => item.b0 < other.b1 + 4 && other.b0 < item.b1 + 4)) continue;
-    const window = Math.floor((item.b0 - start) / 32);
-    const budget = recipe.accentsPer32;
-    if (!accentBudgets.has(window)) accentBudgets.set(window,
-      Math.floor(budget) + (rng() < budget % 1 ? 1 : 0));
-    const allowed = accentBudgets.get(window)!;
-    if (selected.filter((o) => !flashes.includes(o) && Math.floor((o.b0 - start) / 32) === window).length >= allowed) continue;
-    selected.push(item);
-  }
-  selected.sort((a, b) => a.b0 - b.b0 || a.b1 - b.b1);
-  plan.overlays = selected.filter((item, i) => (flashes.includes(item) || i === 0 || item.moduleId !== selected[i - 1].moduleId) &&
-    !plan.pops.some((p) => item.b0 < p.b1 && p.b0 < item.b1));
-
+function speed(ctx: Context) {
+  const { beats, music, media, seeds, plan, start, end, duration, inZone, reveal,
+    speedOptions, every, boost, reserveReverse, speedBudget, speedCounts } = ctx;
   if (speedOptions?.variants.length && (speedOptions.per32 > 0 || every)) {
-    const assignmentRng = speedRng ?? random(seed ^ 0x53504545);
+    const assignmentRng = random(ruleHash(seeds.shots, 'speed'));
     const skip: Partial<Record<SpeedSkip, number>> = {};
     const skipped = (k: SpeedSkip) => { skip[k] = (skip[k] ?? 0) + 1; };
     plan.speedSkip = skip;
@@ -679,7 +699,7 @@ export function planEdit(input: PlanInput): EditPlan {
       if (!speedBudget.has(bucket)) speedBudget.set(bucket,
         Math.floor(speedOptions.per32) + (assignmentRng() < speedOptions.per32 % 1 ? 1 : 0));
       if (!every && (speedCounts.get(bucket) ?? 0) >= speedBudget.get(bucket)!) { skipped('spacing'); continue; }
-      const level = music.level[shot.b0] ?? 1;
+      const level = music.level[Math.floor(shot.b0)] ?? 1;
       const length = shot.b1 - shot.b0;
       const hits = [...new Set([...music.accents, ...beats.flatMap((beat, b) => beat.down ? [b] : [])])]
         .filter((b) => b > shot.b0 && b < shot.b1);
@@ -753,6 +773,66 @@ export function planEdit(input: PlanInput): EditPlan {
       lastEnd = shot.b1;
     }
   }
+}
+
+function fx(ctx: Context) {
+  const { beats, music, recipe, seeds, settings, plan, start, end, zones, lockedFx } = ctx;
+  const rng = random(seeds.fx);
+  const flashes: PlanOverlay[] = settings.dropHit === null ? [] : music.drops.filter((d) => d >= start && d < end)
+    .map((d) => ({ b0: d, b1: d + 1, moduleId: settings.dropHit! }));
+  const candidates: PlanOverlay[] = [];
+  const sectionAt = (beat: number) => music.sections.find((section) => section.b0 <= Math.floor(beat) && Math.floor(beat) < section.b1);
+  const levelMatches = (mood: AccentOpt['mood'], beat: number) => {
+    const level = music.level[Math.floor(beat)] ?? 0;
+    return mood === 'calm' ? level === 0 : mood === 'intense' ? level === 2 : level >= 1;
+  };
+  const energyMatches = (mood: AccentOpt['mood'], energy: number, intro: boolean, hold: boolean) =>
+    !(hold && intro && mood !== 'calm') &&
+    (mood === 'calm' ? energy < 0.45 : mood === 'intense' ? energy >= 0.75 : hold || energy >= 0.45);
+  const addSpan = (at: number, sectionEnd: number, length: number, option: AccentOpt) => {
+    if (at < start || at >= end || at >= sectionEnd) return;
+    candidates.push({ b0: at, b1: Math.min(end, sectionEnd, at + Math.max(1, length)), moduleId: option.id,
+      ...(option.everyBeat ? { everyBeat: true } : {}) });
+  };
+  for (const option of settings.accents) {
+    if (option.hit) {
+      const positions = new Set(music.accents.filter((beat) => beat >= start && beat < end));
+      for (let beat = start; beat < end; beat++) if (beat % 8 === 0 && beats[Math.floor(beat)]?.down) positions.add(beat);
+      for (const beat of positions) {
+        const section = sectionAt(beat);
+        if (section && levelMatches(option.mood, beat)) addSpan(beat, section.b1, option.beats ?? 1, option);
+      }
+      continue;
+    }
+    for (const section of music.sections) {
+      const b0 = Math.max(start, section.b0), b1 = Math.min(end, section.b1);
+      if (b0 >= b1 || !energyMatches(option.mood, section.energy, section.kind === 'intro', !option.everyBeat)) continue;
+      if (option.everyBeat) {
+        for (let beat = b0; beat < b1; beat++) if (beat % 8 === 0 && beats[Math.floor(beat)]?.down)
+          addSpan(beat, b1, option.beats ?? (rng() < 0.5 ? 4 : 8), option);
+      } else {
+        for (const beat of [section.b0, section.b0 + 8])
+          addSpan(beat, b1, option.beats ?? (rng() < 0.5 ? 4 : 8), option);
+      }
+    }
+  }
+  const selected = [...flashes];
+  const order = candidates.map((item) => ({ item, rank: rng() })).sort((a, b) => a.rank - b.rank);
+  const accentBudgets = new Map<number, number>();
+  for (const { item } of order) {
+    if (selected.some((other) => item.b0 < other.b1 + 4 && other.b0 < item.b1 + 4)) continue;
+    const window = Math.floor((item.b0 - start) / 32);
+    const budget = recipe.accentsPer32;
+    if (!accentBudgets.has(window)) accentBudgets.set(window,
+      Math.floor(budget) + (rng() < budget % 1 ? 1 : 0));
+    const allowed = accentBudgets.get(window)!;
+    if (selected.filter((o) => !flashes.includes(o) && Math.floor((o.b0 - start) / 32) === window).length >= allowed) continue;
+    selected.push(item);
+  }
+  selected.sort((a, b) => a.b0 - b.b0 || a.b1 - b.b1);
+  plan.overlays = selected.filter((item, i) => (flashes.includes(item) || i === 0 || item.moduleId !== selected[i - 1].moduleId) &&
+    !plan.pops.some((p) => item.b0 < p.b1 && p.b0 < item.b1));
+
   if (settings.rules?.length) {
     const priorities: Record<RuleWhen, number> = { section: 0, beat: 1, cut: 2, accent: 3, drop: 4 };
     const proposals: { overlay: PlanOverlay; rule: RuleOpt; lane: number }[] = [];
@@ -780,20 +860,32 @@ export function planEdit(input: PlanInput): EditPlan {
           const chance = Math.min(1, (trigger.chance ?? 1) * rate);
           const { chance: _c, ...rest } = trigger;
           push(rule, lane, p0, p1, (chance < 1 ? { ...rest, chance } : rest) as PlanTrigger);
-        } else if (rate >= 1 || ruleHash(seed, `${rule.id}:zone`, p0) / 4294967296 < rate) push(rule, lane, p0, p1);
+        } else if (rate >= 1 || ruleHash(seeds.fx, `${rule.id}:zone`, p0) / 4294967296 < rate) push(rule, lane, p0, p1);
       }
       if (cur < b1) push(rule, lane, cur, b1, trigger);
     };
     // 變速：衝進剪接點這幾種的落點（下一個鏡頭的第一拍）當重音；變速期間不疊縮放類
-    const LANDING = new Set<SpeedVariant>(['hitRamp', 'whooshRamp', 'tapeStop', 'rewindToCut']);
-    const ramps = plan.shots.filter((shot) => shot.speed && LANDING.has(shot.speed.variant));
+    const ramps = ctx.spans.filter(({ b0, b1 }) => {
+      if (!ctx.speedOptions || !(ctx.speedOptions.per32 > 0 || ctx.every)) return false;
+      if (ctx.inZone('noSpeed', b0, b1)) return false;
+      const enabled = ctx.speedOptions?.variants ?? [];
+      const length = b1 - b0, level = music.level[Math.floor(b0)] ?? 1;
+      const next = plan.shots.find((shot) => shot.b0 === b1);
+      const boundary = music.drops.includes(b1) || music.sections.some((s) => s.b0 === b1 || s.b1 === b1);
+      return ctx.fixedRamp.has(b0) ||
+        enabled.includes('hitRamp') && level >= 1 && length >= 2 && boundary && !next?.transition ||
+        enabled.includes('tapeStop') && level >= 1 && boundary ||
+        enabled.includes('whooshRamp') && level >= 1 && !!next?.transition &&
+          ['tr-whip', 'tr-zoomblur', 'tr-crashzoom', 'tr-push', 'tr-spin'].includes(next.transition.moduleId) ||
+        enabled.includes('rewindToCut') && (ctx.every && length >= 1 || level >= 1 && length >= 3 && boundary);
+    });
     const landings = ramps.map((shot) => shot.b1).filter((b) => b >= start && b < end);
     const inRamp = (b: number) => ramps.some((shot) => b >= shot.b0 && b < shot.b1);
     for (const [index, rule] of settings.rules.entries()) {
       const lane = rule.lane ?? index;
       if (rule.chance <= 0) continue;
-      const ruleSeed = ruleHash(seed, rule.id);
-      const draw = (beat: number) => ruleHash(seed, rule.id, beat) / 4294967296;
+      const ruleSeed = ruleHash(seeds.fx, rule.id);
+      const draw = (beat: number) => ruleHash(seeds.fx, rule.id, beat) / 4294967296;
       if (rule.when === 'beat' || rule.when === 'cut' || rule.when === 'section') {
         for (const section of music.sections) {
           const b0 = Math.max(start, section.b0), b1 = Math.min(end, section.b1);
@@ -811,12 +903,12 @@ export function planEdit(input: PlanInput): EditPlan {
         }
       } else if (rule.when === 'accent') {
         const events = new Set(music.accents.filter((b) => b >= start && b < end));
-        for (let b = start; b < end; b++) if (b % 8 === 0 && beats[b]?.down) events.add(b);
+        for (let b = start; b < end; b++) if (b % 8 === 0 && beats[Math.floor(b)]?.down) events.add(b);
         for (const b of landings) events.add(b);
         for (const b of events) {
           const section = sectionAt(b);
           // 變速落點不看能量（變速本身已經挑過）
-          if (section && (landings.includes(b) || rule.levels.includes(music.level[b] as 0 | 1 | 2)) && draw(b) < rule.chance)
+          if (section && (landings.includes(b) || rule.levels.includes(music.level[Math.floor(b)] as 0 | 1 | 2)) && draw(b) < rule.chance)
             addRule(rule, lane, b, Math.min(end, section.b1, b + (rule.beats ?? 1)));
         }
       } else {
@@ -863,6 +955,10 @@ export function planEdit(input: PlanInput): EditPlan {
     plan.overlays.sort((a, b) => a.b0 - b.b0 || (a.lane ?? -1) - (b.lane ?? -1));
   }
   // 有人的鏡頭：打開臉部追蹤；有開推近 / 拉遠就推近到臉上
+}
+
+function faces(ctx: Context) {
+  const { media, plan, settings, duration } = ctx;
   for (const shot of plan.shots) {
     const m = media.find((x) => x.id === shot.mediaId);
     if (!m) continue;
@@ -894,10 +990,20 @@ export function planEdit(input: PlanInput): EditPlan {
       shot.push = true;
     }
   }
-  return plan;
 }
 
-/** 往後找最大聲的段落時，最多往後看幾拍（pre-chorus 大多 8～16 小節以內） */
+export function planEdit(input: PlanInput): EditPlan {
+  const ctx = createContext(input);
+  if (!ctx.media.length || ctx.start === ctx.end) return ctx.plan;
+  skeleton(ctx);
+  shots(ctx);
+  transitions(ctx);
+  speed(ctx);
+  fx(ctx);
+  faces(ctx);
+  return ctx.plan;
+}
+
 const RISE_REACH = 64;
 
 /**

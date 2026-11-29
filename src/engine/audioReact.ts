@@ -6,6 +6,7 @@
  */
 import type { AudioClip, AudioFrom, Clip, ClipFx, FxItem, Media, Tracks } from '../store';
 import { audioMuted } from './audio';
+import { audioLocalTime, audioSourceTime } from './audioFx';
 
 const onsetCache = new WeakMap<number[], number[]>();
 
@@ -34,7 +35,7 @@ function onsets(peaks: number[], pps: number): number[] {
   return out;
 }
 
-interface Src { media: Media; src: number; gain: number; rate: number; local: number }
+interface Src { media: Media; src: number; gain: number; rate: number; local: number; clip?: AudioClip }
 
 export interface AudioSignal { level: number; beat: number }
 
@@ -71,7 +72,7 @@ export function audioSignal(
     const m = s.media.get(a.mediaId);
     if (!m?.peaks || m.missing) continue;
     const rate = a.rate ?? 1;
-    srcs.push({ media: m, src: a.in + (t - a.start) * rate, gain: a.volume, rate, local: t - a.start });
+    srcs.push({ media: m, src: audioSourceTime(a, t - a.start), gain: a.volume, rate, local: t - a.start, clip: a });
   }
   for (const c of s.clips) {
     if (t < c.start || t >= c.start + c.duration || (c.link && s.linked.has(c.link)) || s.tracks.video[c.track]?.muted) continue;
@@ -99,7 +100,8 @@ export function audioSignal(
       if (list[mid] <= x.src) { best = mid; lo = mid + 1; } else hi = mid - 1;
     }
     if (best >= 0) {
-      const dt = (x.src - list[best]) / Math.max(0.05, x.rate);
+      // 經過的時間軸秒數（拉長的音符裡，素材 1 秒 = 時間軸好幾秒）
+      const dt = x.clip?.regions?.length ? x.local - audioLocalTime(x.clip, list[best]) : (x.src - list[best]) / Math.max(0.05, x.rate);
       if (dt <= x.local + 1e-6) beat = Math.max(beat, Math.exp(-dt * 9));
     }
   }

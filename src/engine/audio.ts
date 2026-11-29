@@ -6,6 +6,8 @@ import { timeStretch } from './stretch';
 import { evalKeys, type Keyframe } from './keyframes';
 import { psola, psolaPatch, type PitchMark } from './psola';
 import type { PitchResponse } from './pitchWorker';
+import type { Note } from './pitchNotes';
+import { audioSourceEnd } from './audioFx';
 
 export const SAMPLE_RATE = 48000;
 
@@ -143,9 +145,10 @@ export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlan
 const stretched = new Map<string, Promise<AudioBuffer | null>>();
 const needsStretch = (p: AudioPlanItem) => p.keepPitch && Math.abs(p.rate - 1) > 1e-3;
 const needsPitch = (p: AudioPlanItem) => !!p.pitch || !!p.regions?.some((r) => !!r.pitch);
-const needsProcess = (p: AudioPlanItem) => needsStretch(p) || needsPitch(p);
-const stretchKey = (p: AudioPlanItem) => `${p.url}|${p.in.toFixed(4)}|${(p.duration * p.rate).toFixed(4)}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}`;
-export type PitchAnalysis = { f0: Float32Array; hop: number; marks: PitchMark[]; sr: number };
+const needsRegionStretch = (p: AudioPlanItem) => !!p.regions?.some((r) => Math.abs((r.stretch ?? 1) - 1) > 1e-3);
+const needsProcess = (p: AudioPlanItem) => needsStretch(p) || needsPitch(p) || needsRegionStretch(p);
+const stretchKey = (p: AudioPlanItem) => `${p.url}|${p.in.toFixed(4)}|${audioSourceEnd(p).toFixed(4)}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}`;
+export type PitchAnalysis = { f0: Float32Array; hop: number; marks: PitchMark[]; notes: Note[]; sr: number };
 const markCache = new Map<string, Promise<PitchAnalysis | null>>();
 export const usePitchAnalysis = create<{ version: number }>(() => ({ version: 0 }));
 let pitchWorker: Worker | null = null;
@@ -187,7 +190,7 @@ export function pitchAnalysis(url: string, a: number, b: number): Promise<PitchA
         for (let i = 0; i < mono.length; i++) mono[i] += data[first + i] / src.numberOfChannels;
       }
       const result = await analyze(mono, src.sampleRate);
-      return result ? { f0: result.f0, hop: result.hop, marks: result.marks, sr: src.sampleRate } : null;
+      return result ? { f0: result.f0, hop: result.hop, marks: result.marks, notes: result.notes, sr: src.sampleRate } : null;
     }).catch(() => null).then((result) => {
       usePitchAnalysis.setState((s) => ({ version: s.version + 1 }));
       return result;
@@ -196,6 +199,71 @@ export function pitchAnalysis(url: string, a: number, b: number): Promise<PitchA
     if (markCache.size > 32) markCache.delete(markCache.keys().next().value!);
   }
   return job;
+}
+
+/** 有音符拉長時：按音符邊界切段，各段分別變調 / 拉長，接縫用交叉淡化接起來 */
+function renderAudioRegions(chans: Float32Array[], sr: number, marks: PitchMark[], p: AudioPlanItem): Float32Array[] {
+  const sourceLength = chans[0].length;
+  const cuts = new Set([0, sourceLength]);
+  for (const r of p.regions ?? []) {
+    cuts.add(Math.max(0, Math.min(sourceLength, Math.round((r.a - p.in) * sr))));
+    cuts.add(Math.max(0, Math.min(sourceLength, Math.round((r.b - p.in) * sr))));
+  }
+  const edges = [...cuts].sort((a, b) => a - b);
+  const segs: { a: number; b: number; factor: number; semitones: number; length: number }[] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const a = edges[i], b = edges[i + 1];
+    if (b <= a) continue;
+    const center = p.in + (a + b) / (2 * sr);
+    const region = p.regions?.find((r) => center >= r.a && center < r.b);
+    const factor = Math.max(0.1, Math.min(8, region?.stretch ?? 1)) / (p.keepPitch ? p.rate : 1);
+    segs.push({ a, b, factor, semitones: (p.pitch ?? 0) + (region?.pitch ?? 0), length: Math.max(1, Math.round((b - a) * factor)) });
+  }
+  // 每個接縫前後各 half 個取樣做交叉淡化（太短的段落縮短淡化長度）
+  const half = Math.round(sr * 0.005);
+  const fadeAt = segs.map((s, i) => (i ? Math.min(half, Math.floor(segs[i - 1].length / 2), Math.floor(s.length / 2)) : 0));
+  const take = (data: Float32Array, from: number, to: number) => {
+    const piece = new Float32Array(Math.max(0, to - from));
+    const lo = Math.max(0, from), hi = Math.min(data.length, to);
+    if (hi > lo) piece.set(data.subarray(lo, hi), lo - from);
+    return piece;
+  };
+  const target = Math.max(1, Math.round(p.duration * (p.keepPitch ? 1 : p.rate) * sr));
+  const out = chans.map(() => new Float32Array(target));
+  let pos = 0;
+  segs.forEach((s, i) => {
+    const head = fadeAt[i], tail = fadeAt[i + 1] ?? 0;
+    let piece: Float32Array[];
+    if (Math.abs(s.factor - 1) < 1e-3 && Math.abs(s.semitones) < 1e-3) {
+      piece = chans.map((ch) => take(ch, s.a - head, s.b + tail));
+    } else {
+      // 前後多算一段，讓 PSOLA / WSOLA 的開頭結尾不落在接縫上，也留出淡化用的部分
+      const pad = Math.round(sr * 0.03 + (half + 2) / s.factor);
+      const extA = Math.max(0, s.a - pad), extB = Math.min(sourceLength, s.b + pad);
+      const part = chans.map((ch) => ch.subarray(extA, extB));
+      const localMarks = marks.filter((m) => m.at >= extA && m.at < extB).map((m) => ({ ...m, at: m.at - extA }));
+      const rendered = Math.abs(s.semitones) < 1e-3 || !localMarks.length
+        ? timeStretch(part, 1 / s.factor)
+        : psola(part, sr, localMarks, { stretch: s.factor, beta: () => 2 ** (s.semitones / 12), preserveUnvoiced: !p.pitch });
+      const skip = Math.round((s.a - extA) * s.factor);
+      piece = rendered.map((ch) => take(ch, skip - head, skip + s.length + tail));
+    }
+    // 開頭 2×head 淡入、結尾 2×tail 淡出（sin² + cos² = 1，跟前一段疊起來音量不變）
+    const n = piece[0].length, start = pos - head;
+    for (let ch = 0; ch < out.length; ch++) {
+      const src = piece[ch], dst = out[ch];
+      for (let k = 0; k < n; k++) {
+        const at = start + k;
+        if (at < 0 || at >= target) continue;
+        let g = 1;
+        if (k < 2 * head) g = Math.sin((Math.PI / 2) * (k + 0.5) / (2 * head)) ** 2;
+        else if (k >= n - 2 * tail) g = Math.cos((Math.PI / 2) * (k - (n - 2 * tail) + 0.5) / (2 * tail)) ** 2;
+        dst[at] += src[k] * g;
+      }
+    }
+    pos += s.length;
+  });
+  return out;
 }
 /** 已經處理好的聲音（拖播放頭時不能等，處理好的才用） */
 const processedReady = new Map<string, AudioBuffer>();
@@ -212,15 +280,19 @@ function sourceFor(p: AudioPlanItem): Promise<{ buf: AudioBuffer; p: AudioPlanIt
     job = getAudioBuffer(p.url).then(async (src) => {
       if (!src) return null;
       const a = Math.max(0, Math.floor(p.in * src.sampleRate));
-      const b = Math.min(src.length, Math.ceil((p.in + p.duration * p.rate) * src.sampleRate));
+      const b = Math.min(src.length, Math.ceil(audioSourceEnd(p) * src.sampleRate));
       if (b <= a) return null;
       const chans = Array.from({ length: src.numberOfChannels }, (_, i) => src.getChannelData(i).subarray(a, b));
       let out: Float32Array[];
-      if (needsPitch(p)) {
-        const analysis = await pitchAnalysis(p.url, p.in, p.in + p.duration * p.rate);
+      if (needsPitch(p) || needsRegionStretch(p)) {
+        const analysis = await pitchAnalysis(p.url, p.in, audioSourceEnd(p));
         // 分析失敗（Worker 出錯）：不變調，至少還有聲音
-        if (!analysis) out = needsStretch(p) ? timeStretch(chans, p.rate) : chans.map((c) => c.slice());
+        if (!analysis) out = needsRegionStretch(p) ? renderAudioRegions(chans, src.sampleRate, [], { ...p, pitch: 0, regions: p.regions?.map((r) => ({ ...r, pitch: 0 })) })
+          : needsStretch(p) ? timeStretch(chans, p.rate) : chans.map((c) => c.slice());
         else {
+        if (needsRegionStretch(p)) {
+          out = renderAudioRegions(chans, src.sampleRate, analysis.marks, p);
+        } else {
         // 保持音調：輸出長度 = 片段長度（素材長 / 速率）；不保持：輸出照素材時間，播放時再用 rate 變速
         const stretch = p.keepPitch ? 1 / p.rate : 1;
         const betaAt = (sourceTime: number) => {
@@ -233,9 +305,11 @@ function sourceFor(p: AudioPlanItem): Promise<{ buf: AudioBuffer; p: AudioPlanIt
         if (stretch === 1 && !p.pitch) {
           // 只有部分音符變調、長度不變：只處理那些音符，其他地方保持原音
           const spans = (p.regions ?? []).filter((r) => r.pitch).map((r) => ({ a: (r.a - p.in) * sr, b: (r.b - p.in) * sr }));
-          out = psolaPatch(chans, sr, analysis.marks, spans, (t) => betaAt(p.in + t));
+          out = psolaPatch(chans, sr, analysis.marks, spans, (t) => betaAt(p.in + t), undefined, true);
         } else {
-          out = psola(chans, sr, analysis.marks, { stretch, beta: (tOut) => betaAt(p.in + (p.keepPitch ? tOut * p.rate : tOut)) });
+          // 子音、氣音：只改音符時保留原音；整段變調（可能是音樂）時跟著變
+          out = psola(chans, sr, analysis.marks, { stretch, beta: (tOut) => betaAt(p.in + (p.keepPitch ? tOut * p.rate : tOut)), preserveUnvoiced: !p.pitch });
+        }
         }
         }
       } else out = timeStretch(chans, p.rate);
@@ -386,6 +460,17 @@ let prepTimer: ReturnType<typeof setTimeout> | undefined;
 const planKey = (p: AudioPlanItem) =>
   `${p.url}|${p.start}|${p.duration}|${p.in}|${p.rate}|${p.volume}|${p.fadeIn}|${p.fadeOut}|${p.keepPitch}|${p.pan ?? 0}|${p.volL ?? 1}|${p.volR ?? 1}|${p.channels ?? ''}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}|${JSON.stringify(p.keys ?? {})}`;
 
+/** 拖曳編輯中（例如拉音符長度）：不重算聲音，先繼續播上一個結果，放開再更新 */
+let holding = false;
+const held = new Set<LiveItem>();
+export function holdAudioProcessing(on: boolean) {
+  holding = on;
+  if (on) return;
+  for (const [k, it] of live) if (held.has(it)) { killItem(it); live.delete(k); }
+  held.clear();
+  lastInput = []; // 下一格當作內容有變，重新排程 / 預先處理
+}
+
 function killItem(it: LiveItem) {
   it.dead = true;
   if (!it.node) return;
@@ -436,6 +521,12 @@ function reconcile(ctx: AudioContext, plan: AudioPlanItem[]) {
       continue;
     }
     if (p.start + p.duration <= tNow) continue;
+    if (holding && needsProcess(p) && !stretched.has(stretchKey(p))) {
+      const prefix = `${p.url}|${p.start}|`;
+      const prev = [...live].find(([k]) => k.startsWith(prefix))?.[1];
+      if (prev) { next.set(key, prev); held.add(prev); }
+      continue;
+    }
     const it: LiveItem = { node: null, dead: false };
     next.set(key, it);
     void sourceFor(p).then((r) => {
@@ -443,7 +534,8 @@ function reconcile(ctx: AudioContext, plan: AudioPlanItem[]) {
       it.node = schedule(ctx, monitorOut(ctx), r.buf, r.p, t0, c0);
     });
   }
-  for (const [k, it] of live) if (!next.has(k)) killItem(it);
+  const kept = new Set(next.values());
+  for (const it of live.values()) if (!kept.has(it)) killItem(it);
   live = next;
 }
 
@@ -523,7 +615,7 @@ export function syncAudioPreview(s: PlanInput & { modules: Module[] }, t: number
     for (const p of plan!) void getAudioBuffer(p.url).then((b) => b && ready.set(p.url, b)); // 先解碼，按下播放 / 拖播放頭時就有聲音
     // 保持音調的變速片段：停止編輯一下子之後才預先處理（拖速度滑桿時不要每一格都算）
     clearTimeout(prepTimer);
-    prepTimer = setTimeout(() => {
+    if (!holding) prepTimer = setTimeout(() => {
       for (const p of audioPlan(s, modMap.map)) if (needsProcess(p)) void sourceFor(p);
     }, 400);
   }

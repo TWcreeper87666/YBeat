@@ -4,11 +4,11 @@
  * 所以速度改變、音調不變。純函式（只處理 Float32Array），方便測試。
  */
 
-const FRAME = 1024; // 每段長度（48kHz 約 21ms）
-const HOP = FRAME / 2; // 輸出端每段間隔（50% 重疊）
-const TOL = 256; // 往前後找最像位置的範圍（樣本）
-const CORR_STEP = 4; // 算相似度時每幾個樣本取一個（加速）
-const SEARCH_STEP = 2;
+const FRAME = 2048; // 約 43ms，能容納低音人聲的完整週期
+const HOP = FRAME / 4; // 75% 重疊，減少音節邊界的顆粒感
+const TOL = 512;
+const CORR_STEP = 8;
+const SEARCH_STEP = 4;
 
 let hann: Float32Array | null = null;
 function hannWindow(): Float32Array {
@@ -47,8 +47,12 @@ export function timeStretch(channels: Float32Array[], rate: number): Float32Arra
       for (let d = -TOL; d <= TOL; d += SEARCH_STEP) {
         const p = nominal + d;
         if (p < 0 || p + FRAME > n + FRAME / 2) continue;
-        let c = 0;
-        for (let i = 0; i < FRAME; i += CORR_STEP) c += at(cont + i) * at(p + i);
+        let c = 0, e0 = 0, e1 = 0;
+        for (let i = 0; i < FRAME; i += CORR_STEP) {
+          const x = at(cont + i), y = at(p + i);
+          c += x * y; e0 += x * x; e1 += y * y;
+        }
+        c /= Math.sqrt(e0 * e1) + 1e-9;
         if (c > best) {
           best = c;
           pos = p;

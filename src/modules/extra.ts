@@ -319,6 +319,19 @@ vec4 effect(vec2 uv) {
 }
 `;
 
+const followPush = `// 跟隨推近：照「縮放」放大，畫面中心跟著追蹤的目標（縮放打關鍵影格 = 推近 / 拉遠）
+// @duration 2
+// @param center: point = 0.5,0.5 "中心" @follow
+// @param zoom: float = 1.3 (1..4) "縮放"
+// @param edge: bool = true "不露邊"
+vec4 effect(vec2 uv) {
+  float z = max(zoom, 1.0);
+  vec2 c = center;
+  if (edge) c = clamp(c, vec2(0.5 / z), vec2(1.0 - 0.5 / z));
+  return tex(mirrorUV(c + (uv - 0.5) / z));
+}
+`;
+
 const bw = `// 黑白高反差
 // @duration 0.4
 // @param contrast: float = 1.8 (1..4) "對比"
@@ -667,6 +680,8 @@ vec4 transition(vec2 uv) {
 
 /** 片段遮罩：特效本身輸出透明，渲染時遮罩會自動反轉 → 只保留遮罩範圍內的畫面 */
 export const CLIP_MASK_ID = 'fx-clipmask';
+/** 跟隨推近（自動剪輯推近到臉用）：畫面中心跟著片段追蹤的目標 */
+export const FOLLOW_PUSH_ID = 'fx-followpush';
 const clipMask = `// 片段遮罩：只保留遮罩範圍內的畫面（遮罩外變透明）
 // 在屬性面板的「遮罩」設定形狀、位置、羽化；反轉 = 挖掉遮罩範圍
 vec4 effect(vec2 uv) { return vec4(0.0); }
@@ -692,6 +707,7 @@ export const EXTRA_MODULES: Module[] = [
   mk('fx-pixelate', 'effect', '像素化 Pixelate', pixelate, 2),
   mk('fx-mosaic', 'effect', '馬賽克 Mosaic', mosaic, 2),
   mk('fx-followzoom', 'effect', '跟隨放大 Follow Zoom', followZoom, 2),
+  mk('fx-followpush', 'effect', '跟隨推近 Follow Push', followPush),
   mk('fx-bw', 'effect', '黑白高反差 B&W', bw),
   mk('fx-vhs', 'effect', 'VHS 掃描線', vhs),
   mk('fx-letterbox', 'effect', '電影黑邊 Letterbox', letterbox),

@@ -8,6 +8,7 @@
 import type { AudioClip, Clip, Media } from '../store';
 import { beatResult, requestBeats, useBeatAnalysis } from './beatAnalysis';
 import { usePrefs } from '../prefs';
+import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { useStore } from '../store';
 
 export interface Beat {
@@ -214,11 +215,10 @@ export function timelineBeats(s: { audios: AudioClip[]; clips: Clip[]; media: Me
     if (!beatSource(a, attached)) continue;
     const info = mediaBeats(media.get(a.mediaId));
     if (!info) continue;
-    const rate = a.rate || 1;
-    const end = a.in + a.duration * rate;
+    const end = audioSourceEnd(a);
     for (const b of info.beats) {
-      if (b.t < a.in - 1e-6 || b.t >= end) continue;
-      const t = a.start + (b.t - a.in) / rate - lead;
+      if (b.t < a.in - 1e-6 || b.t >= end - 1e-6) continue;
+      const t = a.start + audioLocalTime(a, b.t) - lead;
       if (t >= 0) out.push({ ...b, t });
     }
   }
