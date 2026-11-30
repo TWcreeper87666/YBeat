@@ -2,6 +2,7 @@ import { dropMatte } from './matte';
 import { dropFaces } from './face';
 import { dropMediaAnalysis } from './analysisStore';
 import { useAutoEdit } from './autoEditSettings';
+import { allTakes } from './takes';
 import { dropBoxTracks } from './boxTrack';
 import { dropBeats } from './beatAnalysis';
 import { colorBlob } from './colorBlob';
@@ -191,7 +192,7 @@ export function removeMedia(id: string, quiet = false) {
   const s = useStore.getState();
   const m = s.media.find((x) => x.id === id);
   if (!m) return;
-  const used = usedMediaIds(s).has(id);
+  const used = usedMediaIds(s, allTakes()).has(id);
   if (m.url) URL.revokeObjectURL(m.url);
   deleteMediaBlob(id);
   dropMatte(id);
@@ -231,8 +232,9 @@ export function removeMediaEverywhere(ids: string[]): boolean {
 /** 時間軸最後一個引用消失時，自動移除來源遺失的素材與色板（色板隨時可以重新產生）；復原時重新顯示。 */
 useStore.subscribe((s, prev) => {
   if (s.clips === prev.clips && s.audios === prev.audios && s.anims === prev.anims) return;
-  const before = usedMediaIds(prev);
-  const after = usedMediaIds(s);
+  const takes = allTakes();
+  const before = usedMediaIds(prev, takes);
+  const after = usedMediaIds(s, takes);
   const gone = s.media.filter((m) => (m.missing || m.color) && before.has(m.id) && !after.has(m.id));
   const back = [...after].filter((id) => !s.media.some((m) => m.id === id) && detachedMedia.has(id)).map((id) => detachedMedia.get(id)!);
   if (!gone.length && !back.length) return;

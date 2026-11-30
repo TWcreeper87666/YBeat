@@ -1,4 +1,5 @@
-import { create } from 'zustand';
+import { create } from 'zustand';
+import { withNestedAudios } from './takes';
 import type { AudioClip, Clip, Media, Tracks } from '../store';
 import type { Module } from '../modules/builtin';
 import { plainSpeed } from './remap';
@@ -123,7 +124,8 @@ type PlanInput = { audios: AudioClip[]; clips: Clip[]; media: Media[]; tracks: T
 export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlanItem[] {
   const media = new Map(s.media.map((m) => [m.id, m]));
   const out: AudioPlanItem[] = [];
-  for (const a of s.audios) {
+  // 自動剪輯那一塊裡的聲音：換成主時間軸時間一起混
+  for (const a of withNestedAudios(s)) {
     const m = media.get(a.mediaId);
     if (!m || m.missing || audioMuted(s, a) || (a.volume <= 0 && !a.keys?.volume?.length)) continue;
     out.push({ url: m.url, start: a.start, duration: a.duration, in: a.in, rate: a.rate ?? 1, volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, keepPitch: a.keepPitch !== false, pan: a.pan, volL: a.volL, volR: a.volR, channels: a.channels, pitch: a.pitch, regions: a.regions, keys: a.keys });

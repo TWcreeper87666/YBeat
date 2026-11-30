@@ -1,0 +1,57 @@
+/** 展開一整塊自動剪輯（主時間軸的操作，另外放：takes.ts 會被底層模組用到） */
+import { keyOf, uid, useStore } from '../store';
+import { beginHistoryTransaction, endHistoryTransaction } from './history';
+import { fxLevel } from './tracks';
+import { takeById } from './takes';
+
+/**
+ * 展開：把這一塊播放範圍裡的東西變成主時間軸上一般的片段 / 特效 / 動畫 / 音訊（不能回頭）。
+ * 從這一塊所在的影片軌往下新增軌道（那一版第幾軌 = 新增的第幾軌），不找空軌道；那一版本身不動。
+ */
+export function expandBlock(blockId: string): boolean {
+  const s0 = useStore.getState();
+  const block = s0.clips.find((c) => c.id === blockId && c.nest);
+  const take = block && takeById(block.nest);
+  if (!block || !take) return false;
+  const w0 = block.start, w1 = block.start + block.duration, off = block.start - block.in;
+  beginHistoryTransaction();
+  let ok = false;
+  try {
+    const st = s0;
+    const before = new Set([...s0.clips, ...s0.effects, ...s0.audios].map((x) => x.id));
+    const B = block.track;
+    const V = take.tracks.video.length;
+    for (let k = 0; k < V; k++) st.addTrack('video', B + k);
+    const fxAt: number[] = [];
+    take.tracks.fx.forEach((_, j) => {
+      st.addTrack('fx', useStore.getState().tracks.fx.length, B + fxLevel(take.tracks, j));
+      fxAt.push(useStore.getState().tracks.fx.length - 1);
+    });
+    const audioAt: number[] = [];
+    take.tracks.audio.forEach(() => { st.addTrack('audio'); audioAt.push(useStore.getState().tracks.audio.length - 1); });
+    const fresh = <T extends { id: string; start: number; take?: string }>(x: T) => ({ ...x, id: uid(), start: x.start + off, take: undefined });
+    const overlaps = (x: { start: number; duration: number }) => x.start + off < w1 - 1e-4 && x.start + off + x.duration > w0 + 1e-4;
+    const clips = take.clips.filter(overlaps).map((c) => ({ ...fresh(c), track: B + c.track }));
+    const effects = take.effects.filter(overlaps).map((e) => ({ ...fresh(e), track: fxAt[e.track] ?? e.track }));
+    const audios = take.audios.filter(overlaps).map((a) => ({ ...fresh(a), track: audioAt[a.track] ?? audioAt[0] ?? 0, link: undefined }));
+    const anims = take.anims.filter(overlaps).map((a) => ({ ...fresh(a), track: B + a.track }));
+    useStore.setState((x) => ({
+      clips: [...x.clips.filter((c) => c.id !== block.id), ...clips], effects: [...x.effects, ...effects],
+      audios: [...x.audios, ...audios], anims: [...x.anims, ...anims],
+    }));
+    // 播放範圍外的切掉（動畫不能切：有重疊就整個留著）；展開前就在時間軸上的東西不動
+    const keys = [...clips.map((c) => keyOf('clip', c.id)), ...effects.map((e) => keyOf('effect', e.id)), ...audios.map((a) => keyOf('audio', a.id))];
+    if (keys.length) {
+      useStore.getState().selectKeys(keys);
+      useStore.getState().splitAtTimes([w0, w1]);
+      const keep = (x: { id: string; start: number; duration: number }) =>
+        before.has(x.id) || (x.start < w1 - 1e-4 && x.start + x.duration > w0 + 1e-4);
+      useStore.setState((x) => ({ clips: x.clips.filter(keep), effects: x.effects.filter(keep), audios: x.audios.filter(keep) }));
+    }
+    useStore.getState().selectKeys([]);
+    ok = true;
+  } finally {
+    endHistoryTransaction(ok);
+  }
+  return ok;
+}

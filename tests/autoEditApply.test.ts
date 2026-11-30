@@ -6,7 +6,7 @@ import { makeClip, useStore, type Media } from '../src/store';
 import { beginHistoryTransaction, endHistoryTransaction, redo, resetHistory, settleHistory, undo } from '../src/engine/history';
 import { aeFootage, useAutoEdit } from '../src/engine/autoEditSettings';
 import { applyProposals } from '../src/ai/projectTools';
-import { autoZones, canReplaceLast, chorusBeats, facePush, planItems, songChorus, songZones, takeSig, type MusicSource } from '../src/engine/autoEditApply';
+import { zoneBeat, zoneTime, autoZones, canReplaceLast, facePush, followPushFx, planItems, songZones, subjectPan, takeSig, type MusicSource } from '../src/engine/autoEditApply';
 import { RECIPES } from '../src/engine/autoEdit';
 import type { MusicInfo } from '../src/engine/musicAnalysis';
 import { mediaToFrame } from '../src/engine/follow';
@@ -16,6 +16,7 @@ import { speedCurve } from '../src/engine/speedRamp';
 import { clipSource } from '../src/engine/remap';
 import { makeCtx } from '../src/engine/renderer';
 import { FOLLOW_PUSH_ID } from '../src/modules/extra';
+import { buildTake } from '../src/engine/takes';
 import { parseParams } from '../src/engine/params';
 
 let fails = 0;
@@ -128,6 +129,9 @@ ok(!revealClip.transitionIn && revealClip.keys.scaleX![0].v === 1 && revealClip.
     { b0: 0, b1: 8, moduleId: 'fx-vignette', lane: 2 },
   ], pops: [] };
   const fx = planItems(plan, src, S()).effects;
+  // 隱藏（眼睛關掉）的那層：照樣在編排裡，只是不放進這一版
+  const hidden = planItems(plan, src, S(), [], { lanes: new Set([1]) }).effects;
+  ok(!hidden.some((e) => e.moduleId === 'fx-zoompulse') && hidden.some((e) => e.moduleId === 'fx-flash'), '隱藏的特效層不放進這一版');
   const fl = fx.find((e) => e.moduleId === 'fx-flash')?.audio?.intensity;
   ok(!!fl && fl.source === 'random' && fl.max === 0.9 && typeof fl.seed === 'number', '閃白強度隨機');
   const lv = fx.find((e) => e.moduleId === 'fx-zoompulse')?.audio?.amount;
@@ -263,37 +267,14 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   ok(!!def?.follow, '中心參數預設跟隨目標');
 }
 
-// 使用者標的副歌（歌的秒數）→ 最近的拍號；範圍外的不算
-{
-  const beats = Array.from({ length: 40 }, (_, i) => ({ t: 10 + i * 0.5 }));
-  const b = chorusBeats([14.1, 24.9, 5], beats);
-  ok(b.join() === '8,30', `副歌點 → 最近的拍（${b.join()}），歌的範圍外的不算`);
-  ok(!chorusBeats(undefined, beats).length && !chorusBeats([], beats).length, '沒標 = 空');
-}
-
-// 副歌點：手動的照用；沒標 = 自動找的主體跳出位置（drop + 能量往上的段落）
-{
-  const beats = Array.from({ length: 64 }, (_, i) => ({ t: i * 0.5 }));
-  const music = { drops: [32], sections: [{ b0: 0, b1: 16, kind: 'intro', energy: 0.2 }, { b0: 16, b1: 32, kind: 'body', energy: 0.5 }, { b0: 32, b1: 64, kind: 'drop', energy: 0.9 }] } as any;
-  const auto = songChorus({ mediaId: 'a', a: 0, b: 32 }, beats, music);
-  ok(auto.auto && auto.t.join() === '16', `自動：drop（越來越大聲的前兆不算）（${auto.t.join()}）`);
-  const man = songChorus({ mediaId: 'a', a: 0, b: 32, chorus: [3, 99] }, beats, music);
-  ok(!man.auto && man.t.join() === '3', '手動：範圍外的不算');
-}
-
-// 再一版：時間軸上標著這一版編號的東西沒被改過才能用
+// 再一版：正在編輯的那一版還在就可以（每一版自己存，時間軸上改不到它的內容）
 {
   reset();
-  const c1 = { ...makeClip({ mediaId: 'i', start: 0, duration: 1 }), take: 't1' };
-  useStore.setState({ clips: [c1] });
-  useAutoEdit.getState().set({ lastTake: { id: 't1', sig: takeSig(S(), 't1') } });
-  ok(canReplaceLast(), '上一版還在、沒改過 → 可以再一版');
-  useStore.setState({ clips: [{ ...c1, start: 0.5 }] });
-  ok(!canReplaceLast(), '手動移動過 → 不能');
-  useStore.setState({ clips: [c1, makeClip({ mediaId: 'i', start: 3, duration: 1 })] });
-  ok(canReplaceLast(), '時間軸別的地方有改 → 照樣可以');
-  useStore.setState({ clips: [] });
-  ok(!canReplaceLast(), '上一版被刪掉 → 不能');
+  useAutoEdit.setState({ takes: [buildTake('t1', 'v1', { clips: [makeClip({ mediaId: 'i', start: 0, duration: 1 })], effects: [], audios: [], anims: [] }, 0)] });
+  useAutoEdit.getState().set({ lastTake: { id: 't1', sig: '' } });
+  ok(canReplaceLast(), '正在編輯的那一版還在 → 可以再一版');
+  useAutoEdit.setState({ takes: [] });
+  ok(!canReplaceLast(), '那一版不見了 → 不能');
   useAutoEdit.getState().set({ lastTake: null });
 }
 
@@ -322,7 +303,27 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   ok(songZones(song, zb, zm, RECIPES.rhythm).auto && !songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).auto && songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).list.length === 0, '自己的分段（空的也算）不自動分');
 }
 
+// 16:9 放進 1:1：主體在左邊（畫面外）→ 片段平移到看得到它，跟隨推近的中心在畫面裡
+{
+  const face = { x: 0.2, y: 0.5, h: 0.2 }, wide = { width: 1920, height: 1080 };
+  const pan = subjectPan(face, wide, 1);
+  const fx = followPushFx(face, wide, 1, 2, pan);
+  const cx = (fx.params.center as number[])[0];
+  ok(pan[0] > 0 && pan[0] <= (1920 / 1080 - 1) / 2 + 1e-9 && cx > 0 && cx < 0.5, '比例不同：平移到主體、推近中心在畫面裡');
+  ok(subjectPan(face, { width: 1080, height: 1080 }, 1).every((v) => v === 0), '比例一樣：不平移');
+}
+
 if (fails) {
   console.log(`\n${fails} 個失敗`);
   process.exit(1);
+}
+
+// 分段的秒數 ↔ 拍號：來回換不會跑（小數拍也一樣），整拍讀回來是整數
+{
+  const beats = [0.06, 0.5, 0.94, 1.4, 1.86].map((t) => ({ t }));
+  for (const b of [0, 1, 2.5, 3.25, 4.5, 5]) {
+    const t = Math.round(zoneTime(b, beats, 2.3) * 1000) / 1000;
+    ok(Math.abs(zoneBeat(t, beats, 2.3) - b) < 0.01, `分段秒數 ↔ 拍號來回不跑：${b} → ${t} → ${zoneBeat(t, beats, 2.3)}`);
+  }
+  ok(zoneBeat(zoneTime(2, beats, 2.3), beats) === 2, '分段整拍讀回來是整數');
 }

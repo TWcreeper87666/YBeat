@@ -72,7 +72,6 @@ export const AUTO_EDIT_DECLS = [
         transition_beats: num('transition length in beats (0.25..4); doubled at sections'),
         music: { type: 'string', description: 'media id of the song to cut to (an audio / video file in the library with beats); the take is placed after the end of the timeline' },
         music_range: { type: 'array', items: { type: 'number' }, description: '[start, end] seconds inside the song; omit for the whole song' },
-        chorus: { type: 'array', items: { type: 'number' }, description: 'chorus starts, seconds inside the song (subject pops go only there); empty array = detect automatically' },
         zones_auto: { type: 'boolean', description: 'true = drop the zones set by the user and go back to automatic zones' },
         zones: {
           type: 'array',
@@ -200,7 +199,7 @@ export function readAutoEdit(s: S): Record<string, unknown> {
   const trStrength = new Map(s.modules.filter((m) => m.kind === 'transition').map((m) => [m.id, transitionOpt(m).strength]));
   return {
     music: {
-      selected: song ? { id: song.mediaId, range: [r2(song.a), r2(song.b)], chorus: song.chorus ?? [], zones_auto: zonesNow.auto, zones: zonesNow.list.map(zoneOut) } : null,
+      selected: song ? { id: song.mediaId, range: [r2(song.a), r2(song.b)], zones_auto: zonesNow.auto, zones: zonesNow.list.map(zoneOut) } : null,
       options: music.map((m) => ({ id: m.id, name: m.name, duration: r2(m.duration) })),
       ...(bpm ? { bpm: r2(bpm) } : {}),
       ...(info ? {
@@ -319,7 +318,7 @@ export function proposeAutoEdit(a: Record<string, unknown>, s: S, fail: (m: stri
   if (intensity !== undefined) patch.intensity = intensity;
   if (params.minShotSec > params.maxShotSec) fail('min_shot_sec must be ≤ max_shot_sec');
 
-  if (a.music !== undefined || a.music_range !== undefined || a.chorus !== undefined) {
+  if (a.music !== undefined || a.music_range !== undefined) {
     const cur = aeSong(s, { song: patch.song !== undefined ? patch.song : useAutoEdit.getState().song });
     const id = a.music !== undefined ? String(a.music) : cur?.mediaId;
     const m = songMedia(s).find((x) => x.id === id);
@@ -331,15 +330,9 @@ export function proposeAutoEdit(a: Record<string, unknown>, s: S, fail: (m: stri
       if (r.length !== 2 || !r.every(Number.isFinite) || r[0] < 0 || r[1] <= r[0] + 1) fail('music_range must be [start, end] seconds, end > start + 1');
       ab = [Math.min(r[0], m!.duration), Math.min(r[1], m!.duration)];
     }
-    let chorus = same ? cur?.chorus : undefined;
-    if (a.chorus !== undefined) {
-      const c = Array.isArray(a.chorus) ? a.chorus.map(Number) : [];
-      if (!c.every((t) => Number.isFinite(t) && t >= 0)) fail('chorus must be an array of seconds');
-      chorus = c.length ? [...new Set(c)].sort((x, y) => x - y) : undefined;
-    }
     // 同一首歌：分段留著（範圍外的下面夾掉）
     const zones = same ? cur?.zones?.filter((z) => z.t1 > ab[0] && z.t0 < ab[1]).map((z) => ({ ...z, t0: Math.max(ab[0], z.t0), t1: Math.min(ab[1], z.t1) })) : undefined;
-    patch.song = { mediaId: m!.id, a: ab[0], b: ab[1], ...(chorus?.length ? { chorus } : {}), ...(zones?.length ? { zones } : {}) };
+    patch.song = { mediaId: m!.id, a: ab[0], b: ab[1], ...(zones?.length ? { zones } : {}) };
     changed++;
   }
   if (a.order !== undefined) {

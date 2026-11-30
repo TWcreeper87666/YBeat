@@ -1,4 +1,5 @@
 ﻿/** Song zone data shared by the arrangement lane and inspector. */
+import { takeById, toggleTakeLock } from '../engine/takes';
 import { create } from 'zustand';
 import { $t } from '../i18n';
 import { keyOf, uid, useStore } from '../store';
@@ -33,24 +34,27 @@ export function addZone(t0: number, t1: number): string {
   return id;
 }
 
-/** Timeline keys of the last take whose midpoint falls inside this zone. */
+/** 正在編輯的那一版裡，中點落在這一段的片段、特效 id（那一版自己的時間） */
 export function zoneItems(z: AeZone): string[] {
-  const take = useAutoEdit.getState().lastTake?.id;
-  const s = useStore.getState();
-  const au = take && s.audios.find((a) => a.take === take);
-  if (!au) return [];
+  const take = takeById(useAutoEdit.getState().lastTake?.id);
+  const au = take?.audios[0];
+  if (!take || !au) return [];
   const T = (t: number) => au.start + audioLocalTime(au, t);
   const t0 = T(z.t0), t1 = T(z.t1);
-  const inside = (x: { start: number; duration: number; take?: string }) =>
-    x.take === take && x.start + x.duration / 2 >= t0 && x.start + x.duration / 2 < t1;
-  return [...s.clips.filter(inside).map((c) => keyOf('clip', c.id)),
-    ...s.effects.filter(inside).map((f) => keyOf('effect', f.id))];
+  const inside = (x: { start: number; duration: number }) => x.start + x.duration / 2 >= t0 && x.start + x.duration / 2 < t1;
+  return [...take.clips.filter(inside), ...take.effects.filter(inside)].map((x) => x.id);
 }
 
-/** Use the same timeline lock action as the original zone editor. */
+/** 這一段的東西是不是全部鎖住了 */
+export function zoneLocked(z: AeZone): boolean {
+  const take = takeById(useAutoEdit.getState().lastTake?.id);
+  const ids = new Set(zoneItems(z));
+  const items = [...(take?.clips ?? []), ...(take?.effects ?? [])].filter((x) => ids.has(x.id));
+  return items.length > 0 && items.every((x) => x.locked);
+}
+
+/** 鎖住 / 解鎖這一段（「再一版」保留鎖住的） */
 export function lockZone(z: AeZone): void {
-  const keys = zoneItems(z);
-  if (!keys.length) return;
-  useStore.getState().selectKeys(keys);
-  useStore.getState().toggleLockSelected();
+  const id = useAutoEdit.getState().lastTake?.id;
+  if (id) toggleTakeLock(id, zoneItems(z));
 }

@@ -17,6 +17,7 @@ const PARTS: [string, string | null, () => string][] = [
   ['ybeat-track', null, () => $t('物件追蹤')],
   ['ybeat-beats', null, () => $t('拍點偵測')],
   ['ybeat-analysis', null, () => $t('自動剪輯分析')],
+  ['ybeat-thumbs', null, () => $t('特效縮圖')],
 ];
 
 /** 值大概佔多少 byte */

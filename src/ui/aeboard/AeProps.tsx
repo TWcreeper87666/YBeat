@@ -1,10 +1,11 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Dices } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Dices, Play } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { uid, useStore } from '../../store';
 import { usePrefs } from '../../prefs';
 import { BUILTIN_COMBOS } from '../../modules/combos';
-import { editBoard, moveBoardCut, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { applyZones, editBoard, moveBoardCut, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { openSongRange } from '../AeSegments';
 import { aeSong, songMedia, useAutoEdit, type AeZone } from '../../engine/autoEditSettings';
 import { currentZones, editZones, resetZones, songSource, zoneBeat } from '../../engine/autoEditApply';
 import { FLAT_SHAPE } from '../../engine/energyShape';
@@ -12,11 +13,12 @@ import { mediaBeats } from '../../engine/beats';
 import { pickBoardShot } from '../../engine/aeSwap';
 import { POP_ORDER, animName } from '../PopPicker';
 import { SPEED_VARIANTS } from '../../engine/speedRamp';
-import { openSongRange } from '../AeSegments';
-import { DragNumber } from '../DragNumber';
+import { CommitNumber } from '../DragNumber';
 import { Seg, SegToggles, Switch } from '../Toggle';
 import { beatSeconds } from './beatView';
 import { overlaysForLane } from './trackLayout';
+import { editTrBlock, rerollTrBlock, setTrBlockWeights, trBlocks, trBlockWeight } from './focus';
+import { moduleGroups, previewModule, WeightList } from '../AutoEditPanel';
 import { findGroup } from '../dockTree';
 import { useDock } from '../Dock';
 
@@ -26,18 +28,12 @@ useAeBoardEdit.subscribe((s, p) => {
   if (g && !g.tabs.includes('auto')) useDock.getState().activatePanel('inspector', true);
 });
 
-function LazyNumber({ value, onCommit, ...rest }: Omit<Parameters<typeof DragNumber>[0], 'onChange'> & { onCommit: (v: number) => void }) {
-  const [draft, setDraft] = useState<number | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(timer.current), []);
-  useEffect(() => setDraft(null), [value]);
-  return <DragNumber {...rest} variant="text" value={draft ?? value} onChange={(v) => {
-    setDraft(v); clearTimeout(timer.current); timer.current = setTimeout(() => onCommit(v), 300);
-  }} />;
+function LazyNumber(props: Omit<Parameters<typeof CommitNumber>[0], 'variant'>) {
+  return <CommitNumber {...props} variant="text" />;
 }
 
 type Row = { label: string; node: React.ReactNode };
-function Section({ title, rows }: { title: string; rows: Row[] }) {
+function Section({ title, rows, extra }: { title: string; rows: Row[]; extra?: React.ReactNode }) {
   const [open, setOpen] = useState(true);
   return <>
     <div className="ec-row ec-section" onClick={() => setOpen(!open)}><div className="ec-left">
@@ -45,6 +41,7 @@ function Section({ title, rows }: { title: string; rows: Row[] }) {
       <span className="ec-sec-title">{title}</span></div></div>
     {open && rows.map((r) => <div key={r.label} className="ec-row"><div className="ec-left ec-plain">
       <span className="ec-label">{r.label}</span><div className="ec-node">{r.node}</div></div></div>)}
+    {open && extra}
   </>;
 }
 const num = (value: number, onCommit: (v: number) => void, max = 100, suffix = '') =>
@@ -62,12 +59,14 @@ const speedNames: Record<string, string> = {
 };
 
 export function AeInspector() {
-  const { prep, board, plan, selection, select } = useAeBoardEdit();
+  const { view, board, plan, selection, select } = useAeBoardEdit();
   const st = useAutoEdit();
   const media = useStore((s) => s.media);
   const modules = useStore((s) => s.modules);
   const combos = usePrefs((s) => s.fxCombos);
-  if (!prep || !board || !plan || !selection) return null;
+  // 編排還沒準備好、或選的東西已經不在了（例如重抽之後）：跟沒選東西一樣
+  const empty = <div className="empty">{$t('在時間軸上選取片段、轉場或特效')}</div>;
+  if (!view || !board || !plan || !selection) return empty;
   const beat = 'beats' in selection ? selection.beats[0] : undefined;
   const cut = selection.kind === 'cut' ? board.cuts.find((v) => v.b === beat) : undefined;
   const shot = selection.kind === 'shot' ? plan.shots.find((v) => v.b0 === beat) : undefined;
@@ -76,22 +75,34 @@ export function AeInspector() {
   const speed = selection.kind === 'speed' ? plan.shots.find((v) => v.b0 === beat && v.speed) : undefined;
   const overlay = selection.kind === 'overlay' ? overlaysForLane(plan, selection.lane ?? -1).find((v) => v.b0 === beat) : undefined;
   const zone = selection.kind === 'zone' ? currentZones().list.find((v) => v.id === selection.id) : undefined;
-  const rule = selection.kind === 'track' ? st.rules.find((v) => v.id === selection.id) : undefined;
+  // 特效方塊 = 那一層產生的：屬性顯示那一層的設定
+  const rule = selection.kind === 'track' ? st.rules.find((v) => v.id === selection.id)
+    : overlay ? st.rules[selection.kind === 'overlay' ? selection.lane ?? -1 : -1] : undefined;
   const track = selection.kind === 'track' ? selection.id : undefined;
   const song = aeSong(useStore.getState(), st);
-  const source = songSource(useStore.getState(), prep.song);
+  const source = songSource(useStore.getState(), view.song);
   const fxOptions = [
     ...combos.map((c) => ({ id: c.id, name: c.name })),
     ...BUILTIN_COMBOS.map((c) => ({ id: c.id, name: displayName(c.name) })),
     ...modules.filter((m) => m.kind === 'effect').map((m) => ({ id: m.id, name: displayName(m.name) })),
   ];
+  // 特效選單：組合 + 照分類分組
+  const fxGroups = [
+    { id: 'combos', label: $t('我的組合'), items: [...combos.map((c) => ({ id: c.id, label: c.name as React.ReactNode })),
+      ...BUILTIN_COMBOS.map((c) => ({ id: c.id, label: displayName(c.name) as React.ReactNode }))] },
+    ...moduleGroups('effect', modules.filter((m) => m.kind === 'effect')),
+  ].filter((g) => g.items.length);
+  const fxSelect = (value: string, onChange: (id: string) => void) => <select className="select" value={value}
+    onChange={(e) => onChange(e.target.value)}>{fxGroups.map((g) => <optgroup key={g.id} label={g.label}>
+      {g.items.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup>)}</select>;
+  const tryBtn = (id: string) => <button className="ec-icon" title={$t('預覽')} onClick={() => previewModule(id)}><Play size={12} /></button>;
   const change = (p: Parameters<typeof st.set>[0]) => st.set(p);
   const changeRule = (p: Partial<typeof st.rules[number]>) => {
     change({ rules: st.rules.map((r) => r.id === rule?.id ? { ...r, ...p } : r), recipe: 'custom',
       params: { ...st.params, id: 'custom' } });
   };
   const changeZone = (p: Partial<AeZone>) => {
-    if (zone) editZones((list) => list.map((z) => z.id === zone.id ? { ...z, ...p } : z));
+    if (zone) void applyZones(() => editZones((list) => list.map((z) => z.id === zone.id ? { ...z, ...p } : z)));
   };
   const choose = (mediaId: string, start?: number) => {
     if (!shot) return;
@@ -102,10 +113,10 @@ export function AeInspector() {
     if (!shot || !source) return;
     const i = plan.shots.indexOf(shot);
     const seconds = beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0);
-    const picked = pickBoardShot(plan.shots, i, prep.media, seconds, st.direction);
+    const picked = pickBoardShot(plan.shots, i, view.media, seconds, st.direction);
     if (picked) choose(picked.mediaId, picked.in);
   };
-  const rows: { title: string; rows: Row[] }[] = [];
+  const rows: { title: string; rows: Row[]; extra?: React.ReactNode }[] = [];
   let kind = '', name = '';
   if (cut) {
     kind = $t('切點'); name = `${cut.b + 1}`;
@@ -115,28 +126,55 @@ export function AeInspector() {
           ? { b: c.b, ...(v === 'pin' ? { pin: true as const } : {}) } : c) })}
         opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /> },
       ...(selection.kind === 'cut' && selection.beats.length === 1 ? [{ label: $t('拍號'), node:
-        <LazyNumber value={cut.b} min={.125} max={prep.n - .125} step={.125} decimals={3} onCommit={(v) => {
+        <LazyNumber value={cut.b} min={.125} max={view.n - .125} step={.125} decimals={3} onCommit={(v) => {
           const next = moveBoardCut(board, cut.b, v); if (next) { void editBoard(next); select({ kind: 'cut', beats: [v] }); }
         }} /> }] : []),
     ] });
   }
+  // 轉場區塊：這一段用哪些轉場（都不選 = 硬切）、每個切點用轉場的機率、長度
+  const span = selection.kind === 'tr' ? trBlocks().find((t) => t.b0 === beat) : undefined;
+  if (span) {
+    // 改了自動的那塊 = 變成自己的
+    const set = (patch: Partial<typeof span>) => editTrBlock(span, patch);
+    const all = modules.filter((m) => m.kind === 'transition');
+    kind = $t('轉場'); name = `${span.b0 + 1}–${span.b1}${span.auto ? ` · ${$t('自動')}` : ''}`;
+    // 這一版在這塊裡用了哪些
+    const used = plan.shots.filter((v) => v.b0 > 0 && v.b0 >= span.b0 && v.b0 < span.b1);
+    const picked = [...new Set(used.flatMap((v) => v.transition ? [v.transition.moduleId] : []))];
+    rows.push({ title: $t('編排'), rows: [
+      { label: $t('頻率'), node: num(Math.round((span.rate ?? 1) * 100), (v) => set({ rate: v / 100 }), 100, '%') },
+      { label: $t('長度'), node: <LazyNumber value={span.beats ?? st.params.transitionBeats} min={.25} max={4} step={.25} decimals={2}
+        onCommit={(v) => set({ beats: v })} /> },
+      { label: $t('這一版'), node: <span className="aeb-used">{picked.length ? picked.map((id) => <button key={id} type="button"
+        className="link" onClick={() => previewModule(id)}>{displayName(modules.find((m) => m.id === id)?.name ?? id)}</button>)
+        : $t('硬切')}</span> },
+      { label: $t('重抽這一個'), node: <button className="btn" disabled={!span.ids.length} onClick={() => rerollTrBlock(span)}>
+        <Dices size={13} />{$t('重抽')}</button> },
+    ] });
+    rows.push({ title: $t('轉場'), rows: [
+      { label: `${span.ids.length}/${all.length}`, node: <><button className="link" onClick={() => setTrBlockWeights(span, all.map((m) => m.id), 1)}>{$t('全選')}</button>
+        <button className="link" onClick={() => set({ ids: [], w: undefined })}>{$t('硬切')}</button></> },
+    ], extra: <TrWeights groups={moduleGroups('transition', all)} weight={(id) => trBlockWeight(span, id)}
+      setW={(ids, v) => setTrBlockWeights(span, ids, v)} /> });
+  }
   if (shot) {
-    kind = $t('鏡頭'); name = prep.media.find((m) => m.id === shot.mediaId)?.name ?? shot.mediaId;
+    kind = $t('鏡頭'); name = view.media.find((m) => m.id === shot.mediaId)?.name ?? shot.mediaId;
     rows.push({ title: $t('編排'), rows: [
       { label: $t('模式'), node: <Seg value={pin ? 'pin' : 'auto'} on={(v) => v === 'auto'
         ? void editBoard({ ...board, shots: board.shots.filter((s) => s.b0 !== shot.b0) }) : choose(shot.mediaId)}
         opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /> },
       { label: $t('拍號'), node: text(`${shot.b0 + 1}–${shot.b1}`) },
       { label: $t('素材'), node: <select className="select" value={pin?.mediaId ?? shot.mediaId}
-        onChange={(e) => choose(e.target.value)}>{prep.media.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> },
-      ...(prep.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('影片起點'),
+        onChange={(e) => choose(e.target.value)}>{view.media.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> },
+      ...(view.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('影片起點'),
         node: <LazyNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
           onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} /> }] : []),
       { label: $t('重抽這一個'), node: <button className="btn" onClick={reroll}><Dices size={13} />{$t('換一個')}</button> },
     ] });
   }
   if (zone) {
-    kind = $t('分段'); name = `${zoneBeat(zone.t0, source?.beats ?? []) + 1}–${zoneBeat(zone.t1, source?.beats ?? [])}`;
+    const fmt = (b: number) => String(Math.round(b * 100) / 100);
+    kind = $t('分段'); name = `${fmt(zoneBeat(zone.t0, source?.beats ?? [], song?.b) + 1)}–${fmt(zoneBeat(zone.t1, source?.beats ?? [], song?.b))}`;
     rows.push({ title: $t('設定'), rows: [
       { label: $t('轉場'), node: <Seg value={zone.tr === undefined ? 'style' : zone.tr === null ? 'none' : 'only'}
         on={(v) => changeZone({ tr: v === 'style' ? undefined : v === 'none' ? null : zone.tr ?? [] })}
@@ -178,10 +216,11 @@ export function AeInspector() {
     kind = pop ? $t('跳出') : speed ? $t('變速') : $t('特效層');
     name = pop?.variant ?? speed?.speed?.variant ?? overlay?.moduleId ?? '';
     const b0 = pop?.b0 ?? speed?.b0 ?? overlay?.b0 ?? 0, b1 = pop?.b1 ?? speed?.b1 ?? overlay?.b1 ?? 0;
+    if (overlay) name = displayName(fxOptions.find((m) => m.id === overlay.moduleId)?.name ?? overlay.moduleId);
     rows.push({ title: $t('資訊'), rows: [
-      { label: $t('種類'), node: text(name) }, { label: $t('拍號'), node: text(`${b0 + 1}–${b1}`) },
-      { label: $t('素材'), node: text(pop ? media.find((m) => m.id === pop.mediaId)?.name ?? pop.mediaId
-        : speed ? media.find((m) => m.id === speed.mediaId)?.name ?? speed.mediaId : overlay?.moduleId) },
+      { label: $t('種類'), node: overlay ? <>{text(name)}{tryBtn(overlay.moduleId)}</> : text(name) }, { label: $t('拍號'), node: text(`${b0 + 1}–${b1}`) },
+      ...(overlay ? [] : [{ label: $t('素材'), node: text(pop ? media.find((m) => m.id === pop.mediaId)?.name ?? pop.mediaId
+        : media.find((m) => m.id === speed?.mediaId)?.name ?? speed?.mediaId) }]),
       ...(pop?.revealMediaId ? [{ label: $t('揭露素材'), node:
         text(media.find((m) => m.id === pop.revealMediaId)?.name ?? pop.revealMediaId) }] : []),
     ] });
@@ -197,8 +236,8 @@ export function AeInspector() {
       { label: $t('範圍'), node: <>{song && `${song.a.toFixed(1)}–${song.b.toFixed(1)}s`}
         <button className="btn" onClick={() => openSongRange()}>{$t('選範圍')}</button></> },
       { label: 'BPM', node: text(bpm ? mediaBeats(bpm)?.bpm?.toFixed(1) : '—') },
-      { label: $t('樂段'), node: text(prep.music.sections.length) },
-      { label: 'drop', node: text(prep.music.drops.length) },
+      { label: $t('樂段'), node: text(view.music?.sections.length ?? 0) },
+      { label: 'drop', node: text(view.music?.drops.length ?? 0) },
     ] });
   }
   if (track === 'energy') {
@@ -236,11 +275,9 @@ export function AeInspector() {
     ] });
   }
   if (rule) {
-    kind = $t('特效層'); name = displayName(modules.find((m) => m.id === rule.moduleId)?.name ?? rule.moduleId);
-    rows.push({ title: $t('設定'), rows: [
-      { label: $t('特效'), node: <select className="select" value={rule.moduleId}
-        onChange={(e) => changeRule({ moduleId: e.target.value })}>{fxOptions
-          .map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> },
+    kind = $t('特效層'); name = displayName(fxOptions.find((m) => m.id === rule.moduleId)?.name ?? rule.moduleId);
+    rows.push({ title: overlay ? $t('特效層') : $t('設定'), rows: [
+      { label: $t('特效'), node: <>{fxSelect(rule.moduleId, (id) => changeRule({ moduleId: id }))}{tryBtn(rule.moduleId)}</> },
       { label: $t('時機'), node: <select className="select" value={rule.when} onChange={(e) =>
         changeRule({ when: e.target.value as typeof rule.when })}>{whens.map((w) =>
           <option key={w.id} value={w.id}>{$t(w.name)}</option>)}</select> },
@@ -253,18 +290,27 @@ export function AeInspector() {
     ] });
   }
   if (track && !rows.length) {
-    const names: Record<string, string> = { ruler: '尺規', sections: '樂段', zones: '分段', cuts: '切點', shots: '鏡頭' };
+    const names: Record<string, string> = { zones: '分段', cuts: '切點', tr: '轉場', shots: '鏡頭' };
     kind = $t('軌道'); name = $t(names[track] ?? track);
-    const count = track === 'sections' ? prep.music.sections.length : track === 'zones' ? currentZones().list.length
-      : track === 'cuts' ? board.cuts.length : track === 'shots' ? plan.shots.length : 0;
+    const count = track === 'zones' ? currentZones().list.length
+      : track === 'cuts' ? board.cuts.length : track === 'shots' ? plan.shots.length
+      : track === 'tr' ? plan.shots.filter((v) => v.transition).length : 0;
     rows.push({ title: $t('資訊'), rows: [
       { label: $t('數量'), node: text(count) },
-      ...(track === 'zones' ? [{ label: $t('模式'), node: <button className="btn" onClick={() => resetZones()}>{$t('改回自動')}</button> }] : []),
-      ...(track === 'cuts' || track === 'shots' ? [{ label: $t('重抽'), node: <button className="btn"
+      ...(track === 'zones' ? [{ label: $t('模式'), node: <button className="btn" onClick={() => void applyZones(resetZones)}>{$t('改回自動')}</button> }] : []),
+      ...(track === 'cuts' || track === 'shots' || track === 'tr' ? [{ label: $t('重抽'), node: <button className="btn"
         onClick={() => void editBoard(board, { [track]: true })}><Dices size={13} />{$t('重抽')}</button> }] : []),
     ] });
   }
+  if (!kind) return empty;
   return <div className="ec plain aeb-inspector"><div className="ec-row ec-header"><div className="ec-left">
     <div className="ec-title"><span className="ae-role">{kind}</span><span className="ec-name">{name}</span></div>
   </div></div>{rows.map((section) => <Section key={section.title} {...section} />)}</div>;
+}
+
+/** 轉場區塊的權重清單（跟風格的轉場一樣照分類收合；點名稱試看） */
+function TrWeights({ groups, weight, setW }: { groups: ReturnType<typeof moduleGroups>; weight: (id: string) => number; setW: (ids: string[], v: number) => void }) {
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const toggle = (id: string) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  return <WeightList groups={groups} weight={weight} setW={setW} open={open} toggle={toggle} onPick={previewModule} />;
 }

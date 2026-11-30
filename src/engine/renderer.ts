@@ -1,4 +1,6 @@
 import { $t } from '../i18n';
+import { allTakes, takeById, withNestedAudios } from './takes';
+import type { AeTake } from './autoEditSettings';
 import { audioSignal, fromKey, randomSignal, type AudioSignal } from './audioReact';
 import { holdScrub, scrubFrameAt } from './scrubCache';
 import { previewUrl } from './proxy';
@@ -17,9 +19,9 @@ import { MATTE_SIZE, matteAt, requestMatte } from './matte';
 import { clipTransformAt, DEFAULT_TRANSFORM } from './transform';
 import { cropView, fitSize } from './transform';
 import { evalKeys, type Keyframe } from './keyframes';
-import { fitOf, followOf, subjectRectInFrame, tracking, withOffset, type Follow, type FollowMap } from './follow';
+import { fitOf, followOf, requestSubject, subjectRectInFrame, tracking, withOffset, type Follow, type FollowMap } from './follow';
 import { animFrameAt, animImage, animImageReady } from './animImage';
-import { chanceWindow, cutPoints, cutTracks, fxWindow, hasChance, hitWindow, scatterPoint, timingIndex, triggerBeats, triggerIndex, triggerWindow, type FxTrigger } from './trigger';
+import { chanceWindow, cutPoints, cutTracks, fxWindow, hasChance, hitWindow, scatterPoint, timingIndex, triggerBeats, triggerIndex, triggerWindow, type BeatScope, type FxTrigger } from './trigger';
 
 export interface RenderCtx {
   clips: Clip[];
@@ -34,10 +36,11 @@ export interface RenderCtx {
   linked: Set<string>;
 }
 
+
 export type ExportFrameSource = (clip: Clip, media: Media, sourceTime: number) => Promise<VideoFrame | null>;
 
-const animBeatTime = (item: AnimItem) => {
-  const beats = triggerBeats(1);
+const animBeatTime = (item: AnimItem, scope?: BeatScope) => {
+  const beats = triggerBeats(1, scope);
   const i = beats.findIndex((b) => b >= item.start);
   return i >= 0 && i + 1 < beats.length ? beats[i + 1] - beats[i] : item.duration / 4;
 };
@@ -431,6 +434,11 @@ export class Renderer {
   private images = new Map<string, HTMLImageElement>();
   private uploaded = new Set<string>();
   private videos = new Map<string, HTMLVideoElement>();
+  /** 每一版自動剪輯自己的渲染器（畫到自己的畫布，再當成那一塊片段的畫面） */
+  private nests = new Map<string, Renderer>();
+  private nestUsed = new Set<string>();
+  /** 這一格每一版畫了幾次（同一版同時畫兩塊，例如兩塊之間的轉場：第二塊用另一個渲染器，不然兩塊搶同一個 <video> 來回 seek） */
+  private nestCount = new Map<string, number>();
   onError: (id: string, msg: string | null) => void = () => {};
 
   constructor(public canvas: HTMLCanvasElement, size = { w: 1080, h: 1920 }) {
@@ -495,7 +503,9 @@ export class Renderer {
   private makeTarget(): Target {
     const gl = this.gl;
     const tex = this.newTexture(false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.w, this.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    // 固定大小、只有一層（texStorage）：可變的貼圖（texImage2D、MAX_LEVEL 預設 1000）在 Windows（ANGLE / D3D）上
+    // 畫完馬上取樣可能讀到舊的那份，暫停的預覽會在兩個畫面之間跳（同一個 draw 連畫兩次結果都可能不一樣）
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, this.w, this.h);
     const fb = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -511,6 +521,8 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // 沒有 mipmap 就明講只有一層（理由見 makeTarget）
+    if (!mip) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
     return tex;
   }
 
@@ -629,6 +641,25 @@ export class Renderer {
 
   /** 目前套用中的特效是第幾次觸發（setCommon 用；套完要歸零） */
   private trig = 0;
+  /** 影片 / 圖片貼圖換過幾次（暫停時預覽用來判斷畫面有沒有變） */
+  private changes = 0;
+  /** render 過幾次（別的地方借用預覽的渲染器畫過 = 畫布上已經不是預覽的畫面） */
+  renders = 0;
+  /** 上一次 render 時還有東西沒準備好（影片 seek 中、還沒解碼、圖片還沒載完） */
+  private waiting = false;
+  /** 畫面的來源有沒有變過：貼圖換過幾次（含巢狀的那幾版）；還在等東西載入 = null */
+  settledKey(): number | null {
+    let n = this.changes;
+    if (this.waiting) return null;
+    for (const id of this.nestUsed) {
+      const k = this.nests.get(id)?.settledKey();
+      if (k == null) return null;
+      n += k;
+    }
+    return n;
+  }
+  /** 這個渲染器畫的是一版自動剪輯：節拍觸發只看那一版自己的音訊、用那一版的時間 */
+  beatScope?: BeatScope;
 
   /** 這一格的音訊訊號（render 開頭算一次） */
   private sig: AudioSignal = { level: 0, beat: 0 };
@@ -685,8 +716,10 @@ export class Renderer {
       if (!f) continue;
       const s = pick(f);
       if (!s) continue;
-      const r = subjectRectInFrame(s.clip, ctx.media.get(s.clip.mediaId), s.local, ctx.modules, this.w / this.h);
-      if (!r) continue;
+      const media = ctx.media.get(s.clip.mediaId);
+      const r = subjectRectInFrame(s.clip, media, s.local, ctx.modules, this.w / this.h);
+      // 還沒追蹤：排進背景追（例如自動剪輯某一版裡的片段，沒有在任何時間軸上畫出來）
+      if (!r) { requestSubject(s.clip, media, ctx.modules); continue; }
       (out ??= {})[d.name] = withOffset(r.c, f);
       // 跟著這個點的範圍參數（@fit）= 目標大小（倍率在 setParams 乘）
       for (const z of g.defs) if (z.fit?.of === d.name && fitOf(z, g.defs, map)) out[z.name] = [...r.s];
@@ -722,6 +755,7 @@ export class Renderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, mip ? 1000 : 0);
     if (mip) gl.generateMipmap(gl.TEXTURE_2D);
     return tex;
   }
@@ -758,6 +792,7 @@ export class Renderer {
         g.clearRect(0, 0, c.width, c.height);
         g.drawImage(image, 0, 0);
         this.upload(key, c);
+        this.changes++;
         this.animShown.set(key, index);
       }
       return this.textures.get(key)!;
@@ -765,8 +800,12 @@ export class Renderer {
     const key = 'img:' + media.id;
     const img = this.image(media);
     if (this.uploaded.has(key)) return this.textures.get(key)!;
-    if (!img.complete || !img.naturalWidth) return null;
+    if (!img.complete || !img.naturalWidth) {
+      if (!img.complete) this.waiting = true;
+      return null;
+    }
     this.upload(key, img);
+    this.changes++;
     this.uploaded.add(key);
     return this.textures.get(key)!;
   }
@@ -864,7 +903,9 @@ export class Renderer {
           vv._mt = meta.mediaTime;
           if (this.videos.get(key) !== v) return; // 已經換成別的 <video>
           if (this.textures.has(texKey) && v!.readyState >= 2) {
-            this.upload(texKey, v!, this.mipState.get(texKey) ?? false);
+            this.changes++;
+            const mip = this.mipState.get(texKey) ?? false;
+            this.copyVideo(texKey, this.upload(texKey, v!, mip), v!.videoWidth, v!.videoHeight, mip);
             this.texTime.set(texKey, meta.mediaTime);
             vv._dirty = false;
           } else vv._dirty = true;
@@ -890,15 +931,59 @@ export class Renderer {
     const hasRvfc = 'requestVideoFrameCallback' in v;
     // seek 中：currentTime 已經是新的時間，畫面卻還是舊的那格 → 這時上傳會把舊畫面記成新時間（遮罩就對不上）。
     // 先沿用上一張貼圖與它的時間，seek 完成後（seeked / rVFC）再更新
-    if (v.seeking && has && !force) return has;
+    const copy = this.vidCopies.get(key)?.tex;
+    if (v.seeking && has && !force) {
+      this.waiting = true;
+      return copy ?? has;
+    }
     if (v.readyState >= 2 && (force || !has || !hasRvfc || vv._dirty || this.mipState.get(key) !== mip)) {
       vv._dirty = false;
+      this.changes++;
       this.mipState.set(key, mip);
       // 貼圖裡是哪一格：播放中用 rVFC 給的那格時間；暫停 / 匯出時 seek 到哪就是哪
       this.texTime.set(key, playing && !v.paused && vv._mt !== undefined ? vv._mt : v.currentTime);
-      return this.upload(key, v, mip);
+      return this.copyVideo(key, this.upload(key, v, mip), v.videoWidth, v.videoHeight, mip);
     }
-    return has ?? null;
+    if (v.readyState < 2 || v.seeking) this.waiting = true;
+    return copy ?? has ?? null;
+  }
+
+  /**
+   * 從 <video> 上傳的貼圖不能直接拿來畫：有些環境（Windows 硬體解碼）瀏覽器沒有真的複製，
+   * 取樣時還跟著解碼器的影格換，暫停時畫面會在相鄰兩格之間一直跳（讀回來看又是固定的）。
+   * 每次上傳後馬上在 GPU 上複製一份到自己的貼圖，之後都畫這份
+   */
+  private vidCopies = new Map<string, { tex: WebGLTexture; fb: WebGLFramebuffer; w: number; h: number; mip: boolean }>();
+  private copyVideo(key: string, src: WebGLTexture, w: number, h: number, mip: boolean): WebGLTexture {
+    const gl = this.gl;
+    if (!(w > 0 && h > 0)) return src; // 還不知道影片大小：先直接用
+    w |= 0;
+    h |= 0;
+    let c = this.vidCopies.get(key);
+    if (!c || c.w !== w || c.h !== h || c.mip !== mip) {
+      if (c) { gl.deleteTexture(c.tex); gl.deleteFramebuffer(c.fb); }
+      const tex = this.newTexture(mip);
+      // 固定大小（理由見 makeTarget）；要 mipmap 的話整串層數一次配好
+      gl.texStorage2D(gl.TEXTURE_2D, mip ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, gl.RGBA8, w, h);
+      const fb = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      c = { tex, fb, w, h, mip };
+      this.vidCopies.set(key, c);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, c.fb);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.blit.prog);
+    gl.uniform2f(this.loc(this.blit, 'u_resolution'), w, h);
+    this.bindTex(this.blit, 'u_tex', src, 0);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (mip) {
+      gl.bindTexture(gl.TEXTURE_2D, c.tex);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    return c.tex;
   }
   private mipState = new Map<string, boolean>();
   /** 影片貼圖目前是素材的第幾秒 */
@@ -985,8 +1070,37 @@ export class Renderer {
     this.pass(target, this.blit, (p) => this.bindTex(p, 'u_tex', cur.tex, 0), blend);
   }
 
+  private nestRenderer(id: string): Renderer {
+    let r = this.nests.get(id);
+    if (!r) {
+      r = new Renderer(document.createElement('canvas'), { w: this.w, h: this.h });
+      this.nests.set(id, r);
+    }
+    if (r.w !== this.w || r.h !== this.h) r.setSize(this.w, this.h, this.frameH);
+    return r;
+  }
+
+  /** 暫停這個渲染器的所有影片（自動剪輯那一塊不在畫面上時） */
+  pauseVideos() { for (const v of this.videos.values()) v.pause(); }
+
+  /** 一整塊自動剪輯：那一版畫到自己的畫布，再像一支影片一樣畫上來（位置、特效、轉場照常） */
+  private drawNest(target: Target, clip: Clip, local: number, ctx: RenderCtx, mode: 'preview' | 'export', playing: boolean, blend: Blend) {
+    const frame = { width: this.w, height: this.h } as Media;
+    const take = takeById(clip.nest);
+    if (!take) return this.drawTex(target, clip, local, this.missingTex(), frame, blend);
+    const n = this.nestCount.get(take.id) ?? 0;
+    this.nestCount.set(take.id, n + 1);
+    const key = n ? `${take.id}#${n}` : take.id;
+    const r = this.nestRenderer(key);
+    r.beatScope = take;
+    this.nestUsed.add(key);
+    r.render(takeCtx(take, ctx), clip.in + local, mode, playing);
+    return this.drawTex(target, clip, local, this.upload('nest:' + clip.id, r.canvas, false), frame, blend);
+  }
+
   private drawClipRaw(target: Target, clip: Clip, t: number, ctx: RenderCtx, mode: 'preview' | 'export', playing: boolean, blend: Blend) {
     const local = t - clip.start;
+    if (clip.nest) return this.drawNest(target, clip, local, ctx, mode, playing, blend);
     if (clip.text) {
       const { tex, w, h } = this.textTex(clip);
       return this.drawTex(target, clip, local, tex, { width: w, height: h } as Media, blend, [w / this.frameH, h / this.frameH]);
@@ -1181,9 +1295,14 @@ export class Renderer {
   }
 
   /** 預先編譯尚未編譯的特效 / 轉場（一次一個），避免第一次出現時卡頓 */
-  warmup(modules: Map<string, Module>) {
+  /**
+   * 只預先編譯專案裡有用到的（轉場、特效、疊加的、片段特效）：全部模組一百多個，剛開專案時每格編一個會一直卡；
+   * 素材庫試看的那一個點下去才編
+   */
+  warmup(modules: Map<string, Module>, ctx?: RenderCtx) {
+    const used = ctx ? usedModuleIds(ctx) : null;
     for (const m of modules.values()) {
-      if (m.kind === 'remap') continue;
+      if (m.kind === 'remap' || (used && !used.has(m.id))) continue;
       const e = this.progs.get(m.id);
       if (e && e.code === m.code) continue;
       const g = this.moduleProg(m);
@@ -1323,10 +1442,10 @@ export class Renderer {
     }
     if (!path) return null;
     const aspect = this.w / this.h;
-    const beat = animBeatAtTime(item, t, animBeatTime(item));
+    const beat = animBeatAtTime(item, t, animBeatTime(item, this.beatScope));
     const scale = draw.mask?.scale?.length ? evalKeys(draw.mask.scale, beat) : 1;
     const whole = animTransformAt(item, beat);
-    const guide: AnimDrawLayer = animLayers(item, t, animBeatTime(item), aspect).find((l) => l.layer.id === maskLayer?.id)
+    const guide: AnimDrawLayer = animLayers(item, t, animBeatTime(item, this.beatScope), aspect).find((l) => l.layer.id === maskLayer?.id)
       ?? { id: 'mask', slot: ref, layer: draw.layer, ...whole,
         ...(item.transform || item.keys ? { matrix: animMatrix(DEFAULT_TRANSFORM, whole) } : {}) };
     // 輪廓是整張素材的座標：框 = 素材照 cover（含裁切）畫進畫面的那一塊，不是整個畫面
@@ -1344,6 +1463,8 @@ export class Renderer {
 
   render(ctx: RenderCtx, t: number, mode: 'preview' | 'export', playing = false, extra?: { module: Module; progress: number; duration: number }) {
     this.updateChains(ctx);
+    this.waiting = false;
+    this.renders++;
     const [TA, TB, P0, P1] = this.targets;
     const active = new Set<string>();
     this.clear(P0, true);
@@ -1351,6 +1472,8 @@ export class Renderer {
     this.sig = audioSignal(ctx, t);
     this.sigAt = { ctx, t };
     this.sigFrom.clear();
+    this.nestUsed.clear();
+    this.nestCount.clear();
 
     // 作用中的特效，依所在層（下面有幾條影片軌）分組
     const fxByLevel = new Map<number, FxItem[]>();
@@ -1382,7 +1505,7 @@ export class Renderer {
           w = h && { t0: fx.start + h.t0, d: h.d };
           this.trig = h ? timingIndex(timing, h.t0) : 0;
         } else {
-          const pts = tr ? (tr.kind === 'cut' ? cutsFor(fx) : triggerBeats(tr.every)) : null;
+          const pts = tr ? (tr.kind === 'cut' ? cutsFor(fx) : triggerBeats(tr.every, this.beatScope)) : null;
           const raw = !pts ? { t0: fx.start, d: fx.duration }
             : hasChance(tr) ? chanceWindow(tr!, pts, fx.start, fx.start + fx.duration, t)
               : triggerWindow(pts, fx.start, fx.start + fx.duration, t);
@@ -1447,10 +1570,10 @@ export class Renderer {
       for (const item of ctx.anims) {
         if (item.track !== ti) continue;
         // 整體遮罩：每個圖層先照平常疊好，再依遮罩跟疊之前的畫面混（遮罩外 = 沒疊這個圖層）
-        const beat = animBeatAtTime(item, t, animBeatTime(item));
+        const beat = animBeatAtTime(item, t, animBeatTime(item, this.beatScope));
         const whole = item.mask ? animMaskAt(item, beat) : null;
         const aspect = this.w / this.h;
-        for (const draw of animLayers(item, t, animBeatTime(item), aspect)) {
+        for (const draw of animLayers(item, t, animBeatTime(item, this.beatScope), aspect)) {
           const media = ctx.media.get(draw.slot.mediaId!);
           if (!draw.layer.text && (!media || media.missing)) continue;
           const clip = animClip(item, draw, media, aspect);
@@ -1520,6 +1643,7 @@ export class Renderer {
       holdScrub(playing); // 播放中不抽拖曳用的影格（解碼器留給預覽）；代理檔照做（在 Worker 裡，而且做好了播放才會順）
       this.manageVideos(ctx, t, active, playing);
       prefetchReverse(ctx, t);
+      for (const [id, r] of this.nests) if (!this.nestUsed.has(id)) r.pauseVideos();
     }
   }
 
@@ -1551,6 +1675,9 @@ export class Renderer {
         const tex = this.textures.get('vid:' + id);
         if (tex) this.gl.deleteTexture(tex);
         this.textures.delete('vid:' + id);
+        const copy = this.vidCopies.get('vid:' + id);
+        if (copy) { this.gl.deleteTexture(copy.tex); this.gl.deleteFramebuffer(copy.fb); }
+        this.vidCopies.delete('vid:' + id);
       }
     }
     // 每個影片元素只處理一次：正在畫的跳過；其他的用串接裡「還沒播完、最早的那段」決定要預先 seek / 預播到哪
@@ -1638,11 +1765,16 @@ export class Renderer {
       if (fr.kind === 'clip') list.push([fr.clip, t - fr.clip.start]);
       else if (fr.kind === 'transition') for (const c of [fr.A, fr.B]) if (c) list.push([c, t - c.start]);
     }
-    for (const item of ctx.anims) for (const draw of animLayers(item, t, animBeatTime(item), this.w / this.h)) {
+    for (const item of ctx.anims) for (const draw of animLayers(item, t, animBeatTime(item, this.beatScope), this.w / this.h)) {
       if (draw.layer.text || !ctx.media.has(draw.slot.mediaId!)) continue;
       list.push([animClip(item, draw), t - item.start]);
     }
     for (const [c, local] of list) {
+      if (c.nest) {
+        const take = takeById(c.nest);
+        if (take) { const r = this.nestRenderer(take.id); r.beatScope = take; await r.prepareExact(takeCtx(take, ctx), c.in + local, frameFor); }
+        continue;
+      }
       const media = ctx.media.get(c.mediaId);
       if (!media || media.missing) continue;
       if (media.kind === 'image') {
@@ -1726,15 +1858,12 @@ export function applyTransitionBlocks(clips: Clip[], track: number, blocks: FxIt
   });
 }
 
-export function makeCtx(s: { clips: Clip[]; effects: FxItem[]; modules: Module[]; media: Media[]; tracks: Tracks; audios?: AudioClip[]; anims?: AnimItem[] }): RenderCtx {
-  const key = [s.clips, s.effects, s.modules, s.media, s.tracks, s.audios, s.anims];
-  if (ctxCache.ctx && key.every((k, i) => k === ctxCache.key[i])) return ctxCache.ctx;
-  ctxCache.key = key;
-  const modules = new Map(s.modules.map((m) => [m.id, m]));
+type CtxInput = { clips: Clip[]; effects: FxItem[]; modules: Module[]; media: Media[]; tracks: Tracks; audios?: AudioClip[]; anims?: AnimItem[] };
+function buildCtx(s: CtxInput, modules = new Map(s.modules.map((m) => [m.id, m])), media = new Map(s.media.map((m) => [m.id, m]))): RenderCtx {
   // 轉場方塊（特效軌上的轉場）：不當特效渲染，而是套到範圍內每個剪接點上
   const blocks = s.effects.filter((e) => modules.get(e.moduleId)?.kind === 'transition');
   const videoTracks = s.tracks.video.map((_, i) => applyTransitionBlocks(sortClips(s.clips.filter((c) => c.track === i)), i, blocks, s.tracks));
-  ctxCache.ctx = {
+  return {
     clips: s.clips,
     audios: s.audios ?? [],
     videoTracks,
@@ -1742,8 +1871,47 @@ export function makeCtx(s: { clips: Clip[]; effects: FxItem[]; modules: Module[]
     anims: s.anims ?? [],
     tracks: s.tracks,
     modules,
-    media: new Map(s.media.map((m) => [m.id, m])),
+    media,
     linked: new Set((s.audios ?? []).map((a) => a.link).filter((x): x is string => !!x)),
   };
-  return ctxCache.ctx;
+}
+
+/** 專案裡用到的模組（每個 ctx 算一次） */
+const usedCache = new WeakMap<RenderCtx, Set<string>>();
+function usedModuleIds(ctx: RenderCtx): Set<string> {
+  let out = usedCache.get(ctx);
+  if (out) return out;
+  out = new Set<string>();
+  const fx = (list: { moduleId: string; stack?: { moduleId: string }[] }[] | undefined) => {
+    for (const f of list ?? []) { out!.add(f.moduleId); for (const x of f.stack ?? []) out!.add(x.moduleId); }
+  };
+  fx(ctx.effects);
+  for (const c of ctx.clips) {
+    if (c.transitionIn) out.add(c.transitionIn.moduleId);
+    fx(c.effects);
+  }
+  usedCache.set(ctx, out);
+  return out;
+}
+
+export function makeCtx(s: CtxInput): RenderCtx {
+  const takes = allTakes();
+  const key = [s.clips, s.effects, s.modules, s.media, s.tracks, s.audios, s.anims, takes];
+  if (ctxCache.ctx && key.every((k, i) => k === ctxCache.key[i])) return ctxCache.ctx;
+  ctxCache.key = key;
+  const ctx = buildCtx(s);
+  // 自動剪輯那一塊裡的聲音也算（音訊反應、節拍）；連結判斷照主時間軸自己的音訊
+  ctx.audios = withNestedAudios({ clips: s.clips, audios: s.audios ?? [], tracks: s.tracks });
+  ctxCache.ctx = ctx;
+  return ctx;
+}
+
+/** 一版自動剪輯的渲染資料（素材、模組跟主時間軸共用） */
+const takeCtxCache = new WeakMap<AeTake, { outer: RenderCtx['media']; mods: RenderCtx['modules']; ctx: RenderCtx }>();
+export function takeCtx(take: AeTake, outer: RenderCtx): RenderCtx {
+  const hit = takeCtxCache.get(take);
+  if (hit && hit.outer === outer.media && hit.mods === outer.modules) return hit.ctx;
+  const ctx = buildCtx({ ...take, modules: [], media: [] }, outer.modules, outer.media);
+  takeCtxCache.set(take, { outer: outer.media, mods: outer.modules, ctx });
+  return ctx;
 }

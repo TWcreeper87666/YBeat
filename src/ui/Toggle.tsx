@@ -25,6 +25,7 @@ const ownControl = (e: React.PointerEvent) => {
 };
 export function paintProps(v: boolean, on: (v: boolean) => void) {
   return {
+    'data-drag-hover': true, // 拖過去連刷要靠 pointerenter：不捕捉指標
     onPointerDown: (e: React.PointerEvent) => {
       if (e.button !== 0 || ownControl(e)) return;
       e.preventDefault(); // 不要選取文字、不要搶焦點

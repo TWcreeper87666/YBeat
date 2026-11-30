@@ -3,7 +3,7 @@
  * 不進專案檔（只是怎麼看，不是內容）。
  */
 import { useStore } from '../store';
-import { PPS_MAX, PPS_MIN } from '../engine/rulerTicks';
+import { PPS_MAX, PPS_MIN, snapFrame } from '../engine/rulerTicks';
 
 const KEY = 'ybeat-timeline-view';
 interface View { pps: number; time: number; sl: number; st: number }
@@ -35,7 +35,8 @@ const writeSoon = () => {
 /** 開啟時（畫面出來之前）：縮放、播放頭回到上次的位置 */
 export function restoreTimelineView() {
   if (!cur) return;
-  useStore.setState({ pps: Math.min(PPS_MAX, Math.max(PPS_MIN, cur.pps)), time: Math.max(0, cur.time) });
+  // 播放頭對齊到一格：存下來的可能是播放中停下的時間（不在格上），暫停時預覽會在相鄰兩格之間一直 seek
+  useStore.setState({ pps: Math.min(PPS_MAX, Math.max(PPS_MIN, cur.pps)), time: Math.max(0, snapFrame(cur.time)) });
 }
 
 /** 時間軸面板：記下捲動位置；回傳上次的捲動位置（沒有 = null） */

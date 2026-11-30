@@ -9,6 +9,7 @@ import { installAppBehavior } from './ui/Menu';
 import { installFileDrop } from './ui/dnd';
 import { installOverlayScrollbars } from './ui/overlayScrollbar';
 import { installMiddlePan } from './ui/middlePan';
+import { installDragHover } from './ui/dragHover';
 import { restoreTimelineView } from './ui/timelineView';
 import { startProxies } from './engine/proxy';
 import { applyAppearance } from './prefs';
@@ -18,6 +19,7 @@ installAppBehavior();
 installFileDrop();
 installOverlayScrollbars();
 installMiddlePan();
+installDragHover();
 restoreTimelineView();
 // 專案載入完才開始產生 / 載入預覽代理檔
 void restoreProject().finally(startProxies);

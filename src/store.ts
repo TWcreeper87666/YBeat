@@ -1,4 +1,5 @@
 import type { CutoutEdit } from './engine/cutoutEdit';
+import type { AeTake } from './engine/autoEditSettings';
 import { $t, displayName } from './i18n';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -109,6 +110,8 @@ export interface Clip extends ItemBase {
   remap: { moduleId: string; params: ParamValues; keys?: Keyframe[] };
   /** Video time curve generated from edits to its linked audio. */
   audioWarp?: boolean;
+  /** 一整塊自動剪輯：指向 `useAutoEdit.takes` 的那一版；in / duration = 播放那一版的哪一段 */
+  nest?: string;
   transitionIn: TransitionRef | null;
   /** 片段特效（由上往下依序套用） */
   effects?: ClipFx[];
@@ -379,10 +382,9 @@ export const uid = () => Math.random().toString(36).slice(2, 10);
 
 export function projectDuration(s: { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims?: AnimItem[] }) {
   let end = 0;
-  for (const c of s.clips) end = Math.max(end, c.start + c.duration);
-  for (const e of s.effects) end = Math.max(end, e.start + e.duration);
-  for (const a of s.audios) end = Math.max(end, a.start + a.duration);
-  for (const a of s.anims ?? []) end = Math.max(end, a.start + a.duration);
+  // 時間壞掉（NaN）的東西不算：不然整個專案長度變 NaN，新放的東西位置跟著壞
+  const add = (x: { start: number; duration: number }) => { const e = x.start + x.duration; if (Number.isFinite(e)) end = Math.max(end, e); };
+  s.clips.forEach(add); s.effects.forEach(add); s.audios.forEach(add); (s.anims ?? []).forEach(add);
   return end;
 }
 
@@ -571,8 +573,10 @@ export function itemSpeed(type: ItemType, it: AnyItem): number | null {
 export const mediaUsable = (m: Media | undefined): m is Media => !!m && !m.missing;
 
 /** 專案裡用到的素材：片段、音訊、動畫的圖片位置（色板、遺失素材的自動清理、「未使用」都看這個） */
-export function usedMediaIds(s: { clips: { mediaId: string }[]; audios: { mediaId: string }[]; anims?: AnimItem[] }): Set<string> {
+export function usedMediaIds(s: { clips: { mediaId: string }[]; audios: { mediaId: string }[]; anims?: AnimItem[] }, takes: AeTake[] = []): Set<string> {
   const out = new Set<string>();
+  // 自動剪輯每一版裡用到的素材也算（主時間軸上只有一塊片段指向它）
+  for (const t of takes) for (const id of usedMediaIds(t)) out.add(id);
   for (const c of s.clips) out.add(c.mediaId);
   for (const a of s.audios) out.add(a.mediaId);
   for (const a of s.anims ?? []) for (const sl of a.slots) if (sl.mediaId) out.add(sl.mediaId);

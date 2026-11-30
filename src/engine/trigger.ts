@@ -1,4 +1,4 @@
-import type { Clip, Tracks } from '../store';
+import type { AudioClip, Clip, Tracks } from '../store';
 import { fxLevel } from './tracks';
 
 /**
@@ -73,12 +73,15 @@ export function cutPoints(clips: Clip[], idx: number[], adjacent = false): numbe
   return [...set].sort((a, b) => a - b);
 }
 
+/** 只看這些音訊 / 片段的節拍（一版自動剪輯裡面：用那一版自己的歌、那一版的時間） */
+export interface BeatScope { audios: AudioClip[]; clips: Clip[] }
 /** 節拍時間的來源（UI 那邊依專案的音訊算好，含「節拍提前」）；引擎不直接碰 UI 的設定 */
-let beatSource: (every: BeatEvery) => number[] = () => [];
-export function setBeatSource(fn: (every: BeatEvery) => number[]) {
+let beatSource: (every: BeatEvery, scope?: BeatScope) => number[] = () => [];
+export function setBeatSource(fn: (every: BeatEvery, scope?: BeatScope) => number[]) {
   beatSource = fn;
 }
-export const triggerBeats = (every: BeatEvery) => beatSource(every);
+/** scope 沒有 = 整個專案（主時間軸的秒數） */
+export const triggerBeats = (every: BeatEvery, scope?: BeatScope) => beatSource(every, scope);
 
 /** 已排序的時間點裡，第一個 >= t 的位置 */
 function lowerBound(pts: number[], t: number) {

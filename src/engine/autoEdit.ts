@@ -188,9 +188,20 @@ export interface PlanInput {
   seeds?: PlanSeeds;
   range?: [number, number];
   options?: PlanOptions;
-  board?: { cuts?: { b: number; pin?: true }[]; keepCuts?: boolean; shots?: { b0: number; mediaId: string; in?: number }[] };
+  board?: { cuts?: { b: number; pin?: true }[]; keepCuts?: boolean; shots?: { b0: number; mediaId: string; in?: number }[];
+    /** 指定的跳出（有 = 只用這些，不再自動挑） */
+    pops?: PlanPop[];
+    /** 改過的特效層（rule = 特效層 id）：那一層只用這些範圍 */
+    overlays?: { rule: string; spans: [number, number][] }[];
+    /** 轉場區塊：落在 [b0, b1) 的切點用這裡的轉場清單（空 = 硬切）、頻率、長度（蓋過分段和風格） */
+    trSpans?: TrSpan[] };
 }
 export interface PlanSeeds { cuts: number; shots: number; tr: number; fx: number }
+/**
+ * 轉場區塊（拍號範圍）：ids = 用哪些轉場（空 = 這段全部硬切），rate = 每個切點用轉場的機率（沒有 = 1），beats = 長度，
+ * w = 各轉場的權重（沒有 = 風格的權重），seed = 這一塊自己的亂數（重抽這一塊 = 換一個）
+ */
+export interface TrSpan { b0: number; b1: number; ids: string[]; rate?: number; beats?: number; w?: Record<string, number>; seed?: number }
 
 function random(seed: number): () => number {
   let state = seed >>> 0;
@@ -247,6 +258,8 @@ function createContext(input: PlanInput) {
   const pins = (input.board?.cuts ?? []).filter((c) => c.pin && Number.isFinite(c.b) && c.b > start && c.b < end &&
     beatTime(beats, c.b) - beatTime(beats, start) >= 1 / 60 && beatTime(beats, end) - beatTime(beats, c.b) >= 1 / 60).map((c) => c.b);
   pins.push(...(input.board?.shots ?? []).map((s) => s.b0).filter((b) => Number.isFinite(b) && b > start && b < end));
+  // 排過的跳出：前後都要是切點（重抽切點時也不會被切掉）
+  if (settings.pops) pins.push(...(input.board?.pops ?? []).flatMap((p) => [p.b0, p.b1]).filter((b) => Number.isFinite(b) && b > start && b < end));
   hardCuts.push(...pins.filter((b) => !hardCuts.some((c) => Math.abs(c - b) < 1e-6)));
   hardCuts.sort((a, b) => a - b);
   const duration = (b0: number, b1: number) => beatTime(beats, b1) - beatTime(beats, b0);
@@ -277,7 +290,12 @@ function skeleton(ctx: Context) {
   const rng = random(seeds.cuts);
   const crossesPin = (a: number, b: number) => ctx.pins.some((pin) => pin > a && pin < b);
   const popOptions = settings.pops;
-  if (popOptions?.variants.length && popOptions.per32 > 0) {
+  const pinnedPops = ctx.board?.pops;
+  if (popOptions && pinnedPops) {
+    // 使用者排過的跳出：照放（素材還在、在範圍內）
+    for (const p of pinnedPops) if (p.b0 >= start && p.b1 <= end && media.some((m) => m.id === p.mediaId)) plan.pops.push({ ...p });
+    plan.pops.sort((a, b) => a.b1 - b.b1);
+  } else if (popOptions?.variants.length && popOptions.per32 > 0) {
     const popRng = rng;
     const enabled = [...new Set(popOptions.variants)].filter((v): v is PopVariant =>
       ['step', 'mono', 'fly', 'shake', 'crossShot', 'textBehind', 'trail', 'grid', 'spin', 'dim', 'halo', 'blur',
@@ -357,7 +375,8 @@ function skeleton(ctx: Context) {
   }
   for (const p of plan.pops) reveal.set(p.b1, p);
   if (ctx.board?.keepCuts && ctx.board.cuts) {
-    const cuts = [start, ...ctx.board.cuts.map((c) => c.b).filter((b) => Number.isFinite(b) && b > start && b < end), end]
+    // 鎖住的範圍的邊界也是切點：不然跨過它的那一段整段被丟掉，留下空洞
+    const cuts = [start, ...[...ctx.board.cuts.map((c) => c.b), ...lockedShots.flat()].filter((b) => Number.isFinite(b) && b > start && b < end), end]
       .sort((a, b) => a - b).reduce<number[]>((out, b) => {
         if (!out.length || beatTime(beats, b) - beatTime(beats, out[out.length - 1]) >= 1 / 60) out.push(b);
         return out;
@@ -592,7 +611,9 @@ function shots(ctx: Context) {
       if (item.duration + 1e-9 < shotSec) { plan.shots.push(shot); previousMedia = item.id; previousSrc = srcOf(item); continue; }
       const latest = Math.max(0, item.duration - duration(b0, b1));
       const regions = usedVideo.get(item.id) ?? [];
-      if (item.info) {
+      // 主體跳出揭露的那個鏡頭：去背用的就是素材開頭那一格，要從那一格開始播才接得上（不能另外挑起點）
+      if (reserved && !pinned) shot.in = 0;
+      else if (item.info) {
         shot.in = bestIn(item.info, duration(b0, b1), level / 2,
           regions.map((r) => ({ t0: r.b0, t1: r.b1 })), rng, item.highlights, item.ban);
       } else {
@@ -626,7 +647,7 @@ function shots(ctx: Context) {
 
 function transitions(ctx: Context) {
   const { music, recipe, seeds, settings, plan, start, hard, zoneAt, reveal, fixed } = ctx;
-  const rng = random(seeds.tr);
+  const shared = random(seeds.tr);
   let previousTransition = '';
   for (let i = 0; i < plan.shots.length; i++) {
     const shot = plan.shots[i], b0 = shot.b0;
@@ -635,12 +656,19 @@ function transitions(ctx: Context) {
     const level = music.level[Math.floor(b0)] ?? 1;
     const zone = zoneAt(b0);
     const reserved = reveal.get(b0);
-    const trList = zone?.transitions === undefined ? settings.transitions : zone.transitions ?? [];
+    // 轉場區塊蓋過分段、分段蓋過風格：區塊裡的轉場照風格的強度挑（風格沒有的當中等強度）
+    const span = ctx.board?.trSpans?.find((s) => b0 >= s.b0 && b0 < s.b1);
+    const trList = span ? span.ids.map((id) => {
+      const style = settings.transitions?.find((t) => t.id === id) ?? { id, strength: 0.5 };
+      return span.w?.[id] !== undefined ? { ...style, weight: span.w[id] } : style;
+    }) : zone?.transitions === undefined ? settings.transitions : zone.transitions ?? [];
+    // 區塊裡的切點各自用自己的亂數：改一塊 / 重抽一塊不會動到別的切點
+    const rng = span ? random(ruleHash(seeds.tr + (span.seed ?? 0), 'tr', Math.round(b0 * 1000))) : shared;
     if (i && trList.length && !reserved) {
       const special = hard.has(b0) && b0 !== start;
       // 上一個鏡頭剪前倒抽：倒帶衝進硬切或強烈的轉場（柔和的轉場會把倒帶的力道吃掉）
       const rewound = plan.shots[i - 1]?.speed?.variant === 'rewindToCut';
-      if (rng() < (zone?.transitionRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate))) {
+      if (rng() < (span ? span.rate ?? 1 : zone?.transitionRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate))) {
         const usable = trList.filter((option) => (option.weight ?? 1) > 0 && (!rewound || STRONG_TR.has(option.id)));
         // 不連續用同一個；只開了一種（例如全部都要 Crash Zoom）就照用
         const fresh = usable.filter((option) => option.id !== previousTransition);
@@ -652,7 +680,7 @@ function transitions(ctx: Context) {
           let index = weights.findIndex((weight) => (pick -= weight) < 0);
           if (index < 0) index = options.length - 1;
           const moduleId = options[index].id;
-          shot.transition = { moduleId, beats: special ? Math.min(2, 2 * recipe.transitionBeats) : recipe.transitionBeats };
+          shot.transition = { moduleId, beats: span?.beats ?? (special ? Math.min(2, 2 * recipe.transitionBeats) : recipe.transitionBeats) };
           previousTransition = moduleId;
         }
       }
@@ -916,9 +944,34 @@ function fx(ctx: Context) {
           addRule(rule, lane, d, Math.min(end, d + (rule.beats ?? 1)));
       }
     }
+    // 改過的特效層：那一層只用使用者排的範圍（照放，自動的再避開）
+    const edited = new Map((ctx.board?.overlays ?? []).map((o) => [o.rule, o.spans]));
+    const pinned = proposals.filter(({ rule }) => edited.has(rule.id));
+    const auto = proposals.filter(({ rule }) => !edited.has(rule.id));
+    proposals.length = 0;
+    proposals.push(...auto);
     proposals.sort((a, b) => priorities[b.rule.when] - priorities[a.rule.when] || a.lane - b.lane || a.overlay.b0 - b.overlay.b0);
     const occupied = new Map<string, Set<number>>();
     const counts = new Map<number, number>();
+    for (const [index, rule] of settings.rules.entries()) {
+      const spans = edited.get(rule.id);
+      if (!spans) continue;
+      const lane = rule.lane ?? index;
+      // 觸發方式跟自動產生的一樣（每拍 / 剪接點），範圍換成使用者的
+      const chance = rule.chance < 1 ? { chance: rule.chance } : {};
+      const trigger: PlanTrigger | undefined = rule.when === 'beat' ? { kind: 'beat', every: rule.every ?? 1, ...chance, seed: ruleHash(seeds.fx, rule.id) }
+        : rule.when === 'cut' ? { kind: 'cut', ...chance, seed: ruleHash(seeds.fx, rule.id) } : pinned.find((p) => p.rule.id === rule.id)?.overlay.trigger;
+      const key = rule.group === 'other' ? `other:${rule.moduleId}` : rule.group;
+      const groupBeats = occupied.get(key) ?? new Set<number>();
+      for (const [b0, b1] of spans) {
+        if (b1 <= start || b0 >= end) continue;
+        const a = Math.max(start, b0), z = Math.min(end, b1);
+        plan.overlays.push({ b0: a, b1: z, moduleId: rule.moduleId, ...(rule.params ? { params: rule.params } : {}),
+          ...(rule.drive ? { drive: rule.drive } : {}), ...(trigger ? { trigger } : {}), lane });
+        if (rule.group !== 'ambient') for (let b = Math.floor(a); b < z; b++) { groupBeats.add(b); counts.set(b, (counts.get(b) ?? 0) + 1); }
+      }
+      occupied.set(key, groupBeats);
+    }
     const breath = settings.rules.some((rule) => rule.when === 'drop')
       ? new Set(music.drops.filter((d) => d >= start && d < end).map((d) => d - 1)) : new Set<number>();
     for (const { overlay, rule } of proposals) {
@@ -969,8 +1022,10 @@ function faces(ctx: Context) {
     const t0 = m.kind === 'image' ? 0 : shot.in + (shot.speed?.sourceMin ?? 0);
     const t1 = m.kind === 'image' ? 0 : shot.in + (shot.speed?.sourceMax ?? duration(shot.b0, shot.b1));
     const mid = (t0 + t1) / 2;
-    // 取樣大約每秒一格：短鏡頭可能夾在兩格中間，前後放寬 1 秒
-    const nearest = (l: typeof m.leadPts) => l?.filter((p) => p.t >= t0 - 1 && p.t <= t1 + 1).sort((a, b) => Math.abs(a.t - mid) - Math.abs(b.t - mid))[0];
+    // 只用鏡頭用到的那段素材裡的取樣點（放寬一點點）：素材本身有剪接時，範圍外的那格可能是別的畫面，
+    // 從那裡開始追會一路追到背景。找不到就不追（推近改成停在臉的位置的關鍵影格）
+    const SLACK = 0.25;
+    const nearest = (l: typeof m.leadPts) => l?.filter((p) => p.t >= t0 - SLACK && p.t <= t1 + SLACK).sort((a, b) => Math.abs(a.t - mid) - Math.abs(b.t - mid))[0];
     // 認不出主角（側臉、糊掉）：用同框最像主角的那張臉
     const pt = nearest(m.leadPts) ?? nearest(m.leadNear);
     // 有主角、但這個鏡頭附近找不到像他的臉：不追（最大的臉可能是別人）
@@ -981,7 +1036,7 @@ function faces(ctx: Context) {
     else if (m.kind === 'video' && m.info?.faces) {
       const { step, faces } = m.info;
       let bi = -1;
-      for (let i = Math.max(0, Math.floor(t0 / step)); i <= Math.min(faces.length - 1, Math.ceil(t1 / step)); i++)
+      for (let i = Math.max(0, Math.ceil((t0 - SLACK) / step)); i <= Math.min(faces.length - 1, Math.floor((t1 + SLACK) / step)); i++)
         if (faces[i] && faces[i]!.h >= FACE_MIN_H && (bi < 0 || Math.abs(i * step - mid) < Math.abs(bi * step - mid))) bi = i;
       if (bi >= 0) shot.faceAnchor = { ...faces[bi]!, t: bi * step };
     }

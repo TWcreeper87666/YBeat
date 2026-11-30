@@ -5,6 +5,7 @@
  * 規律的格線比「偵測到的每個起音」好用：剪接要的是穩定的拍子，不是每個鼓聲都算一次。
  * 全部是純函式，結果依 peaks 陣列快取。
  */
+import { withNestedAudios } from './takes';
 import type { AudioClip, Clip, Media } from '../store';
 import { beatResult, requestBeats, useBeatAnalysis } from './beatAnalysis';
 import { usePrefs } from '../prefs';
@@ -211,7 +212,7 @@ export const beatSource = (a: AudioClip, attached: Set<string>) => a.beats !== f
 export function timelineBeats(s: { audios: AudioClip[]; clips: Clip[]; media: Media[] }, attached: Set<string>, lead = 0): Beat[] {
   const media = new Map(s.media.map((m) => [m.id, m]));
   const out: Beat[] = [];
-  for (const a of s.audios) {
+  for (const a of withNestedAudios(s)) {
     if (!beatSource(a, attached)) continue;
     const info = mediaBeats(media.get(a.mediaId));
     if (!info) continue;

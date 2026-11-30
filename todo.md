@@ -6,6 +6,7 @@
 * \[ ] 自動剪輯分段：把每段的指示也交給 AI 導演（挑哪些素材放這段）
 * \[ ] 動畫：在預覽畫面上直接拖曳圖層的位置 / 路徑控制點（現在只能在屬性面板改關鍵影格）
 * \[ ] 動畫：每張圖自己的「沿路徑走的快慢」曲線（現在用關鍵影格的緩動代替）
+* \[ ] 預覽：Windows Chrome 上同一格連畫兩次特效結果會有微小差異（暫停時已改成不重畫繞過）；可試把 shader 裡 `fract(sin(x)*43758.5)` 的亂數換成不用 sin 的整數雜湊
 * \[ ] 動畫範本「焦點拉回」：背景模糊慢慢變清楚（動畫圖層的特效參數要能加關鍵影格）
 
 
@@ -19,3 +20,7 @@
 * \[ ] AI 模型：人聲降噪 RNNoise → DeepFilterNet3
 * \[ ] AI 模型：Whisper base（~77 MB）當「較準」選項
 * \[ ] AI 模型之後可以考慮：MediaPipe Pose Lite 卡動作高峰、MODNet 人像去背、RIFE 慢動作補格、CLIP 文字搜素材、UVR-MDX 人聲分離（權重授權待確認）
+
+- [ ] store/project data structure check
+- [ ] share function/style if duplicated
+- [ ] safety check

@@ -247,14 +247,13 @@ function SongRangeDialog() {
   const m = useStore((x) => (mediaId ? x.media.find((y) => y.id === mediaId) : undefined));
   if (!mediaId || !m) return null;
   const cur = aeSong(useStore.getState(), useAutoEdit.getState());
-  // 換歌：從整首開始、副歌重新標；同一首：手動標的副歌留著（範圍外的不算）
+  // 換歌：從整首開始；同一首：分段留著（範圍外的不算）
   const song = cur?.mediaId === m.id ? cur : { mediaId: m.id, a: 0, b: m.duration };
   const close = () => useSongRange.setState({ mediaId: null });
   const commit = (a: number, b: number) => {
-    const chorus = (song.chorus ?? []).filter((t) => t >= a - 0.5 && t <= b + 0.5);
     // 分段：範圍外的丟掉、跨出去的截掉
     const zones = (song.zones ?? []).filter((z) => z.t1 > a + 0.05 && z.t0 < b - 0.05).map((z) => ({ ...z, t0: Math.max(a, z.t0), t1: Math.min(b, z.t1) }));
-    useAutoEdit.getState().set({ song: { mediaId: m.id, a, b, ...(chorus.length ? { chorus } : {}), ...(zones.length ? { zones } : {}) } });
+    useAutoEdit.getState().set({ song: { mediaId: m.id, a, b, ...(zones.length ? { zones } : {}) } });
   };
   return createPortal(<RangePicker key={m.id} m={m} init={{ a: song.a, b: song.b }} editing onCommit={commit} onClose={close} />, document.body);
 }

@@ -4,9 +4,10 @@
 import { makeClip, useStore, type Media } from '../src/store';
 import { usePrefs } from '../src/prefs';
 import { DEFAULT_OPTIONS, RECIPES } from '../src/engine/autoEdit';
-import { planBoard, songSource, takeSig, type MusicSource, type Prep } from '../src/engine/autoEditApply';
+import { planBoard, songSource, type MusicSource, type Prep } from '../src/engine/autoEditApply';
+import { buildTake, putTake, takeById } from '../src/engine/takes';
 import { songClip, useAutoEdit } from '../src/engine/autoEditSettings';
-import { editBoard, useAeBoardEdit } from '../src/engine/aeBoardEdit';
+import { editBoard, refreshBoardView, stablePlan, useAeBoardEdit } from '../src/engine/aeBoardEdit';
 import { resetHistory, undo } from '../src/engine/history';
 import { beatSeconds, secondsBeat, beatTimelineTime, timelineTimeBeat, beatRulerSteps } from '../src/ui/aeboard/beatView';
 import { overlaysForLane, readRowHeights, replaceBoardShot } from '../src/ui/aeboard/trackLayout';
@@ -43,7 +44,7 @@ async function main() {
   const n = source!.beats.length;
   const music = { energy: Array(n).fill(.4), level: Array(n).fill(1),
     sections: [{ b0: 0, b1: n, energy: .4, kind: 'body' as const }], drops: [], accents: [] };
-  const prep = { key: 'test', signature: 'test', song, music, media: [image('a'), image('b')],
+  const prep = { key: 'test', signature: 'test', song, music, raw: music, pops: false, media: [image('a'), image('b')],
     frames: [], extra: new Map(), opts: { ...DEFAULT_OPTIONS, transitions: [], accents: [], dropHit: null,
       kenBurns: false, rules: [], pops: undefined, speed: undefined }, popWhy: {}, recipe: RECIPES.rhythm, n } as Prep;
   const initial = planBoard(prep);
@@ -54,23 +55,46 @@ async function main() {
   const video = { ...image('video'), kind: 'video' as const, duration: 3 };
   assert(!!replaceBoardShot(initial.board, 0, video, 2) && !replaceBoardShot(initial.board, 0, video, 4),
     '影片必須足夠覆蓋鏡頭且從零開始');
-  const oldClip = makeClip({ mediaId: 'a', start: 10, duration: 1, take: 'old' });
-  const oldAudio = songClip(song, 10, 'old-audio', 'old');
-  useStore.setState({ clips: [oldClip], audios: [oldAudio] });
-  useAutoEdit.setState({ song: { ...song, board: initial.board },
-    lastTake: { id: 'old', sig: takeSig(useStore.getState(), 'old') } });
+  // 一版 = 自己的小時間軸；主時間軸上一塊指向它
+  useAutoEdit.setState({ takes: [] });
+  putTake(buildTake('old', 'v', { clips: [makeClip({ mediaId: 'a', start: 0, duration: 1, track: 0 })], effects: [],
+    audios: [songClip(song, 0, 'old-audio')], anims: [] }, 0));
+  useStore.setState({ clips: [makeClip({ mediaId: '', nest: 'old', start: 10, duration: 1, track: 0 })], audios: [] });
+  useAutoEdit.setState({ song: { ...song, board: initial.board, plan: initial.plan }, lastTake: { id: 'old', sig: '' } });
+  useAeBoardEdit.setState({ prep: null, view: null, board: null, plan: null });
+  refreshBoardView();
+  assert(useAeBoardEdit.getState().prep === null && useAeBoardEdit.getState().view?.n === n &&
+    useAeBoardEdit.getState().board === initial.board && useAeBoardEdit.getState().plan === initial.plan,
+    'saved plan supplies board view without preparation');
   useAeBoardEdit.setState({ prep, board: initial.board, plan: initial.plan });
   resetHistory();
-  const beforeClips = useStore.getState().clips;
+  const beforeTakes = useAutoEdit.getState().takes;
+  const beforeClips = JSON.stringify(takeById('old')?.clips.map((c) => c.mediaId));
   const beforeBoard = useAutoEdit.getState().song?.board;
+  const beforePlan = useAutoEdit.getState().song?.plan;
   const first = initial.plan.shots[0];
   const nextMedia = first.mediaId === 'a' ? 'b' : 'a';
   const changed = await editBoard({ ...initial.board, shots: [{ b0: first.b0, mediaId: nextMedia }] });
-  assert(changed && useAutoEdit.getState().song?.board !== beforeBoard, '編排寫入 board');
-  assert(useStore.getState().clips !== beforeClips && useStore.getState().clips.some((c) => c.mediaId === nextMedia),
-    '編排套用到時間軸');
+  assert(changed && useAutoEdit.getState().song?.board !== beforeBoard &&
+    useAutoEdit.getState().song?.plan !== beforePlan, '編排寫入 board 和 plan');
+  assert(useAutoEdit.getState().takes !== beforeTakes && !!takeById('old')?.clips.some((c) => c.mediaId === nextMedia),
+    '編排套用到那一版');
   undo();
-  assert(useAutoEdit.getState().song?.board === beforeBoard && useStore.getState().clips === beforeClips,
-    '一次復原同時還原 board 與 clips');
+  assert(useAutoEdit.getState().song?.board === beforeBoard && useAutoEdit.getState().song?.plan === beforePlan &&
+    useAeBoardEdit.getState().plan === beforePlan && JSON.stringify(takeById('old')?.clips.map((c) => c.mediaId)) === beforeClips,
+    '一次復原同時還原 board、plan 與那一版');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; });
+
+// 只改動到的：換一個鏡頭的素材，其他鏡頭照舊（抽素材是照順序的，重排會連後面一起換掉）
+{
+  const shot = (b0: number, b1: number, mediaId: string) => ({ b0, b1, mediaId, in: 0 });
+  const plan = (ids: string[]) => ({ seed: 1, seeds: { cuts: 1, shots: 1, tr: 1, fx: 1 }, recipe: 'x', shots: ids.map((id, i) => shot(i * 4, i * 4 + 4, id)), overlays: [], pops: [] });
+  const ob = { n: 12, seeds: { cuts: 1, shots: 1, tr: 1, fx: 1 }, cuts: [{ b: 4 }, { b: 8 }], shots: [] };
+  const nb = { ...ob, shots: [{ b0: 4, mediaId: 'X' }] };
+  const merged = stablePlan(plan(['a', 'b', 'c']) as any, plan(['p', 'X', 'q']) as any, ob as any, nb as any, {});
+  if (merged.shots.map((s) => s.mediaId).join() !== 'a,X,c') throw new Error(`只換指定的那一個：${merged.shots.map((s) => s.mediaId)}`);
+  const rerolled = stablePlan(plan(['a', 'b', 'c']) as any, plan(['p', 'X', 'q']) as any, ob as any, nb as any, { shots: true });
+  if (rerolled.shots.map((s) => s.mediaId).join() !== 'p,X,q') throw new Error('重抽鏡頭照新的');
+  console.log('PASS 只改動到的鏡頭，其他照舊');
+}

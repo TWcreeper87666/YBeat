@@ -26,6 +26,7 @@ export function DragNumber({
   parse,
   disabled = false,
   menu,
+  onCommit,
 }: {
   label?: string;
   value: number;
@@ -49,6 +50,8 @@ export function DragNumber({
   /** 自訂輸入解析（回傳 null / NaN = 無效）；沒給就用算式 */
   parse?: (s: string) => number | null;
   disabled?: boolean;
+  /** 確定的值：拖曳放開時一次（拖曳中只呼叫 onChange）；輸入、箭頭、右鍵選單改的值也會呼叫 */
+  onCommit?: (v: number) => void;
 }) {
   const mul = display ?? 1;
   const ranged = Number.isFinite(min) && Number.isFinite(max);
@@ -73,6 +76,8 @@ export function DragNumber({
   }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
+  /** 不是拖曳的改值：直接確定 */
+  const set = (v: number) => { onChange(v); onCommit?.(v); };
   const round = (v: number) => Number(v.toFixed(Math.max(dec, 0) + 1));
   const toText = (v: number) => (format ? format(v) : String(Number((v * mul).toFixed(dec + 2))));
   const fromText = (t: string) => {
@@ -92,7 +97,7 @@ export function DragNumber({
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return null;
     e.preventDefault();
     const v = round(clamp(from + (e.key === 'ArrowUp' ? 1 : -1) * st * (e.shiftKey ? 10 : 1)));
-    onChange(v);
+    set(v);
     return v;
   };
 
@@ -104,6 +109,7 @@ export function DragNumber({
     let acc = 0;
     let moved = false;
     let locked = false;
+    let last = start;
     // 每像素變化量：有範圍時拖 ~300px 走完全程
     const perPx = ranged ? (max - min) / 300 : st / 2;
     const move = (ev: PointerEvent) => {
@@ -119,7 +125,8 @@ export function DragNumber({
       }
       let v = start + acc * perPx * (ev.shiftKey ? 0.1 : 1);
       if (ev.ctrlKey || ev.metaKey) v = Math.round(v / (st * 10)) * st * 10;
-      onChange(round(clamp(v)));
+      last = round(clamp(v));
+      onChange(last);
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
@@ -127,6 +134,7 @@ export function DragNumber({
       if (locked && document.pointerLockElement) document.exitPointerLock();
       setDragging(false);
       if (!moved) startEdit();
+      else onCommit?.(last);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -134,7 +142,7 @@ export function DragNumber({
 
   const commit = () => {
     const v = fromText(text);
-    if (v !== null) onChange(round(clamp(v)));
+    if (v !== null) set(round(clamp(v)));
     setEditing(false);
   };
 
@@ -142,7 +150,7 @@ export function DragNumber({
     e.stopPropagation();
     e.preventDefault();
     if (disabled) return;
-    onChange(round(clamp(value + dir * st)));
+    set(round(clamp(value + dir * st)));
   };
 
   const pct = ranged ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
@@ -157,7 +165,7 @@ export function DragNumber({
         e.stopPropagation();
         if (disabled) return;
         openMenu(e.clientX, e.clientY, [
-          { label: $t('重設為預設值'), action: def !== undefined ? () => onChange(def) : undefined },
+          { label: $t('重設為預設值'), action: def !== undefined ? () => set(def) : undefined },
           { label: $t('複製數值'), action: () => navigator.clipboard?.writeText(toText(value)) },
           {
             label: $t('貼上數值'),
@@ -168,7 +176,7 @@ export function DragNumber({
                   toast($t('剪貼簿內容不是有效數值'), 'error');
                   return;
                 }
-                onChange(round(clamp(pasted)));
+                set(round(clamp(pasted)));
               } catch {
                 toast($t('無法讀取剪貼簿'), 'error');
               }
@@ -225,4 +233,11 @@ function evalExpr(s: string): number | null {
   } catch {
     return null;
   }
+}
+
+/** 拖曳中只改顯示的數字，放開（或輸入、箭頭）才 onCommit 一次：適合改了要重算的值（一次拖曳 = 一步復原） */
+export function CommitNumber({ value, onCommit, ...rest }: Omit<Parameters<typeof DragNumber>[0], 'onChange' | 'onCommit'> & { onCommit: (v: number) => void }) {
+  const [draft, setDraft] = useState<number | null>(null);
+  useEffect(() => setDraft(null), [value]);
+  return <DragNumber {...rest} value={draft ?? value} onChange={setDraft} onCommit={(v) => { setDraft(null); if (v !== value) onCommit(v); }} />;
 }

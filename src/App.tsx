@@ -22,6 +22,7 @@ import { TabRecHost } from './ui/TabRecord';
 import { fps } from './engine/rulerTicks';
 import { copyHits, copyKeys, cutHits, deleteSelectedHit, deleteSelectedKey, duplicateHits, hitEdge, hitsFocused, keysFocused, navHit, navHitEdge, nudgeHits, nudgeKeys, pasteHits, pasteKeys, selectAllHits, selectAllKeys, splitHit, trimHit } from './ui/EffectControls';
 import { boardKey } from './ui/aeboard/focus';
+import { scopeKey } from './ui/keyScope';
 import { ShapeDrawerHost } from './ui/ShapeDrawer';
 import { HELP_GPU, SHORTCUTS, TUTORIAL } from './ui/helpText';
 import { useLayout, toast, setBusy, stopPreviewFx, confirmDialog, confirmCheckDialog, promptDialog, openMenu, closeMenu, useConfirm, useMenu, type MenuItem } from './ui/uiStore';
@@ -796,6 +797,8 @@ function onKey(e: KeyboardEvent) {
   // 編輯視窗開著：只留播放、移動播放頭、復原 / 存檔這類；分割、刪除、貼上等改時間軸結構的不作用（會改到正在編輯的片段）
   if (useEditorWindow.getState().open && !editorKeyOk(e, mod, k)) return;
   if (boardKey(e)) return;
+  // 最後點的是素材庫這類面板：Delete 等鍵給它（焦點不在它身上也一樣）
+  if (scopeKey(e)) return;
   const frame = 1 / fps();
   // 有選取文字（例如程式碼的錯誤訊息）：Ctrl+C 交給瀏覽器複製文字
   if (mod && k === 'c' && getSelection()?.toString()) return;

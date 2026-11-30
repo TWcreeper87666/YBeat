@@ -5,6 +5,7 @@
  */
 import { useStore, type Clip, type Media, type Module } from '../store';
 import { clipSource } from './remap';
+import { allTakes } from './takes';
 
 export class Need {
   private by = new Map<string, () => boolean>();
@@ -28,7 +29,9 @@ export const rangeSig = (c: Clip) => `${c.in}|${c.duration}|${c.rate}|${JSON.str
 export function clipStill(clip: Clip, ok: (c: Clip) => boolean): () => boolean {
   const sig = rangeSig(clip);
   return () => {
-    const c = useStore.getState().clips.find((x) => x.id === clip.id);
+    // 主時間軸上的片段，或某一版自動剪輯裡的片段（那一版還在就要繼續算，播放 / 編排都用得到）
+    const c = useStore.getState().clips.find((x) => x.id === clip.id) ??
+      allTakes().reduce<Clip | undefined>((hit, t) => hit ?? t.clips.find((x) => x.id === clip.id), undefined);
     return !!c && c.mediaId === clip.mediaId && rangeSig(c) === sig && ok(c);
   };
 }

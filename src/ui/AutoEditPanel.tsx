@@ -4,6 +4,7 @@ import { $t, displayName } from '../i18n';
 import { useStore } from '../store';
 import { useBeatVersion } from '../engine/beats';
 import { categoryOf, CATEGORIES } from '../modules/categories';
+import type { Module } from '../modules/builtin';
 import { type Recipe, type RecipeId } from '../engine/autoEdit';
 import { STYLE_IDS } from '../engine/autoEditStyles';
 import { deleteMyStyle, myStyleSettings, renameMyStyle, saveMyStyle, styleSettings, type StyleKey } from '../engine/autoEditSettings';
@@ -13,7 +14,7 @@ import { trWeight } from '../engine/autoEditSettings';
 import { useHistory } from '../engine/history';
 import { Check, Seg, Switch } from './Toggle';
 import { useAeView, type AeTab } from './AeZones';
-import { DragNumber } from './DragNumber';
+import { CommitNumber, DragNumber } from './DragNumber';
 import { AeRangeDialog, SegList, useAeFocus } from './AeSegments';
 import { pausePreviews } from './SourcePanel';
 import { useDrag, usePreviewFx } from './uiStore';
@@ -37,13 +38,27 @@ function Addon({ title, count, right, on, children }: { title: string; count?: s
   );
 }
 
+/** 點轉場 / 特效的名稱：在預覽用示範畫面試看 */
+export function previewModule(id: string) {
+  useStore.getState().setPlaying(false);
+  useDock.getState().activatePanel('preview');
+  usePreviewFx.setState({ fx: { moduleId: id, t0: performance.now() }, text: null, anim: null });
+}
+
+/** 依分類分組（轉場 / 特效的分類 + 自訂） */
+export function moduleGroups(kind: 'transition' | 'effect', list: Module[]) {
+  return [
+    ...CATEGORIES[kind].map((c) => ({ id: `${kind}:${c.id}`, label: c.label, items: list.filter((m) => categoryOf(m) === c.id) })),
+    { id: `${kind}:custom`, label: $t('自訂'), items: list.filter((m) => categoryOf(m) === 'custom' || categoryOf(m) === 'other') },
+  ].map((g) => ({ ...g, items: g.items.map((m) => ({ id: m.id, label: displayName(m.name) })) }));
+}
+
 /** 轉場權重（依分類收合）：0 = 不用、1 = 一般、3 = 常出現 */
-function WeightList({ groups, weights, open, toggle, onPick }: {
+export function WeightList({ groups, weight: w, setW, open, toggle, onPick }: {
   groups: { id: string; label: string; items: { id: string; label: React.ReactNode }[] }[];
-  weights: Record<string, number>; open: Set<string>; toggle: (id: string) => void; onPick: (id: string) => void;
+  weight: (id: string) => number; setW: (ids: string[], v: number) => void;
+  open: Set<string>; toggle: (id: string) => void; onPick: (id: string) => void;
 }) {
-  const w = (id: string) => trWeight(weights, id);
-  const setW = (ids: string[], v: number) => setCustom({ trWeights: { ...weights, ...Object.fromEntries(ids.map((id) => [id, v])) } });
   return (
     <>
       {groups.filter((g) => g.items.length).map((g) => {
@@ -63,7 +78,7 @@ function WeightList({ groups, weights, open, toggle, onPick }: {
                 {g.items.map((i) => (
                   <div key={i.id} className={'check' + (w(i.id) > 0 ? '' : ' ae-dim')}>
                     <button type="button" className="check-label ae-tr-jump" onClick={() => onPick(i.id)}>{i.label}</button>
-                    <DragNumber value={w(i.id)} min={0} max={3} step={0.5} decimals={1} suffix="×" onChange={(v) => setW([i.id], Math.round(v * 2) / 2)} />
+                    <CommitNumber value={w(i.id)} min={0} max={3} step={0.5} decimals={1} suffix="×" onCommit={(v) => setW([i.id], Math.round(v * 2) / 2)} />
                   </div>
                 ))}
               </div>
@@ -118,15 +133,6 @@ export function AutoEditPanel() {
   const setLevel = (i: number, v: number) => { const b = [...p.beatsPerShot] as Recipe['beatsPerShot']; b[i] = v; setParam('beatsPerShot', b); };
 
   const trMods = modules.filter((m) => m.kind === 'transition');
-  const previewTransition = (id: string) => {
-    useStore.getState().setPlaying(false);
-    useDock.getState().activatePanel('preview');
-    usePreviewFx.setState({ fx: { moduleId: id, t0: performance.now() }, text: null, anim: null });
-  };
-  const groupsOf = (kind: 'transition' | 'effect', list: typeof modules) => [
-    ...CATEGORIES[kind].map((c) => ({ id: `${kind}:${c.id}`, label: c.label, items: list.filter((m) => categoryOf(m) === c.id) })),
-    { id: `${kind}:custom`, label: $t('自訂'), items: list.filter((m) => categoryOf(m) === 'custom' || categoryOf(m) === 'other') },
-  ].map((g) => ({ ...g, items: g.items.map((m) => ({ id: m.id, label: displayName(m.name) })) }));
   const trWeights = st.trWeights;
   const trOn = trMods.filter((m) => trWeight(trWeights, m.id) > 0).length;
   const allNone = (ids: string[]) => (
@@ -261,7 +267,9 @@ export function AutoEditPanel() {
                   {knob($t('轉場長度'), <DragNumber value={p.transitionBeats} min={0.25} max={4} step={0.25} decimals={2} suffix={$t(' 拍')} onChange={(v) => setParam('transitionBeats', v)} />)}
                 </div>
                 <div className="ec plain ae-weights">
-                  <WeightList groups={groupsOf('transition', trMods)} weights={trWeights} open={open} toggle={toggle} onPick={previewTransition} />
+                  <WeightList groups={moduleGroups('transition', trMods)} weight={(id) => trWeight(trWeights, id)}
+                    setW={(ids, v) => setCustom({ trWeights: { ...trWeights, ...Object.fromEntries(ids.map((id) => [id, v])) } })}
+                    open={open} toggle={toggle} onPick={previewModule} />
                 </div>
               </Addon>
             </div>

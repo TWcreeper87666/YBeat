@@ -1,11 +1,12 @@
-import { matteCoverage, requestMatte, useMatte } from '../engine/matte';
+import { TRACK_SCALE } from '../engine/tracks';
+import { ClipBars } from './clipBars';
 import { snapActive } from './snapKey';
 import { templateName } from './PopPicker';
 import { imageMenu } from './animImageMenu';
 import { openEditorWindow } from './EditorWindow';
 import { clickTransition, copyTransition, hasTransitionClipboard, pasteTransition, removeTransitions, useTrSel } from './trSelect';
 import { $t, displayName } from '../i18n';
-import { Repeat, ArrowLeftRight, ArrowRightLeft, CircleDashed, Eye, EyeOff, FastForward, Film, Gauge, Magnet, Minus, MoveHorizontal, Music, Plus, Redo2, Replace, Scissors, Sparkles, TriangleAlert, Undo2, Volume2, VolumeX, Group, Link2, ArrowRightFromLine, ArrowRightToLine, Drum, ChevronDown, Lock, Unlock, ScanFace, Crosshair, Layers } from 'lucide-react';
+import { Repeat, ArrowLeftRight, ArrowRightLeft, CircleDashed, Eye, EyeOff, FastForward, Film, Gauge, Magnet, Minus, MoveHorizontal, Music, Plus, Redo2, Replace, Scissors, Sparkles, TriangleAlert, Undo2, Volume2, VolumeX, Group, Link2, ArrowRightFromLine, ArrowRightToLine, Drum, ChevronDown, Lock, Unlock, ScanFace, Crosshair, Layers, Wand2 } from 'lucide-react';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import {
@@ -30,10 +31,12 @@ import { rememberScroll, savedScroll } from './timelineView';
 import { revealMedia, useDock } from './Dock';
 import { panScroll } from './middlePan';
 import { aeRowOf, removeClipsFromAutoEdit, revealInAutoEdit } from './AeSegments';
-import { swapClips } from '../engine/aeSwap';
-import { aeSong, songChorus, songSource, useAutoEdit } from '../engine/autoEditApply';
+import { takeById } from '../engine/takes';
+import { expandBlock } from '../engine/takeExpand';
+import { LabelSplit } from './tl/TimelineFrame';
+import { aeSong, songSource, useAutoEdit } from '../engine/autoEditApply';
 import { findGroup } from './dockTree';
-import { songKey } from '../engine/autoEditSettings';
+import { openTake, songKey } from '../engine/autoEditSettings';
 import { shapeMusic } from '../engine/energyShape';
 import { confirmDialog, openMenu, promptDialog, stopPreviewFx, toast, useDrag, useLayout, useReveal, useSnapLine, useMenu, useTrimView, type MenuItem } from './uiStore';
 import { itemName } from './names';
@@ -355,6 +358,7 @@ function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 
 
 /** 片段最長可以拉到多長（一般變速：素材播完為止） */
 function clipMaxDur(c: Clip): number {
+  if (c.nest) return takeById(c.nest)?.duration ?? Infinity;
   const s = useStore.getState();
   const m = s.media.find((x) => x.id === c.mediaId);
   if (!m || m.kind !== 'video' || m.missing) return Infinity;
@@ -840,7 +844,13 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
   const S = useStore.getState();
   if (!S.selected.includes(keyOf(type, it.id))) S.select({ type, id: it.id });
   const n = useStore.getState().selected.length;
-  const items: MenuItem[] = [
+  const nest = type === 'clip' && (it as Clip).nest ? it as Clip : null;
+  const items: MenuItem[] = nest ? [
+    { label: $t('在自動剪輯中編輯'), shortcut: $t('雙擊'), action: () => editNest(nest) },
+    { label: $t('展開'), action: () => void confirmDialog({ title: $t('展開這一塊？'), message: $t('變成一般的片段，之後不能再收回。'), ok: $t('展開') })
+      .then((ok) => { if (ok) expandBlock(nest.id); }) },
+    { separator: true } as MenuItem,
+  ] : [
     // 編輯視窗：屬性 + 預覽的對話框（影片 / 文字片段、特效軌的特效）
     { label: $t('在編輯視窗中編輯…'), shortcut: $t('雙擊'), action: () => openItemEditor(type, it.id) }, { separator: true } as MenuItem,
     // 分割（S）、修剪（Q / W）不放選單：快捷鍵與工具列就夠了
@@ -902,7 +912,6 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     const clips = sel.filter((x) => x.type === 'clip').map(({ id }) => st.clips.find((c) => c.id === id)).filter((c): c is Clip => !!c && !!aeRowOf(c));
     items.push(
       { label: $t('在自動剪輯清單顯示'), action: () => revealInAutoEdit(it as Clip) },
-      { label: $t('換一個'), action: () => { if (!swapClips((clips.length ? clips : [it as Clip]).map((c) => c.id))) toast($t('沒有可以換的素材')); } },
       { label: clips.length > 1 ? $t('從自動剪輯素材移除（{0}）', clips.length) : $t('從自動剪輯素材移除'), action: () => { if (removeClipsFromAutoEdit(clips.length ? clips : [it as Clip])) toast($t('已從自動剪輯素材移除')); } },
     );
   }
@@ -1111,63 +1120,6 @@ interface ClipViewProps {
   dropThumb?: string;
 }
 
-/** 依片段寬度切幾格檢查（每格約 3px，最多 240 格） */
-const matteCells = (w: number) => Math.max(1, Math.min(240, Math.round(w / 3)));
-
-/** 片段底部的進度條：cov 每格 1 = 好了；全部好了就不顯示；還沒好的部分是灰色斜紋（計算中會動），失敗時是紅色 */
-function CoverageBar({ cov, busy, err, title, cls, color }: { cov: Uint8Array; busy: boolean; err?: string; title: (pct: number) => string; cls?: string; color: string }) {
-  let ready = 0;
-  for (const v of cov) ready += v;
-  if (ready === cov.length) return null;
-  // 連續的格子合併成漸層的一段
-  const stops: string[] = [];
-  const off = err && !busy ? 'var(--err)' : 'transparent';
-  for (let k = 0; k < cov.length; ) {
-    let j = k;
-    while (j < cov.length && cov[j] === cov[k]) j++;
-    const c = cov[k] ? color : off;
-    stops.push(`${c} ${((k / cov.length) * 100).toFixed(2)}%`, `${c} ${((j / cov.length) * 100).toFixed(2)}%`);
-    k = j;
-  }
-  return (
-    <div
-      className={`clip-matte ${cls ?? ''} ${busy ? 'busy' : ''}`}
-      style={{ backgroundImage: `linear-gradient(to right, ${stops.join(', ')}), var(--cov-wait)` }}
-      title={err && !busy ? err : title(Math.round((ready / cov.length) * 100))}
-    />
-  );
-}
-
-/** AI 去背：片段底部顯示哪些地方的遮罩已經好了（跟預覽用同一個查法，所以位置對得上） */
-function MatteBar({ clip, media, width }: { clip: Clip; media: Media; width: number }) {
-  useMatte((s) => s.ver);
-  const job = useMatte((s) => s.jobs[media.id]);
-  const err = useMatte((s) => s.errors[media.id]);
-  const modules = useStore((s) => s.modules);
-  const map = useMemo(() => new Map(modules.map((m) => [m.id, m])), [modules]);
-  // 開了 AI 去背就開始算（不用等播放頭走到這個片段；同樣的範圍不會重複排）
-  useEffect(() => requestMatte(clip, media, map), [clip, media, map]);
-  return <CoverageBar cov={matteCoverage(clip, media, map, matteCells(width))} busy={!!job} err={err} color="var(--progress-fill)" title={(p) => $t('AI 去背 {0}%', p)} />;
-}
-
-/** 追蹤：片段底部顯示哪些地方已經追過（加了錨點時從那裡往後重新長出來）；有 AI 去背的進度條時疊在它上面 */
-function SubjectBar({ clip, media, width, stack }: { clip: Clip; media: Media; width: number; stack: boolean }) {
-  useFaces((s) => s.ver);
-  useBoxTracks((s) => s.ver);
-  const st = useSubjectStatus(clip, media);
-  const modules = useStore((s) => s.modules);
-  const map = useMemo(() => new Map(modules.map((m) => [m.id, m])), [modules]);
-  const s = clip.subject!;
-  const n = matteCells(width);
-  let cov: Uint8Array;
-  if (s.kind === 'box') cov = boxCoverage(clip, media, s.anchors, map, n);
-  else {
-    cov = new Uint8Array(n);
-    for (let k = 0; k < n; k++) cov[k] = faceDone(media, sourceTime(clip, media, ((k + 0.5) / n) * clip.duration, map)) ? 1 : 0;
-  }
-  return <CoverageBar cov={cov} busy={!!st.job} err={st.err} cls={stack ? 'stack' : ''} color="var(--ov-track)" title={(p) => `${s.kind === 'face' ? $t('臉部追蹤') : $t('追蹤')} ${p}%`} />;
-}
-
 /** 片段有追蹤：時間軸上的小標記（進度看底部的進度條） */
 function JumpBadge({ type, item, section, title, children, className = '' }: {
   type: ItemType; item: AnyItem; section?: string; title: string; children: React.ReactNode; className?: string;
@@ -1207,6 +1159,43 @@ function SubjectBadge({ clip, media }: { clip: Clip; media: Media }) {
   );
 }
 
+/** 打開自動剪輯分頁、編輯這一塊的那一版 */
+function editNest(c: Clip) {
+  if (!c.nest || !takeById(c.nest)) return;
+  openTake(c.nest);
+  useDock.getState().activatePanel('auto');
+}
+
+/** 一整塊自動剪輯（像一支輸出好的影片）：拖邊緣 = 改播放範圍，不動那一版的內容 */
+const NestView = React.memo(function NestView({ c, pps, sel }: { c: Clip; pps: number; sel: boolean }) {
+  const key = keyOf('clip', c.id);
+  const preview = movePreview(key);
+  const opCls = useOpCls(key);
+  const take = useAutoEdit((s) => s.takes.find((t) => t.id === c.nest));
+  const name = c.name ?? take?.name ?? $t('自動剪輯');
+  return (
+    <div
+      data-key={key}
+      className={`clip nest ${c.locked ? 'locked' : ''} ${c.duration * pps < NARROW ? 'narrow' : ''} ${sel ? 'sel' : ''} ${take ? '' : 'missing'} ${opCls}`}
+      style={{
+        left: c.start * pps, width: Math.max(1, c.duration * pps),
+        '--x': `${c.start * pps}px`, '--w': `${Math.max(1, c.duration * pps)}px`,
+        '--overlap-left': `${preview.affected?.left ?? 0}px`, '--overlap-width': `${preview.affected?.width ?? 0}px`,
+      } as React.CSSProperties}
+      onPointerDown={(e) => itemPointerDown(e, 'clip', c)}
+      onDoubleClick={() => editNest(c)}
+      onContextMenu={(e) => itemMenu(e, 'clip', c)}
+    >
+      <div className="handle l" onPointerDown={(e) => resizeItem(e, 'clip', c, 'l', true)} />
+      {!take && <TriangleAlert size={12} className="warn-ico" />}
+      <Wand2 size={11} className="link-ico" />
+      {c.locked && <LockBadge type="clip" item={c} />}
+      <span className="clip-name" title={`${name} · ${c.duration.toFixed(2)}s`}>{name}</span>
+      <div className="handle r" onPointerDown={(e) => resizeItem(e, 'clip', c, 'r', true, take ? take.duration : Infinity)} />
+    </div>
+  );
+});
+
 const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel, remapName, drop, dropThumb }: ClipViewProps) {
   const key = keyOf('clip', c.id);
   const preview = movePreview(key);
@@ -1235,8 +1224,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'clip', c, 'l', m?.kind === 'video')} />
       {isText && <span className="text-ico">T</span>}
       {!ok && <TriangleAlert size={12} className="warn-ico" />}
-      {c.aiMatte && m && ok && (m.kind === 'video' || m.kind === 'image') && <MatteBar clip={c} media={m} width={c.duration * pps} />}
-      {tracking(c) && ok && !isText && m && <SubjectBar clip={c} media={m} width={c.duration * pps} stack={!!c.aiMatte} />}
+      {ok && !isText && m && <ClipBars clip={c} media={m} width={c.duration * pps} />}
       {c.link && <Link2 size={11} className="link-ico" />}
       {c.group && <Group size={11} className="link-ico" />}
       {c.locked && <LockBadge type="clip" item={c} />}
@@ -1385,7 +1373,6 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
     >
       {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} />}
       {ok && <AudioBeats a={a} pps={pps} />}
-      {ok && a.take && <AudioChorus a={a} pps={pps} />}
       {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
       <OpBadge k={key} />
       {a.fadeIn > 0 && <div className="fade in" style={{ width: a.fadeIn * pps }} />}
@@ -1403,8 +1390,6 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
 
 // ───────────────────────── 軌道層級（特效軌插在影片軌之間） ─────────────────────────
 
-/** 設定「軌道高度」大 / 中 / 小：沒有自己調過高度的軌道用這個 */
-const TRACK_SCALE = { s: 0.75, m: 1, l: 1.35 } as const;
 const rowH = (tracks: Tracks, kind: TrackKind, idx: number) => tracks[kind][idx]?.height ?? Math.round(TRACK_H[kind] * TRACK_SCALE[useLayout.getState().trackSize]);
 
 /** 軌道在畫面上往上 / 下移一格（任何種類的軌道都可以互相交錯）；to = 'top' / 'bottom' 直接移到最上 / 最下 */
@@ -1482,7 +1467,8 @@ export function Timeline() {
   const audios = useStore((s) => s.audios);
   const markers = useStore((s) => s.markers);
   const tracks = useStore((s) => s.tracks);
-  const labelW = 180 + Math.max(0, Math.max(...(['video', 'fx', 'audio'] as TrackKind[]).map((k) => String(tracks[k].length).length)) - 2) * 9;
+  const labelPx = useLayout((s) => s.tlLabelPx);
+  const labelW = Math.max(labelPx, 140 + Math.max(0, Math.max(...(['video', 'fx', 'audio'] as TrackKind[]).map((k) => String(tracks[k].length).length)) - 2) * 9);
   const media = useStore((s) => s.media);
   const modules = useStore((s) => s.modules);
   const pps = useStore((s) => s.pps);
@@ -1580,7 +1566,9 @@ export function Timeline() {
   useEffect(() => {
     const el = scrollRef.current!;
     const onWheel = (e: WheelEvent) => {
-      const action = wheelViewAction(e, useLayout.getState().wheelScroll);
+      let action = wheelViewAction(e, useLayout.getState().wheelScroll);
+      // 滑鼠在左邊軌道名稱欄：一律上下捲
+      if (action.kind === 'scrollX' && (e.target as Element).closest?.('.tl-label')) action = { kind: 'scrollY', delta: e.deltaY || e.deltaX };
       if (action.kind !== 'zoom') {
         if (!action.delta) return;
         e.preventDefault();
@@ -1930,7 +1918,7 @@ export function Timeline() {
         const isDrop = dropClip?.clipId === c.id ? dropClip.action : null;
         return (
           <React.Fragment key={c.id}>
-            <ClipView
+            {c.nest ? <NestView c={c} pps={pps} sel={isSel('clip', c.id)} /> : <ClipView
               c={c}
               m={c.text ? undefined : mediaOf(c.mediaId)}
               la={linkedAudioOf({ audios }, c)}
@@ -1940,7 +1928,7 @@ export function Timeline() {
               remapName={c.remap.moduleId === 'remap-none' || (c.remap.moduleId === 'remap-speed' && Number(c.remap.params.speed ?? 1) === 1) ? null : modName(c.remap.moduleId)}
               drop={isDrop}
               dropThumb={isDrop === 'relink' || isDrop === 'replace' ? dropThumb : undefined}
-            />
+            />}
             {c.transitionIn && (
               <TransitionView c={c} prev={sorted[i - 1]} next={sorted[i + 1]} side="in" pps={pps} sel={trIds.includes(c.id)} name={modName(c.transitionIn.moduleId)} />
             )}
@@ -2008,7 +1996,7 @@ export function Timeline() {
   return (
     <div
       className="timeline"
-      style={{ '--tl-label-w': `${labelW}px` } as React.CSSProperties}
+      style={{ '--tl-label-w': `${labelW}px`, '--tlf-label-width': `${labelW}px` } as React.CSSProperties}
       onPointerDownCapture={(e) => {
         // 跟時間軸互動 → 其他輸入框（例如素材庫的搜尋）失去焦點，Ctrl+Z 等快捷鍵才會作用在時間軸
         const ae = document.activeElement as HTMLElement | null;
@@ -2021,8 +2009,11 @@ export function Timeline() {
       <TimelineToolbar />
       <div className="tl-scroll" ref={scrollRef} style={{ '--osb-left': `${labelW}px` } as React.CSSProperties}>
         <div className={`tl-inner ${trackDrag ? 'track-dragging' : ''}`} ref={innerRef} style={{ width: labelW + end * pps }}>
-          <div className="tl-row ruler-row">
-            <div className="tl-label corner" />
+          <div className="tl-row tlf-flow-row ruler-row">
+            <div className="tl-label tlf-flow-label corner">
+              <LabelSplit className="tlf-split-inline" width={labelW} min={140} max={360}
+                onChange={(tlLabelPx) => useLayout.getState().set({ tlLabelPx })} left={() => scrollRef.current!.getBoundingClientRect().left} />
+            </div>
             <Ruler end={end} pps={pps} onPointerDown={stableScrub} />
           </div>
 
@@ -2035,13 +2026,13 @@ export function Timeline() {
             return (
               <div
                 key={kind + idx}
-                className={`tl-row ${kind} ${st.locked ? 'locked' : ''} ${(activeTrack?.kind === kind && activeTrack.idx === idx) || trackSel.includes(rowKey({ kind, idx })) ? 'active' : ''} ${dragging ? 'row-dragging' : ''} ${ov ? `row-drop drop-${ov}` : ''} ${fxBoundary(i) ? 'fx-boundary' : ''} ${compact ? 'compact' : ''}`}
+                className={`tl-row tlf-flow-row ${kind} ${st.locked ? 'locked' : ''} ${(activeTrack?.kind === kind && activeTrack.idx === idx) || trackSel.includes(rowKey({ kind, idx })) ? 'active' : ''} ${dragging ? 'row-dragging' : ''} ${ov ? `row-drop drop-${ov}` : ''} ${fxBoundary(i) ? 'fx-boundary' : ''} ${compact ? 'compact' : ''}`}
                 style={{ height: h }}
                 data-row-kind={kind}
                 data-row-idx={idx}
               >
                 <div
-                  className="tl-label"
+                  className="tl-label tlf-flow-label"
                   onPointerDown={(e) => startTrackDrag(e, kind, idx)}
                   onContextMenu={(e) => labelMenu(e, kind, idx)}
                   title={kind === 'fx' ? $t('{0}\n拖曳到影片軌之間改變作用範圍，右鍵更多選項', fxLevelLabel(tracks, idx)) : $t('拖曳到任何位置調整順序（影片 / 特效 / 音訊軌可以交錯），下緣拖曳調整高度，右鍵更多選項')}
@@ -2064,7 +2055,7 @@ export function Timeline() {
                   />
                 </div>
                 <div
-                  className={`lane ${st.hidden ? 'hidden' : ''} ${st.locked ? 'locked' : ''}`}
+                  className={`lane tlf-flow-cell ${st.hidden ? 'hidden' : ''} ${st.locked ? 'locked' : ''}`}
                   data-lane-kind={kind}
                   data-lane-idx={idx}
                   onPointerDown={(e) => {
@@ -2091,11 +2082,11 @@ export function Timeline() {
             );
           })}
 
-          <div className="tl-row add-row">
-            <div className="tl-label add">
+          <div className="tl-row tlf-flow-row add-row">
+            <div className="tl-label tlf-flow-label add">
               <button className="add-main" title={$t('新增軌道（可一次新增多條）')} onClick={(e) => openAddTrack(e.clientX, e.clientY - 200, 'video', null)}><Plus size={14} /> {$t('新增軌道')}</button>
             </div>
-            <div className="lane add-lane" onPointerDown={(e) => e.target === e.currentTarget && startMarquee(e)}>
+            <div className="lane tlf-flow-cell add-lane" onPointerDown={(e) => e.target === e.currentTarget && startMarquee(e)}>
               <div className="quick-wrap">
               {KINDS.map((k) => (
                 <button
@@ -2326,25 +2317,6 @@ function AudioBeats({ a, pps }: { a: AudioClip; pps: number }) {
   );
 }
 
-/**
- * 自動剪輯的副歌點：畫在上一版那段歌上（跟節拍刻度一樣的直線；自動找的 = 虛線），只在自動剪輯分頁開著時顯示。
- * 在自動剪輯分頁的能量曲線上改
- */
-function AudioChorus({ a, pps }: { a: AudioClip; pps: number }) {
-  const beatVersion = useBeatVersion();
-  const shown = useDock((d) => !!findGroup(d.layout, (t) => (t.tabs.includes(t.active) ? t.active : t.tabs[0]) === 'auto'));
-  const media = useStore((s) => s.media);
-  const st = useAutoEdit((x) => x);
-  const song = aeSong({ ...useStore.getState(), media }, st);
-  const src = useMemo(() => (shown && song ? songSource({ ...useStore.getState(), media }, song) : null), [shown, song?.mediaId, song?.a, song?.b, media, beatVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!shown || !song || !src || st.lastTake?.id !== a.take || a.mediaId !== song.mediaId) return null;
-  const music = st.analysis?.key === songKey(song) ? shapeMusic(st.analysis.info, st.shape) : null;
-  const { auto, t: list } = songChorus(song, src.beats, music);
-  return <>{list.map((t) => audioLocalTime(a, t)).filter((x) => x >= 0 && x <= a.duration).map((x) => (
-    <i key={x} className={`audio-chorus ${auto ? 'auto' : ''}`} style={{ left: x * pps }} />
-  ))}</>;
-}
-
 /** 跨過所有軌道的節拍線（重拍；放大到夠寬時每一拍都畫） */
 function BeatLines({ pps }: { pps: number }) {
   const beats = useBeats();
@@ -2387,7 +2359,8 @@ function Playhead({ pps, labelW, scrollRef }: { pps: number; labelW: number; scr
     const viewW = el.clientWidth - labelW;
     const out = x > el.scrollLeft + viewW - 40 || x < el.scrollLeft;
     if (!out) return;
-    if (playing) el.scrollLeft = x - 80;
+    // 播放中 = 翻頁：播放頭到左邊（Premiere 等的預設；自動剪輯的編排也一樣）
+    if (playing) el.scrollLeft = x;
     // 暫停時（Home / End、方向鍵、跳剪接點…）：播放頭跑出畫面就捲到置中；滑鼠拖曳中不動，避免畫面亂跳
     else if (!pointerHeld) el.scrollLeft = x - viewW / 2;
   }, [x, pps, labelW, playing, scrollRef]);

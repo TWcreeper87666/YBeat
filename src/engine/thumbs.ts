@@ -5,7 +5,10 @@ import { Renderer } from './renderer';
 import { parseDuration, parseParams, resolveParams } from './params';
 import { remapLib } from './remap';
 
-/** 特效 / 轉場 / 變速的預覽縮圖：閒置時一張一張算，依程式碼快取 */
+/**
+ * 特效 / 轉場 / 變速的預覽縮圖：閒置時一張一張算，依程式碼快取；算好的存在瀏覽器（IndexedDB `ybeat-thumbs`），
+ * 重新整理不用再算（重算很慢，而且另一個 WebGL 一直在畫會讓預覽在相鄰兩格之間跳）
+ */
 
 export const THUMB_W = 160;
 export const THUMB_H = 160;
@@ -17,6 +20,48 @@ function hash(s: string) {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return h.toString(36);
+}
+
+// ───── 存在瀏覽器的縮圖（key = 模組 id:程式碼雜湊；縮圖畫法改了就把 THUMB_VERSION +1） ─────
+const THUMB_VERSION = 1;
+let dbp: Promise<IDBDatabase | null> | null = null;
+function db(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  dbp ??= new Promise((res) => {
+    const r = indexedDB.open('ybeat-thumbs', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('thumbs');
+    r.onsuccess = () => {
+      const d = r.result;
+      d.onversionchange = () => { d.close(); dbp = null; };
+      res(d);
+    };
+    r.onerror = () => res(null);
+  });
+  return dbp;
+}
+/** 開啟時一次讀出全部（讀完之前不開始算，不然剛開就重算一輪） */
+const loaded: Promise<void> = (async () => {
+  const d = await db();
+  if (!d) return;
+  await new Promise<void>((res) => {
+    const os = d.transaction('thumbs', 'readonly').objectStore('thumbs');
+    const keys = os.getAllKeys(), vals = os.getAll();
+    vals.onsuccess = () => {
+      const map: Record<string, string> = {};
+      (keys.result ?? []).forEach((k, i) => {
+        const v = vals.result[i] as { v: number; url: string } | undefined;
+        if (v?.v === THUMB_VERSION && typeof v.url === 'string') map[String(k)] = v.url;
+      });
+      useThumbs.setState((s) => ({ map: { ...map, ...s.map } }));
+      res();
+    };
+    vals.onerror = () => res();
+  });
+})().catch(() => {});
+async function saveThumb(key: string, url: string) {
+  const d = await db();
+  if (!d) return;
+  try { d.transaction('thumbs', 'readwrite').objectStore('thumbs').put({ v: THUMB_VERSION, url }, key); } catch { /* 存不了就下次再算 */ }
 }
 
 let renderer: Renderer | null = null;
@@ -142,23 +187,31 @@ function process() {
   } catch (e) {
     console.warn($t('縮圖失敗'), m.name, e);
   }
-  if (url) useThumbs.setState((s) => ({ map: { ...s.map, [key]: url } }));
+  if (url) {
+    useThumbs.setState((s) => ({ map: { ...s.map, [key]: url } }));
+    void saveThumb(key, url);
+  }
   schedule();
 }
 
 function schedule() {
   if (scheduled || !queue.size) return;
   scheduled = true;
-  const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
-  if (ric) ric(process);
-  else setTimeout(process, 30);
+  void loaded.then(() => {
+    // 存的縮圖讀進來後，佇列裡已經有的就不用算
+    for (const k of [...queue.keys()]) if (useThumbs.getState().map[k]) queue.delete(k);
+    if (!queue.size) { scheduled = false; return; }
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
+    if (ric) ric(process);
+    else setTimeout(process, 30);
+  });
 }
 
-/** 取得縮圖（還沒算好就排進佇列，算好後元件會自動更新） */
-export function useModuleThumb(m: Module): string | undefined {
+/** 取得縮圖（還沒算好就排進佇列，算好後元件會自動更新）；visible = false（卡片不在畫面上）先不算 */
+export function useModuleThumb(m: Module, visible = true): string | undefined {
   const key = keyOf(m);
   const url = useThumbs((s) => s.map[key]);
-  if (!url && !queue.has(key)) {
+  if (visible && !url && !queue.has(key)) {
     queue.set(key, m);
     schedule();
   }

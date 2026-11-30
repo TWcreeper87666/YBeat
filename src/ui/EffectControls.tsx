@@ -21,8 +21,9 @@ import { beatSnapPoints } from './beatGrid';
 import { AudioLines, ChevronDown, ChevronLeft, ChevronRight, Diamond, RotateCcw, Search, Timer, X } from 'lucide-react';
 import { Seg } from './Toggle';
 import { marqueeClamp } from './marqueeClamp';
-import { ViewScrollbar, wheelViewAction } from './wheelView';
-import { dragPan } from './middlePan';
+import { TimelineFlowFrame, TimelineFlowRow, TimelineFlowLabel, TimelineFlowCell } from './tl/TimelineFrame';
+import { TimeRuler } from './tl/TimeRuler';
+import { unitPixel } from './tl/geometry';
 
 // ───────────────────────── 資料介面 ─────────────────────────
 
@@ -560,15 +561,6 @@ export interface TimingLane {
   fixed?: true;
 }
 
-/** 最近一層可以上下捲的容器（屬性面板 / 編輯視窗） */
-function scrollParent(el: HTMLElement): HTMLElement | null {
-  for (let p = el.parentElement; p; p = p.parentElement) {
-    const oy = getComputedStyle(p).overflowY;
-    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
-  }
-  return null;
-}
-
 /** 屬性表格左欄寬度範圍（px） */
 const LEFT_MIN = 240, LEFT_MAX = 640;
 
@@ -621,15 +613,6 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
   const [rulerW, setRulerW] = useState(320);
-  useLayoutEffect(() => {
-    const el = rulerRef.current;
-    if (!el) return;
-    // ResizeObserver 在繪製前通知：flushSync 讓尺規跟面板同一幀更新（不然換排版時會先畫一幀舊寬度）
-    const ro = new ResizeObserver(() => flushSync(() => setRulerW(el.clientWidth)));
-    ro.observe(el);
-    setRulerW(el.clientWidth);
-    return () => ro.disconnect();
-  }, []);
   const tableRef = useRef<HTMLDivElement>(null);
   const S = useStore.getState();
   const dur = host.duration;
@@ -669,8 +652,6 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
     else viewMem.set(host.owner, full);
     bump((n) => n + 1);
   };
-  const viewRef = useRef({ view, dur, setView });
-  viewRef.current = { view, dur, setView };
 
   const seek = (l: number) => S.setTime(snapFrame(host.start + Math.min(dur, Math.max(0, l))));
   /** 片段內時間對齊時間軸格線（關鍵影格、雙擊加入都用） */
@@ -680,45 +661,6 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
     return Math.min(dur, Math.max(0, view.a + ((clientX - r.left) / r.width) * span));
   };
 
-  // 時間軸區：Ctrl + 滾輪縮放（以游標為中心），滾輪依時間軸設定平移
-  useEffect(() => {
-    const el = tableRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      const t = e.target as HTMLElement;
-      if (!t.closest?.('.ec-right') || !rulerRef.current) return;
-      const { view: v, dur: d, setView: sv } = viewRef.current;
-      const r = rulerRef.current.getBoundingClientRect();
-      const sp = v.b - v.a;
-      const action = wheelViewAction(e, useLayout.getState().wheelScroll, true);
-      if (action.kind === 'zoom') {
-        e.preventDefault();
-        const anchor = v.a + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * sp;
-        sv(zoomView(v, anchor, Math.exp(action.delta * 0.0025), d));
-        return;
-      }
-      if (!action.delta) return;
-      e.preventDefault();
-      if (action.kind === 'scrollX') {
-        if (sp < d - 1e-6) sv({ a: v.a + (action.delta / r.width) * sp, b: v.b + (action.delta / r.width) * sp });
-      } else scrollParent(el)?.scrollBy({ top: action.delta });
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    // 中鍵拖曳：左右平移顯示範圍（有放大時）、上下捲動面板
-    const onPan = (e: PointerEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.button !== 1 || !t.closest?.('.ec-right') || !rulerRef.current) return;
-      const { view: v, dur: d, setView: sv } = viewRef.current;
-      const w = rulerRef.current.getBoundingClientRect().width, sp = v.b - v.a;
-      const sc = scrollParent(el), st = sc?.scrollTop ?? 0;
-      dragPan(e, (dx, dy) => {
-        if (sp < d - 1e-6) { const a = Math.max(0, Math.min(d - sp, v.a - (dx / w) * sp)); sv({ a, b: a + sp }); }
-        if (sc) sc.scrollTop = st - dy;
-      });
-    };
-    el.addEventListener('pointerdown', onPan, true);
-    return () => { el.removeEventListener('wheel', onWheel); el.removeEventListener('pointerdown', onPan, true); };
-  }, []);
 
   // 播放中播放頭跑出可見範圍：整頁往後翻
   const playing = useStore((s) => s.playing);
@@ -914,13 +856,6 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
     ]);
   };
 
-  const dragSplit = (e: React.PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const r = tableRef.current!.getBoundingClientRect();
-    listen((ev) => useLayout.getState().set({ ecLeftPx: Math.round(Math.min(LEFT_MAX, Math.max(LEFT_MIN, ev.clientX - r.left))) }));
-  };
-
   // 篩選：有篩選時區塊一律展開（收合狀態另外記，不動原本的）
   const filtering = fmode !== 'all' || !!query.trim();
   const shown = filtering ? filterSections(sections, fmode, query) : sections;
@@ -931,10 +866,10 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
   useLayout((l) => l.timeGrid);
   const rpps = rulerW / span;
   const { major, minor } = rulerSteps(rpps);
-  const ticks: number[] = [];
+  const ticks: { unit: number; text: string }[] = [];
   {
     const n = Math.max(1, Math.round(major * fps()));
-    for (let f = Math.ceil((view.a * fps() - 1e-6) / n) * n; f / fps() <= view.b + 1e-6; f += n) ticks.push(f / fps());
+    for (let f = Math.ceil((view.a * fps() - 1e-6) / n) * n; f / fps() <= view.b + 1e-6; f += n) ticks.push({ unit: f / fps(), text: rulerLabel(f / fps(), major) });
   }
   const minorPx = minor * rpps;
   const minorOff = ((Math.ceil(view.a / minor - 1e-6) * minor - view.a) * rpps) % (minorPx || 1);
@@ -944,10 +879,15 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
   const visible = (t: number) => t >= view.a - span * 0.02 && t <= view.b + span * 0.02;
 
   return (
-    <div className="ec" ref={tableRef} style={{ '--ec-left': `${Math.max(LEFT_MIN, leftPx)}px` } as React.CSSProperties}>
+    <TimelineFlowFrame className="ec" rootRef={tableRef} rulerRef={rulerRef} onRulerWidth={setRulerW}
+      view={[view.a, view.b]} total={dur} onViewChange={([a, b]) => setView({ a, b })}
+      wheelScroll={useLayout.getState().wheelScroll} labelWidth={leftPx} labelMin={LEFT_MIN} labelMax={LEFT_MAX}
+      minSpan={Math.min(dur, Math.max(0.05, dur / 1000))}
+      onLabelWidthChange={(ecLeftPx) => useLayout.getState().set({ ecLeftPx })}
+      playhead={inside && lc >= view.a - 1e-6 && lc <= view.b + 1e-6 ? lc : undefined} marquee={marquee}>
       {/* 表頭：名稱 + 片段內時間尺規（只有這裡可以拖播放頭） */}
-      <div className="ec-row ec-header">
-        <div
+      <TimelineFlowRow className="ec-row ec-header">
+        <TimelineFlowLabel
           className="ec-left"
           onContextMenu={(e) => {
             const items = titleMenu?.();
@@ -959,37 +899,37 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
         >
           {title}
           <span className="ec-time">{inside ? tc(lc) : '—'}</span>
-          <div className="ec-split" onPointerDown={dragSplit} title={$t('拖曳調整左右寬度')} />
-        </div>
-        <div
+        </TimelineFlowLabel>
+        <TimelineFlowCell
           className="ec-right ec-ruler"
           ref={rulerRef}
           onPointerDown={scrub}
           title={$t('拖曳移動播放頭')}
           style={{ backgroundImage: `repeating-linear-gradient(90deg, color-mix(in srgb, var(--text) 7%, transparent) 0 1px, transparent 1px ${minorPx}px)`, backgroundPosition: `${minorOff}px 0` }}
         >
-          {ticks.map((t) => <div key={t} className="tick" style={{ left: pct(t) }}>{rulerLabel(t, major)}</div>)}
-        </div>
-      </div>
+          <TimeRuler view={[view.a, view.b]} width={rulerW} total={dur} units="seconds"
+            label={rulerLabel} unitToPixel={unitPixel} customTicks={ticks} />
+        </TimelineFlowCell>
+      </TimelineFlowRow>
 
       {/* 篩選：搜尋屬性名稱 + 只看有關鍵影格 / 改過的 */}
-      <div className="ec-row ec-filter">
-        <div className="ec-left">
+      <TimelineFlowRow className="ec-row ec-filter">
+        <TimelineFlowLabel className="ec-left">
           <div className="lib-search ec-search">
             <Search size={13} />
             <input placeholder={$t('搜尋…')} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }} />
             {query && <button onClick={() => setQuery('')}><X size={13} /></button>}
           </div>
-        </div>
-        <div className="ec-right" />
-      </div>
-      <div className="ec-row ec-filter">
-        <div className="ec-left">
+        </TimelineFlowLabel>
+        <TimelineFlowCell className="ec-right" />
+      </TimelineFlowRow>
+      <TimelineFlowRow className="ec-row ec-filter">
+        <TimelineFlowLabel className="ec-left">
           <Seg className="ec-filter-seg" value={fmode} on={(v) => useLayout.getState().set({ ecFilter: v })}
             opts={[{ v: 'all', label: $t('全部') }, { v: 'keys', label: <Diamond size={12} />, title: $t('有關鍵影格') }, { v: 'edited', label: $t('已修改') }]} />
-        </div>
-        <div className="ec-right" />
-      </div>
+        </TimelineFlowLabel>
+        <TimelineFlowCell className="ec-right" />
+      </TimelineFlowRow>
       {filtering && !shown.length && (
         <div className="ec-empty">
           <span>{$t('沒有符合的屬性')}</span>
@@ -1001,24 +941,24 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
         const isCol = isCollapsed(sec);
         return (
           <React.Fragment key={sec.id}>
-            <div className="ec-row ec-section" data-sec={sec.id}>
-              <div className="ec-left" onClick={() => toggleSection(sec)} onContextMenu={(e) => sectionResetMenu(e, sec)}>
+            <TimelineFlowRow className="ec-row ec-section" data-sec={sec.id}>
+              <TimelineFlowLabel className="ec-left" onClick={() => toggleSection(sec)} onContextMenu={(e) => sectionResetMenu(e, sec)}>
                 <span className="twirl">{isCol ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</span>
                 {sec.badge}
                 <span className={`ec-sec-title ${sec.dim ? 'dim' : ''}`}>{sec.title}</span>
                 {sec.actions && <span className="ec-actions" onClick={(e) => e.stopPropagation()}>{sec.actions}</span>}
                 {sec.onReset && <button className="ec-icon" title={$t('重設這個區塊')} onClick={(e) => { e.stopPropagation(); sec.onReset!(); }}><RotateCcw size={13} /></button>}
-              </div>
-              <div className="ec-right" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
-            </div>
+              </TimelineFlowLabel>
+              <TimelineFlowCell className="ec-right" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
+            </TimelineFlowRow>
             {!isCol && (
               <>
                 {sec.timing && !sec.timing.fixed && <TimingRow tm={sec.timing} dur={dur} lc={lc} view={view} localAt={localAt} seek={seek} />}
                 {sec.rows?.map((r, i) => (
-                  <div key={`${i}:${r.label}`} className={`ec-row ${r.sub ? 'sub' : ''}`}>
-                    <div className="ec-left ec-plain" onContextMenu={(e) => sectionResetMenu(e, sec)}><span className="ec-label" title={typeof r.label === 'string' ? r.label : undefined}>{r.label}</span><div className="ec-node">{r.node}</div></div>
-                    <div className="ec-right ec-dim" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
-                  </div>
+                  <TimelineFlowRow key={`${i}:${r.label}`} className={`ec-row ${r.sub ? 'sub' : ''}`}>
+                    <TimelineFlowLabel className="ec-left ec-plain" onContextMenu={(e) => sectionResetMenu(e, sec)}><span className="ec-label" title={typeof r.label === 'string' ? r.label : undefined}>{r.label}</span><div className="ec-node">{r.node}</div></TimelineFlowLabel>
+                    <TimelineFlowCell className="ec-right ec-dim" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
+                  </TimelineFlowRow>
                 ))}
                 {sec.timing?.fixed && <TimingRow tm={sec.timing} dur={dur} lc={lc} view={view} localAt={localAt} seek={seek} />}
                 {sec.channels?.map((ch) => {
@@ -1028,8 +968,8 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
                   const isOpen = open[rowKey];
                   return (
                     <React.Fragment key={ch.id}>
-                      <div className={`ec-row ${animated ? 'anim' : ''} ${ch.drive?.on ? 'driven' : ''} ${curCh === ch.id ? 'cur' : ''}`}>
-                        <div className="ec-left ec-ch" onPointerDown={() => curCh !== ch.id && useKeySel.setState({ owner: host.owner, channel: ch.id })}>
+                      <TimelineFlowRow className={`ec-row ${animated ? 'anim' : ''} ${ch.drive?.on ? 'driven' : ''} ${curCh === ch.id ? 'cur' : ''}`}>
+                        <TimelineFlowLabel className="ec-left ec-ch" onPointerDown={() => curCh !== ch.id && useKeySel.setState({ owner: host.owner, channel: ch.id })}>
                           <span className="twirl small" onClick={() => setOpen({ ...open, [rowKey]: !isOpen })} title={$t('展開曲線')}>
                             {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                           </span>
@@ -1051,8 +991,8 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
                           </span>
                           {/* 數值一律靠右（跟其他列的控制項對齊）；關鍵影格導覽放在數值左邊 */}
                           <DragNumber variant="text" value={ch.value} step={ch.step} min={ch.min} max={ch.max} suffix={ch.suffix} display={ch.display} def={ch.def} menu={ch.menu} onChange={(v) => setValue(ch, v)} />
-                        </div>
-                        <div
+                        </TimelineFlowLabel>
+                        <TimelineFlowCell
                           className="ec-right ec-lane"
                           onClick={() => useKeySel.setState({ owner: host.owner, channel: ch.id })}
                           onPointerDown={startMarquee}
@@ -1077,13 +1017,13 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
                               onContextMenu={(e) => keyMenu(e, ch, k)}
                             />
                           ))}
-                        </div>
-                      </div>
+                        </TimelineFlowCell>
+                      </TimelineFlowRow>
                       {ch.drive?.on && ch.drive.rows.map((r, i) => (
-                        <div key={`${i}:${r.label}`} className="ec-row sub">
-                          <div className="ec-left ec-plain" onContextMenu={(e) => sectionResetMenu(e, sec)}><span className="ec-label" title={r.label}>{r.label}</span><div className="ec-node">{r.node}</div></div>
-                          <div className="ec-right ec-dim" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
-                        </div>
+                        <TimelineFlowRow key={`${i}:${r.label}`} className="ec-row sub">
+                          <TimelineFlowLabel className="ec-left ec-plain" onContextMenu={(e) => sectionResetMenu(e, sec)}><span className="ec-label" title={r.label}>{r.label}</span><div className="ec-node">{r.node}</div></TimelineFlowLabel>
+                          <TimelineFlowCell className="ec-right ec-dim" onPointerDown={startMarquee} onContextMenu={(e) => laneMenu(e)} />
+                        </TimelineFlowRow>
                       ))}
                       {isOpen && <GraphRow host={host} ch={ch} lc={lc} view={view} selId={primary?.ch === ch.id ? primary.id : undefined} />}
                     </React.Fragment>
@@ -1097,27 +1037,7 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
       })}
 
       {extra}
-      {/* 播放頭（蓋住右側所有列） */}
-      {inside && lc >= view.a - 1e-6 && lc <= view.b + 1e-6 && <div className="ec-playhead" style={{ left: `calc(var(--ec-col) + (100% - var(--ec-col)) * ${frac(lc)})` }} />}
-      {marquee && (
-        <div
-          className="marquee"
-          style={{
-            position: 'fixed',
-            left: Math.min(marquee.x0, marquee.x1),
-            top: Math.min(marquee.y0, marquee.y1),
-            width: Math.abs(marquee.x1 - marquee.x0),
-            height: Math.abs(marquee.y1 - marquee.y0),
-          }}
-        />
-      )}
-      {/* 放大時：底部的水平捲軸（跟時間軸一樣，只捲動；縮放用 Ctrl + 滾輪） */}
-      {zoomed && (
-        <div className="ec-viewrow">
-          <ViewScrollbar a={view.a} b={view.b} dur={dur} onChange={([a, b]) => setView({ a, b })} />
-        </div>
-      )}
-    </div>
+    </TimelineFlowFrame>
   );
 }
 
@@ -1285,8 +1205,8 @@ function GraphRow({ host, ch, lc, view, selId }: { host: Host; ch: Channel; lc: 
   const curEase = a ? easeId(a.ease) : '';
 
   return (
-    <div className="ec-row ec-graph-row">
-      <div className="ec-left ec-graph-side">
+    <TimelineFlowRow className="ec-row ec-graph-row">
+      <TimelineFlowLabel className="ec-left ec-graph-side">
         {a && b ? (
           <>
             <div className="muted small">{$t('區段')}{' '}{tc(a.t)} → {tc(b.t)}</div>
@@ -1300,8 +1220,8 @@ function GraphRow({ host, ch, lc, view, selId }: { host: Host; ch: Channel; lc: 
           <div className="muted small">{keys.length ? $t('再加一個關鍵影格就能調緩動') : $t('按左側的碼錶開啟動畫，或雙擊曲線加關鍵影格')}</div>
         )}
         <div className="ec-range muted small">{(max * mul).toFixed(1)} / {(min * mul).toFixed(1)}</div>
-      </div>
-      <div className="ec-right ec-graph" ref={wrapRef}>
+      </TimelineFlowLabel>
+      <TimelineFlowCell className="ec-right ec-graph" ref={wrapRef}>
         <svg width={W} height={GH} onPointerDown={onDown} onDoubleClick={onDbl}>
           {[0.25, 0.5, 0.75].map((f) => <line key={f} className="cg-grid" x1={0} x2={W} y1={PAD + f * (GH - PAD * 2)} y2={PAD + f * (GH - PAD * 2)} />)}
           <polyline className={`cg-curve ${keys.length ? '' : 'flat'}`} points={pts} />
@@ -1331,8 +1251,8 @@ function GraphRow({ host, ch, lc, view, selId }: { host: Host; ch: Channel; lc: 
             })}
           </g>
         </svg>
-      </div>
-    </div>
+      </TimelineFlowCell>
+    </TimelineFlowRow>
   );
 }
 
@@ -1646,8 +1566,8 @@ function TimingRow({ tm, dur, lc, view, localAt, seek }: { tm: TimingLane; dur: 
   const blocks = !timing ? [] : timing.kind === 'hits' ? timing.hits : beatHits(timing.every, timing.d, tm.start, dur);
   const mode = !timing ? 'all' : timing.kind === 'hits' ? 'hits' : `b${timing.every}`;
   return (
-    <div className="ec-row">
-      <div className="ec-left ec-plain">
+    <TimelineFlowRow className="ec-row">
+      <TimelineFlowLabel className="ec-left ec-plain">
         <span className="ec-label">{tm.fixed ? $t('觸發時間') : $t('作用')}</span>
         {!tm.fixed && <div className="ec-node">
           {timing?.kind === 'beat' && <DragNumber variant="text" value={timing.d} step={0.05} min={HIT_MIN} suffix="s" onChange={(v) => tm.set({ ...timing, d: Math.max(HIT_MIN, v) })} />}
@@ -1666,8 +1586,8 @@ function TimingRow({ tm, dur, lc, view, localAt, seek }: { tm: TimingLane; dur: 
             {BEATS.map((b) => <option key={b.every} value={`b${b.every}`}>{b.label()}</option>)}
           </select>
         </div>}
-      </div>
-      <div ref={laneRef} className="ec-right ec-hits" onPointerDown={(e) => e.target === e.currentTarget && useHitSel.setState({ id: tm.id, is: [] })} onContextMenu={laneMenu} onDoubleClick={(e) => e.target === e.currentTarget && addAt(qLocal(tm, localAt(e.clientX)))}>
+      </TimelineFlowLabel>
+      <TimelineFlowCell ref={laneRef} className="ec-right ec-hits" onPointerDown={(e) => e.target === e.currentTarget && useHitSel.setState({ id: tm.id, is: [] })} onContextMenu={laneMenu} onDoubleClick={(e) => e.target === e.currentTarget && addAt(qLocal(tm, localAt(e.clientX)))}>
         {!timing && <div className="ec-hit all" />}
         {blocks.map((h, i) => {
           const l = Math.max(0, frac(h.t)), r = Math.min(1, frac(Math.min(dur, h.t + h.d)));
@@ -1705,7 +1625,7 @@ function TimingRow({ tm, dur, lc, view, localAt, seek }: { tm: TimingLane; dur: 
             </div>
           );
         })}
-      </div>
-    </div>
+      </TimelineFlowCell>
+    </TimelineFlowRow>
   );
 }

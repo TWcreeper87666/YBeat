@@ -1,4 +1,5 @@
 import type { MusicSource } from '../../engine/autoEditApply';
+import { beatSteps } from '../tl/geometry';
 
 /** Beat positions may be fractional; source.time only accepts whole beats. */
 export function beatSeconds(source: Pick<MusicSource, 'time' | 'beats'>, beat: number): number {
@@ -30,10 +31,5 @@ export const pixelBeat = (pixel: number, view: [number, number], width: number) 
 
 /** Beat ruler uses the main ruler's 64 px label / 6 px minor spacing. */
 export function beatRulerSteps(pxPerBeat: number): { major: number; minor: number } {
-  const pixels = Math.max(0.001, pxPerBeat);
-  let major = 1;
-  while (major * pixels < 64) major *= 2;
-  let minor = 1 / 8;
-  while (minor < major && minor * pixels < 6) minor *= 2;
-  return { major, minor };
+  return beatSteps(Math.max(0.001, pxPerBeat));
 }

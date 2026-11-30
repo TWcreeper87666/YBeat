@@ -15,6 +15,8 @@ export interface TrackState {
   row?: number;
 }
 export const TRACK_H: Record<'video' | 'fx' | 'audio', number> = { video: 58, fx: 38, audio: 50 };
+/** 設定「軌道高度」大 / 中 / 小：沒有自己調過高度的軌道用這個（主時間軸、自動剪輯的編排都是） */
+export const TRACK_SCALE = { s: 0.75, m: 1, l: 1.35 } as const;
 export type Tracks = Record<TrackKind, TrackState[]>;
 export const DEFAULT_TRACKS: Tracks = { video: [{}], fx: [{}], audio: [{}] };
 

@@ -164,7 +164,12 @@ const noLane = <T extends { lane?: number }>(list: T[]) => list.map(({ lane: _l,
   const info = { step: 0.5, duration: 40, motion: Array(80).fill(0.5), quality: Array(80).fill(1), cuts: [], people: Array(80).fill(0.8), faces };
   const leadPts = Array.from({ length: 40 }, (_, i) => ({ t: i, x: 0.7, y: 0.4, w: 0.1, h: 0.2 }));
   const r = plan([], {}, { media: [{ id: 'video', kind: 'video', duration: 40, info, leadPts }] });
-  ok(r.shots.length > 0 && r.shots.every((s) => !!s.anchor && s.anchor.t >= s.in - 1 - 1e-6), '有主角：每個鏡頭都有追蹤起點（鏡頭範圍前後 1 秒內）');
+  ok(r.shots.length > 0 && r.shots.filter((s) => !!s.anchor).every((s) => s.anchor!.t >= s.in - 0.25 - 1e-6), '有主角：追蹤起點在鏡頭用到的素材範圍內');
+  // 素材本身有剪接：範圍外的取樣點可能是別的畫面，不能拿來當起點（不然會追到背景）
+  const sparse = plan([], {}, { media: [{ id: 'video', kind: 'video', duration: 40, info, leadPts: leadPts.filter((p) => p.t % 4 === 0) }] });
+  const secs = (b0: number, b1: number) => (b1 - b0) * 0.5;
+  ok(sparse.shots.every((s) => !s.anchor || (s.anchor.t >= s.in - 0.25 - 1e-6 && s.anchor.t <= s.in + secs(s.b0, s.b1) + 0.25 + 1e-6)),
+    `範圍外的取樣點不當起點：${sparse.shots.map((s) => `${s.in.toFixed(1)}→${s.anchor?.t ?? '-'}`).join(' ')}`);
   const none = plan([], {}, { media: [{ id: 'video', kind: 'video', duration: 40, info }] });
   ok(none.shots.every((s) => !s.anchor && !!s.face), '沒有主角資料：只開一般臉部追蹤');
   // 別人的臉在 (0.2, 0.4)、主角只在前 10 秒出現在 (0.7, 0.4)

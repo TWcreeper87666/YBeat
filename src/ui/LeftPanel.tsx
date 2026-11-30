@@ -3,6 +3,7 @@ import { useAeBoardEdit } from '../engine/aeBoardEdit';
 import { AeInspector } from './aeboard/AeProps';
 import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { onScopeKey } from './keyScope';
 import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
@@ -177,6 +178,16 @@ export function MediaPanel() {
     toast($t('已移除 {0} 個素材', items.length));
   };
 
+  // Delete / Backspace：移除選取的素材（最後點的是素材庫就算，焦點跑掉也一樣，見 keyScope）
+  const removeRef = useRef<() => boolean>(() => false);
+  removeRef.current = () => { if (!picked.length) return false; void removePicked(picked); return true; };
+  useEffect(() => onScopeKey('media', (e) => {
+    if ((e.key !== 'Delete' && e.key !== 'Backspace') || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (!removeRef.current()) return false;
+    e.preventDefault();
+    return true;
+  }), []);
+
   /** 另存素材檔案：支援的瀏覽器跳出「另存新檔」選位置，其他的直接下載 */
   const saveMediaFile = async (m: Media) => {
     try {
@@ -243,11 +254,7 @@ export function MediaPanel() {
   };
 
   return (
-    <div ref={panelRef} className="lib media-panel" tabIndex={0} onContextMenu={bgMenu} onKeyDown={(e) => {
-      if ((e.key !== 'Delete' && e.key !== 'Backspace') || e.target instanceof HTMLInputElement || !picked.length) return;
-      e.preventDefault(); e.stopPropagation();
-      void removePicked(picked);
-    }}>
+    <div ref={panelRef} className="lib media-panel" tabIndex={0} data-key-scope="media" onContextMenu={bgMenu}>
       <LibToolbar id="media" query={q} setQuery={setQ} filter={{ active: filter !== 'all', reset: () => useLayout.getState().set({ mediaFilter: 'all' }) }}>
         <button className="lib-add" title={$t('匯入媒體 (Ctrl+O)')} onClick={async () => importFiles(await pickFiles())}><Plus size={15} /></button>
         <TabRecButton />
@@ -446,10 +453,20 @@ function HoverPlay({ m }: { m: Module }) {
 }
 
 function ModuleThumb({ m }: { m: Module }) {
-  const url = useModuleThumb(m);
+  // 捲到看得到才算縮圖（分頁一打開不要整排一起算）
+  const box = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || seen || typeof IntersectionObserver === 'undefined') { if (!seen) setSeen(true); return; }
+    const io = new IntersectionObserver((list) => { if (list.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen]);
+  const url = useModuleThumb(m, seen);
   const [hover, setHover] = useState(false);
   return (
-    <div className="lib-thumb mod" style={url ? { backgroundImage: `url(${url})` } : undefined}
+    <div ref={box} className="lib-thumb mod" style={url ? { backgroundImage: `url(${url})` } : undefined}
       onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}>
       {hover && url && <HoverPlay m={m} />}
       {!url && <span className="loading" />}

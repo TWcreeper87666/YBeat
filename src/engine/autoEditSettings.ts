@@ -1,14 +1,17 @@
 /** 自動剪輯面板的設定；面板、套用端、AI 工具共用。風格類設定存在 localStorage（跨專案共用） */
+import { registerTakes } from './takes';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { RECIPES, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
+import { RECIPES, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
-import { uid, type AudioClip, type Media, type useStore } from '../store';
+import { uid, type AnimItem, type AudioClip, type Clip, type FxItem, type Media, type useStore } from '../store';
+import type { Tracks } from './tracks';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
 import { trackHistory } from './history';
-import type { PopVariant } from './subjectPop';
+import type { PlanPop, PopVariant } from './subjectPop';
+import type { TrSpan } from './autoEdit';
 import type { SpeedVariant } from './speedRamp';
 import { isFullCrop, type Crop } from './transform';
 
@@ -19,8 +22,10 @@ type S = ReturnType<typeof useStore.getState>;
 export interface AutoEditSettings {
   /** 要剪的歌（素材庫的音訊 / 影片 + 範圍）；null = 素材庫裡最長的那首整段 */
   song: AeSong | null;
-  /** 上一版：編號 + 內容摘要（「再一版」用；時間軸上的片段、特效、音樂標著同一個 take） */
+  /** 正在編輯的那一版（「再一版」換掉它的內容；sig 已不使用） */
   lastTake: { id: string; sig: string } | null;
+  /** 每一版自動剪輯的內容（自己的一條小時間軸）；主時間軸上的片段用 `Clip.nest` 指向它 */
+  takes: AeTake[];
   /** 內建風格 / 自訂（改過）/ 自己存的風格（my:<id>） */
   recipe: StyleKey;
   params: Recipe;
@@ -78,8 +83,26 @@ export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
 export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number }
 
-/** 要剪的歌：素材的 a..b 秒；chorus = 使用者標的副歌（歌的秒數，空 / 沒有 = 自動找）；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
-export interface AeSong { mediaId: string; a: number; b: number; chorus?: number[]; zones?: AeZone[]; board?: AeBoard }
+/** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
+/** 一版自動剪輯：自己的一條小時間軸（時間從 0 開始，0 = 歌的開頭） */
+export interface AeTake {
+  id: string; name: string; duration: number;
+  clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims: AnimItem[]; tracks: Tracks;
+  /** 這一版自己的歌 / 編排（切點、指定、分段）：切回這一版時載回來 */
+  song?: AeSong;
+  /** 這一版自己的風格設定 */
+  style?: TakeStyle;
+}
+
+/** 每一版各自記住的設定（風格、特效層、跳出 / 變速、能量曲線） */
+export const TAKE_STYLE = [
+  'recipe', 'params', 'rules', 'trWeights', 'density', 'intensity', 'kenBurns', 'order',
+  'popOn', 'popVariants', 'popsPer32', 'popText', 'speedOn', 'speedVariants', 'speedsPer32', 'speedIntensity', 'speedEvery', 'speedBoost', 'shape',
+] as const satisfies readonly (keyof AutoEditSettings)[];
+export type TakeStyle = Partial<Pick<AutoEditSettings, typeof TAKE_STYLE[number]>>;
+const styleOf = (s: AutoEditSettings): TakeStyle => Object.fromEntries(TAKE_STYLE.map((k) => [k, s[k]])) as TakeStyle;
+
+export interface AeSong { mediaId: string; a: number; b: number; zones?: AeZone[]; board?: AeBoard; plan?: EditPlan }
 
 export interface AeBoard {
   /** 產生這一版時的歌（拍數）：不一樣 = 作廢 */
@@ -89,6 +112,12 @@ export interface AeBoard {
   cuts: { b: number; pin?: true }[];
   /** 指定的鏡頭（用 b0 對應）：footage id，起點相對 footage（秒） */
   shots: { b0: number; mediaId: string; in?: number }[];
+  /** 排過的跳出（有 = 只用這些；「重抽」保留，「全部重抽」清掉） */
+  pops?: PlanPop[];
+  /** 改過的特效層（rule = 特效層 id；spans = 拍號範圍）：那一層只用這些 */
+  overlays?: { rule: string; spans: [number, number][] }[];
+  /** 轉場區塊（拍號範圍、用哪些轉場、頻率、長度；「重抽」保留） */
+  trSpans?: TrSpan[];
 }
 
 /**
@@ -186,7 +215,7 @@ export function deleteMyStyle(id: string) {
 }
 
 const DEFAULTS = (): Omit<AutoEditSettings, 'analysis' | 'direction' | 'myStyles'> => ({
-  song: null, lastTake: null, pick: 'all', segs: [], lead: null, recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), density: 1, intensity: 0.5,
+  song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null, recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), density: 1, intensity: 0.5,
   kenBurns: true, order: 'library', analyze: true, director: false, directorNote: '', shape: FLAT_SHAPE(),
   popOn: true, popVariants: ['step'], popsPer32: 1, popText: '',
   speedOn: true, speedVariants: ['beatPulse'], speedsPer32: 2, speedIntensity: 0.5, speedEvery: false, speedBoost: 1,
@@ -207,7 +236,7 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
       direction: null,
       set: (p) => set((state) => {
         if (!p.song?.board || !state.song || songKey(p.song) === songKey(state.song)) return p;
-        return { ...p, song: { ...p.song, board: undefined } };
+        return { ...p, song: { ...p.song, board: undefined, plan: undefined } };
       }),
       reset: () => set(DEFAULTS()),
     }),
@@ -218,6 +247,28 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
   ),
 );
 
+
+registerTakes(() => useAutoEdit.getState().takes, (takes) => useAutoEdit.setState({ takes }));
+
+// 正在編輯的那一版：歌 / 編排 / 風格改了就記到那一版（切到別版、載入專案時不算）
+useAutoEdit.subscribe((s, p) => {
+  const id = s.lastTake?.id;
+  if (!id || s.lastTake !== p.lastTake) return;
+  if (s.song === p.song && TAKE_STYLE.every((k) => s[k] === p[k])) return;
+  if (!s.takes.some((t) => t.id === id)) return;
+  useAutoEdit.setState({ takes: s.takes.map((t) => t.id === id ? { ...t, song: s.song ?? undefined, style: styleOf(s) } : t) });
+});
+
+/** 切到某一版編輯：載回那一版的歌 / 編排 / 風格 */
+export function openTake(id: string) {
+  const take = useAutoEdit.getState().takes.find((t) => t.id === id);
+  if (!take) return;
+  // 直接 setState：set() 換歌時會清掉編排，這裡要原封不動載回來
+  // 還沒記過的版本（這個功能之前產生的）：歌照目前的，編排清掉重算，不要拿別版的切點來顯示
+  const cur = useAutoEdit.getState().song;
+  const song = take.song ?? (cur ? { ...cur, board: undefined, plan: undefined } : null);
+  useAutoEdit.setState({ lastTake: { id, sig: '' }, song, ...(take.style ? structuredClone(take.style) : {}) });
+}
 
 // 面板設定可以 Ctrl+Z（分析結果、AI 導演的結果是算出來的，不記錄；AI 導演開關在 AI 分頁，跟「自動套用」一樣是偏好，也不記錄）
 trackHistory(

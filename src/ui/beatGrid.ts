@@ -12,11 +12,13 @@ import { spansOverlap, type Span } from '../engine/overlap';
 import { plainSpeed } from '../engine/remap';
 import { makeCtx } from '../engine/renderer';
 import { toast, useLayout } from './uiStore';
-import { setBeatSource, type BeatEvery } from '../engine/trigger';
+import { setBeatSource, type BeatEvery, type BeatScope } from '../engine/trigger';
 
 type S = ReturnType<typeof useStore.getState>;
 
-let memo: { audios: S['audios']; clips: S['clips']; media: S['media']; lead: number; division: number; fps: number; ver: number; ai: boolean; beats: Beat[] } | null = null;
+type BeatMemo = { audios: S['audios']; clips: S['clips']; media: S['media']; lead: number; division: number; fps: number; ver: number; ai: boolean; beats: Beat[] };
+// 照音訊清單分開記（專案、每一版自動剪輯各一份），各自再照細分記
+const memos = new WeakMap<S['audios'], Map<number, BeatMemo>>();
 /** 節拍提前（秒）：設定裡是 1/60 秒為單位 */
 export const beatLead = () => Math.max(0, useLayout.getState().beatLead ?? 4) / 60;
 /** 目前專案的節拍（時間軸秒數，已經往前移「節拍提前」、對齊時間軸格線）；音訊 / 素材沒變就用上次算好的 */
@@ -24,10 +26,13 @@ export function getBeats(s: S = useStore.getState(), division = useLayout.getSta
   const lead = beatLead();
   const f = fps();
   const ver = useBeatAnalysis.getState().ver, ai = usePrefs.getState().aiBeats;
-  if (memo && memo.audios === s.audios && memo.clips === s.clips && memo.media === s.media && memo.lead === lead && memo.division === division && memo.fps === f && memo.ver === ver && memo.ai === ai) return memo.beats;
+  const byDiv = memos.get(s.audios) ?? new Map<number, BeatMemo>();
+  memos.set(s.audios, byDiv);
+  const memo = byDiv.get(division);
+  if (memo && memo.clips === s.clips && memo.media === s.media && memo.lead === lead && memo.fps === f && memo.ver === ver && memo.ai === ai) return memo.beats;
   // 細分完再對齊：細分插的點也要落在格線上
   const beats = snapBeats(subdivideBeats(timelineBeats(s, attachedAudioIds(s), lead), division), snapFrame);
-  memo = { audios: s.audios, clips: s.clips, media: s.media, lead, division, fps: f, ver, ai, beats };
+  byDiv.set(division, { audios: s.audios, clips: s.clips, media: s.media, lead, division, fps: f, ver, ai, beats });
   return beats;
 }
 
@@ -58,13 +63,18 @@ function pick(beats: Beat[], every: number): Beat[] {
 
 // 特效方塊的節拍觸發：每 every 拍一個觸發點（0.5 = 半拍、4 = 每小節，以重拍對齊）；節拍沒變就用上次算好的
 const trigMemo = new Map<BeatEvery, { src: Beat[]; pts: number[] }>();
-setBeatSource((every) => {
+// 一版自動剪輯裡的節拍：只看那一版自己的音訊（那一版的時間），主時間軸的其他音樂不算
+const scopeMemo = new WeakMap<BeatScope, Map<BeatEvery, { src: Beat[]; pts: number[] }>>();
+setBeatSource((every, scope) => {
   const s = useStore.getState();
-  const src = every < 1 ? getBeats(s, 2) : getBeats(s, 1);
-  const m = trigMemo.get(every);
+  const inner = scope && { ...s, audios: scope.audios, clips: scope.clips };
+  const src = every < 1 ? getBeats(inner ?? s, 2) : getBeats(inner ?? s, 1);
+  const memo = scope ? scopeMemo.get(scope) ?? new Map() : trigMemo;
+  if (scope) scopeMemo.set(scope, memo);
+  const m = memo.get(every);
   if (m?.src === src) return m.pts;
   const pts = (every < 1 ? src : pick(src, every)).map((b) => b.t);
-  trigMemo.set(every, { src, pts });
+  memo.set(every, { src, pts });
   return pts;
 });
 

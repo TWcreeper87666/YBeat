@@ -9,7 +9,7 @@ import { colorBlob } from './colorBlob';
 import { usePrefs } from '../prefs';
 import { PackError, readPack, writePack, type PackProgress } from './ybeatPack';
 import { pruneCaches } from './storageUsage';
-import { useAutoEdit, type AeLead, type AeSeg, type AeSong, type AutoEditSettings } from './autoEditSettings';
+import { useAutoEdit, type AeLead, type AeSeg, type AeSong, type AeTake, type AutoEditSettings } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
 
 /** 專案自動存檔：素材檔案（Blob）與時間軸存在 IndexedDB，重新整理不會遺失 */
@@ -74,14 +74,15 @@ interface Saved {
 
 export const projectAnims = (data: { anims?: AnimItem[] }): AnimItem[] => data.anims ?? [];
 
-type AutoEditPart = { pick: 'all' | 'list'; segs: AeSeg[]; lead?: AeLead | null; song?: AeSong | null; lastTake?: AutoEditSettings['lastTake'] };
-const autoEditPart = (): AutoEditPart => { const a = useAutoEdit.getState(); return { pick: a.pick, segs: a.segs, lead: a.lead, song: a.song, lastTake: a.lastTake }; };
+type AutoEditPart = { pick: 'all' | 'list'; segs: AeSeg[]; lead?: AeLead | null; song?: AeSong | null; lastTake?: AutoEditSettings['lastTake']; takes?: AeTake[] };
+const autoEditPart = (): AutoEditPart => { const a = useAutoEdit.getState(); return { pick: a.pick, segs: a.segs, lead: a.lead, song: a.song, lastTake: a.lastTake, takes: a.takes }; };
 /** 載入 / 開新專案：素材清單換成這個專案的（不存在的素材拿掉） */
 function setAutoEditPart(p: AutoEditPart | undefined, media: { id: string }[]) {
   const ids = new Set(media.map((m) => m.id));
   useAutoEdit.setState({
     pick: p?.pick ?? 'all', segs: (p?.segs ?? []).filter((g) => ids.has(g.mediaId)), lead: p?.lead ?? null,
     song: p?.song && ids.has(p.song.mediaId) ? p.song : null, lastTake: p?.lastTake ?? null,
+    takes: p?.takes ?? [],
   });
 }
 
@@ -94,12 +95,12 @@ let started = false;
 
 /** 上次存檔時的專案內容（物件參照）：復原回這個狀態 = 跟存檔一樣，不用再存 */
 type StoreRefs = Pick<ReturnType<typeof useStore.getState>, 'media' | 'clips' | 'effects' | 'audios' | 'anims' | 'markers' | 'tracks' | 'format'>;
-type SavedRefs = StoreRefs & { aeSegs: AeSeg[]; aePick: string; aeSong: AeSong | null; aeTake: unknown };
+type SavedRefs = StoreRefs & { aeSegs: AeSeg[]; aePick: string; aeSong: AeSong | null; aeTake: unknown; aeTakes: unknown };
 let savedRefs: SavedRefs | null = null;
-const refsOf = (s: StoreRefs): SavedRefs => ({ media: s.media, clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format, aeSegs: useAutoEdit.getState().segs, aePick: useAutoEdit.getState().pick, aeSong: useAutoEdit.getState().song, aeTake: useAutoEdit.getState().lastTake });
+const refsOf = (s: StoreRefs): SavedRefs => ({ media: s.media, clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format, aeSegs: useAutoEdit.getState().segs, aePick: useAutoEdit.getState().pick, aeSong: useAutoEdit.getState().song, aeTake: useAutoEdit.getState().lastTake, aeTakes: useAutoEdit.getState().takes });
 const sameStore = (a: StoreRefs, b: StoreRefs) =>
   a.media === b.media && a.clips === b.clips && a.effects === b.effects && a.audios === b.audios && a.anims === b.anims && a.markers === b.markers && a.tracks === b.tracks && a.format.w === b.format.w && a.format.h === b.format.h; // 比例每次都是新物件，比數值
-const sameRefs = (a: SavedRefs, b: SavedRefs) => sameStore(a, b) && a.aeSegs === b.aeSegs && a.aePick === b.aePick && a.aeSong === b.aeSong && a.aeTake === b.aeTake;
+const sameRefs = (a: SavedRefs, b: SavedRefs) => sameStore(a, b) && a.aeSegs === b.aeSegs && a.aePick === b.aePick && a.aeSong === b.aeSong && a.aeTake === b.aeTake && a.aeTakes === b.aeTakes;
 
 async function save() {
   useSaveState.setState({ state: 'saving' });
@@ -158,7 +159,7 @@ function startAutosave() {
   };
   useStore.subscribe((s, p) => { if (!sameStore(s, p)) changed(); });
   // 自動剪輯的素材清單、歌、上一版也存在專案裡
-  useAutoEdit.subscribe((s, p) => { if (s.segs !== p.segs || s.pick !== p.pick || s.song !== p.song || s.lastTake !== p.lastTake) changed(); });
+  useAutoEdit.subscribe((s, p) => { if (s.segs !== p.segs || s.pick !== p.pick || s.song !== p.song || s.lastTake !== p.lastTake || s.takes !== p.takes) changed(); });
   // 重新打開自動儲存：有沒存的變更就馬上存
   usePrefs.subscribe((s, p) => {
     if (s.autosave && !p.autosave && useSaveState.getState().state === 'dirty') saveSoon();
@@ -187,7 +188,7 @@ async function loadProject() {
         await pruneCaches(keep);
       } catch (e) { console.warn($t('素材清理失敗'), e); }
       const media: Media[] = [];
-      const referenced = usedMediaIds({ clips: data.clips ?? [], audios: data.audios ?? [], anims: data.anims ?? [] });
+      const referenced = usedMediaIds({ clips: data.clips ?? [], audios: data.audios ?? [], anims: data.anims ?? [] }, data.autoEdit?.takes ?? []);
       for (const m of data.media) {
         const color = m.color;
         // 色板：時間軸沒用到就不載入；資料不見就重新產生（不會變成遺失）

@@ -1,3 +1,4 @@
+import { allTakes } from '../engine/takes';
 import { isFitView, useWheelZoom, ZoomBadge } from './zoomView';
 import { $t, displayName } from '../i18n';
 import { Diamond, X } from 'lucide-react';
@@ -77,6 +78,13 @@ export function Preview() {
     let trialText: { key: object; clip: Clip } | null = null;
     let trialCombo: { key: object; item: FxItem } | null = null;
     let trialLoop = -1; // 剪接點試看轉場：第幾圈（換圈時影片要重新對時）
+    // 暫停、畫面的來源都沒變：不重畫，保留畫布上那一張。
+    // 有些環境（Windows 的 Chrome）同一個狀態連畫兩次，特效算出來會有一點點不同，一直重畫看起來就是在抖
+    let idle: { sig: unknown[]; renders: number } | null = null;
+    const sameSig = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+    // 會影響畫面的狀態（store 都是換新物件更新的：比參照就好）；字型載入完文字要重畫
+    const sigOf = (st: object, rt: number, key: number | null) =>
+      [st, usePreviewFx.getState(), useLayout.getState(), useTrimView.getState(), allTakes(), document.fonts.status, rt, key];
     const loop = (now: number) => {
       const st = useStore.getState();
       if (!st.exporting) {
@@ -184,10 +192,18 @@ export function Preview() {
           const el = ((now - fx.t0) / 1000) % (dur + 0.6);
           extra = { module: m, progress: Math.min(1, el / dur), duration: dur };
         } else trialLoop = -1;
-        r.render(ctx, rt, 'preview', rPlaying, extra);
+        // 試看（會跟著時間動）、播放中：每一格都畫
+        const still = !rPlaying && !extra && !tx && !at && !combo && !(fx && trial);
+        const key = still ? r.settledKey() : null;
+        if (key == null || !idle || r.renders !== idle.renders || !sameSig(sigOf(st, rt, key), idle.sig)) {
+          r.render(ctx, rt, 'preview', rPlaying, extra);
+          // 畫完才知道東西都準備好了沒：準備好了才記下來，下一圈同樣的狀態就不重畫
+          const k = still ? r.settledKey() : null;
+          idle = k == null ? null : { sig: sigOf(st, rt, k), renders: r.renders };
+        }
         syncAudioPreview(st, t, st.playing, useLayout.getState().scrubAudio);
         // 閒置時預先編譯 shader，播放時第一次遇到特效才不會卡
-        if (!st.playing) r.warmup(ctx.modules);
+        if (!st.playing) r.warmup(ctx.modules, ctx);
       }
       raf = requestAnimationFrame(loop);
     };

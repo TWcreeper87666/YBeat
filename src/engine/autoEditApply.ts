@@ -25,6 +25,7 @@ import { countdown } from '../ai/gemini';
 import { bestFace, freeRoom, peopleScore, type FaceBox } from './mediaAnalysis';
 import { confidentLead, findLead, followableLead, guessLead, isLead, leadInfo, leadShare, pickedLead, refineLead, type Lead } from './faceLead';
 import { padBox } from './faceTrack';
+import { buildTake, putTake, takeById } from './takes';
 import { aiErrorText, toAiError, useAiSettings } from '../ai/assistant';
 export { useAutoEdit, type AutoEditSettings };
 import { fxGroup, intensityParams, transitionOpt } from './autoEditPools';
@@ -34,7 +35,6 @@ import { cropClip, cropWindow, fitSize, intoCrop, outOfCrop, type Crop } from '.
 import { isHitFx, parseDuration } from './params';
 import type { Module } from '../modules/builtin';
 import { snapFrame } from './rulerTicks';
-import { applyProposals, type Proposal } from '../ai/projectTools';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { beatLead } from '../ui/beatGrid';
 import { hasChance, type FxTrigger } from './trigger';
@@ -66,7 +66,12 @@ export function musicSource(s: S, clip: string | AudioClip): MusicSource | null 
   const raw = beats.map((b, i) => (i === 0 ? t0 : snapFrame(audio.start + audioLocalTime(audio, b.t) - lead)));
   // 保證遞增（對齊格線後可能撞在一起）
   for (let i = 1; i < raw.length; i++) raw[i] = Math.max(raw[i], raw[i - 1] + 1 / 60);
-  const time = (i: number) => (i <= 0 ? t0 : i >= raw.length ? t1 : Math.min(raw[i], t1));
+  const whole = (i: number) => (i <= 0 ? t0 : i >= raw.length ? t1 : Math.min(raw[i], t1));
+  // 拍號可以是小數（切點、分段頭尾不在拍上）：照前後兩拍內插
+  const time = (i: number) => {
+    const k = Math.floor(i);
+    return k === i ? whole(i) : whole(k) + (whole(k + 1) - whole(k)) * (i - k);
+  };
   return { audio, media, beats, time };
 }
 
@@ -128,48 +133,11 @@ let recentPopMedia: string[] = [];
 let recentPopFrames: { src: string; t: number }[] = [];
 const RECENT_POPS = 30;
 
-/** 使用者標的副歌（歌的秒數）→ 最近的拍號（在這段範圍外的不算） */
-export function chorusBeats(chorus: number[] | undefined, beats: { t: number }[]): number[] {
-  const n = beats.length;
-  if (!n || !chorus?.length) return [];
-  const first = beats[0].t, last = beats[n - 1].t;
-  const out: number[] = [];
-  for (const t of chorus) {
-    if (t < first - 0.5 || t > last + 0.5) continue;
-    let best = 0;
-    for (let i = 1; i < n; i++) if (Math.abs(beats[i].t - t) < Math.abs(beats[best].t - t)) best = i;
-    out.push(best);
-  }
-  return [...new Set(out)].sort((a, b) => a - b);
-}
-
-/** 歌上的副歌點（歌的秒數）：手動標的（auto = false），或沒標時自動找的主體跳出位置 */
-export function songChorus(song: AeSong, beats: { t: number }[], music: MusicInfo | null): { auto: boolean; t: number[] } {
-  const manual = (song.chorus ?? []).filter((t) => t >= song.a - 0.5 && t <= song.b + 0.5);
-  if (manual.length) return { auto: false, t: manual };
-  if (!music || !beats.length) return { auto: true, t: [] };
-  const { drops, rises } = popSlots(music, 0, beats.length);
-  return { auto: true, t: [...drops, ...rises].sort((a, b) => a - b).map((i) => beats[Math.min(i, beats.length - 1)].t) };
-}
-
-/** 改副歌點：還是自動的話先把自動找的點當成手動的，再套用 fn（歌的秒數）；空 = 回到自動 */
-export function editChorus(fn: (list: number[]) => number[]) {
-  const s = useStore.getState(), st = useAutoEdit.getState();
-  const song = aeSong(s, st);
-  if (!song) return;
-  const src = songSource(s, song);
-  const music = src && st.analysis?.key === songKey(song) ? shapeMusic(st.analysis.info, st.shape) : null;
-  const cur = songChorus(song, src?.beats ?? [], music).t;
-  const next = [...new Set(fn(cur).map((t) => Math.round(Math.max(song.a, Math.min(song.b, t)) * 1000) / 1000))].sort((a, b) => a - b);
-  const { chorus: _c, ...rest } = song;
-  st.set({ song: next.length ? { ...rest, chorus: next } : rest });
-}
-
 /**
- * 自動分段（歌沒有自己的分段時）：開場（第一段）鏡頭長、轉場和特效少（暗角這類常駐的氛圍照樣有）；高潮段（沒有就用副歌點所在的段落）切得密、轉場和特效多。
+ * 自動分段（歌沒有自己的分段時）：開場（第一段）鏡頭長、轉場和特效少（暗角這類常駐的氛圍照樣有）；高潮段（沒有 drop 就用能量跳起來的那段）切得密、轉場和特效多。
  * 數字跟著目前的風格算（換風格就跟著變）
  */
-export function autoZones(beats: { t: number }[], end: number, music: MusicInfo, p: Recipe, chorus: number[] = []): AeZone[] {
+export function autoZones(beats: { t: number }[], end: number, music: MusicInfo, p: Recipe, peaks: number[] = []): AeZone[] {
   const secs = music.sections;
   if (secs.length < 2 || !beats.length) return [];
   const tOf = (b: number) => (b >= beats.length ? end : beats[Math.max(0, b)].t);
@@ -179,7 +147,7 @@ export function autoZones(beats: { t: number }[], end: number, music: MusicInfo,
   out.push({ id: `auto:${first.b0}`, t0: tOf(first.b0), t1: tOf(first.b1),
     beatsPerShot: Math.min(16, Math.max(4, p.beatsPerShot[0] * 2)), trRate: r(p.transitionRate * 0.4), fxRate: 0.3 });
   let hot = secs.slice(1).filter((x) => x.kind === 'drop');
-  if (!hot.length) hot = secs.slice(1).filter((x) => chorus.some((b) => b >= x.b0 && b < x.b1));
+  if (!hot.length) hot = secs.slice(1).filter((x) => peaks.some((b) => b >= x.b0 && b < x.b1));
   for (const x of hot) out.push({ id: `auto:${x.b0}`, t0: tOf(x.b0), t1: tOf(x.b1),
     beatsPerShot: Math.max(1, p.beatsPerShot[2]), trRate: r(p.sectionTransitionRate), fxRate: 1.5 });
   return out;
@@ -189,8 +157,9 @@ export function autoZones(beats: { t: number }[], end: number, music: MusicInfo,
 export function songZones(song: AeSong, beats: { t: number }[], music: MusicInfo | null, p: Recipe): { auto: boolean; list: AeZone[] } {
   if (song.zones) return { auto: false, list: song.zones };
   if (!music) return { auto: true, list: [] };
-  const chorus = songChorus(song, beats, music).t.map((t) => zoneBeat(t, beats));
-  return { auto: true, list: autoZones(beats, song.b, music, p, chorus) };
+  // 沒有 drop 段落時，用能量跳起來的地方（主體跳出的候選位置）當高潮
+  const { drops, rises } = popSlots(music, 0, beats.length);
+  return { auto: true, list: autoZones(beats, song.b, music, p, [...drops, ...rises].sort((a, b) => a - b)) };
 }
 
 /** 面板目前看到的分段（給 editZones、AI 工具用） */
@@ -262,14 +231,22 @@ export function beatRange(src: MusicSource, a: number, b: number): [number, numb
 }
 
 /** 計畫 → 片段與特效方塊（時間軸秒數） */
-export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[] = []): { clips: Clip[]; effects: FxItem[]; anims: AnimItem[] } {
+/** 隱藏的軌道（列名的眼睛）：照樣編排，只是不放進這一版 */
+export interface PlanHide { lanes?: Set<number>; pops?: boolean; speed?: boolean }
+/** 目前設定裡關掉（隱藏）的特效層 / 跳出 / 變速 */
+export function planHide(st: AutoEditSettings): PlanHide {
+  return { lanes: new Set(st.rules.flatMap((r, i) => r.on ? [] : [i])), pops: !st.popOn, speed: !st.speedOn };
+}
+
+export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[] = [], hide: PlanHide = {}): { clips: Clip[]; effects: FxItem[]; anims: AnimItem[] } {
   const T = src.time;
   // 指定片段是虛擬素材（見 aeFootage）：長度 = 片段長度，放上時間軸時換回原素材、入點加上片段起點
   const mediaOf = new Map<string, Footage>([...s.media.map((m) => [m.id, m] as const), ...feet.map((m) => [m.id, m] as const)]);
   const lin = [0, 0, 1, 1] as [number, number, number, number];
   const clips: Clip[] = [];
+  const pops = hide.pops ? [] : plan.pops ?? [];
   // 主體跳出揭露的那一拍（推近要跟去背的主體對齊，見下面）
-  const reveal = new Set((plan.pops ?? []).map((p) => p.b1));
+  const reveal = new Set(pops.map((p) => p.b1));
   for (const sh of plan.shots) {
     const m = mediaOf.get(sh.mediaId);
     const start = T(sh.b0);
@@ -278,7 +255,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     let inn = 0;
     if (m.kind === 'video') inn = Math.max(0, Math.min(sh.in, m.duration - duration));
     // 變速：素材時間曲線（相對 in）；整條曲線都要在素材範圍內，不然改回常速
-    const sp = m.kind === 'video' && sh.speed && sh.in + sh.speed.sourceMin >= -1e-6 && sh.in + sh.speed.sourceMax <= m.duration - 0.02 + 1e-6 ? sh.speed : null;
+    const sp = m.kind === 'video' && sh.speed && !hide.speed && sh.in + sh.speed.sourceMin >= -1e-6 && sh.in + sh.speed.sourceMax <= m.duration - 0.02 + 1e-6 ? sh.speed : null;
     if (sp) inn = sh.in;
     const c = makeClip({ mediaId: m.srcId ?? m.id, start, duration, in: inn + (m.from ?? 0), volume: 0 });
     // 有主角：從主角的臉開始追（框選目標），不會跟到同框的別人
@@ -295,8 +272,12 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     if (sh.face && sh.push) {
       const dims = m.crop ? cropDims(m, m.crop) : m, aspect = s.format.w / s.format.h;
       // 有追蹤目標：用跟著目標的推近特效（重新追蹤後畫面跟著變）；揭露拍要跟主體跳出對齊，照舊寫成關鍵影格
-      if (c.subject && !reveal.has(sh.b0)) c.effects = [...(c.effects ?? []), followPushFx(sh.face, dims, aspect, duration)];
-      else c.keys = facePush(sh.face, dims, aspect, duration);
+      if (c.subject && !reveal.has(sh.b0)) {
+        // 比例不同：片段先平移到主體（裁切過的素材整個放進畫面，不用；有推近 / 拉遠的關鍵影格就照它們）
+        const pan = !m.crop && !sh.motion ? subjectPan(sh.face, dims, aspect) : [0, 0] as [number, number];
+        if (pan[0] || pan[1]) c.transform = { ...c.transform, x: pan[0], y: pan[1] };
+        c.effects = [...(c.effects ?? []), followPushFx(sh.face, dims, aspect, duration, pan)];
+      } else c.keys = facePush(sh.face, dims, aspect, duration);
     }
     if (sp) {
       const tb = (beat: number) => beatTimeF(T, beat) - start;
@@ -353,7 +334,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     const m = id ? mediaOf.get(id) : undefined;
     return m ? { mediaId: m.srcId ?? m.id, sourceTime: m.kind === 'video' ? m.from ?? 0 : 0 } : null;
   };
-  for (const p of plan.pops ?? []) {
+  for (const p of pops) {
     const group = uid();
     const t0 = T(p.b0), t1 = T(p.b1);
     for (const c of clips) if (!c.group && c.start < t1 + 1e-6 && c.start + c.duration > t0 + 1e-6) c.group = group;
@@ -372,6 +353,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
   // 特效軌：舊的點綴一層、特效層每層一條（層號小的先套用）
   const lanes = [...new Set(plan.overlays.map((o) => o.lane ?? -1))].sort((a, b) => a - b);
   for (const o of plan.overlays) {
+    if (o.lane !== undefined && hide.lanes?.has(o.lane)) continue;
     const start = T(o.b0);
     let duration = T(o.b1) - start;
     const track = lanes.indexOf(o.lane ?? -1);
@@ -477,11 +459,23 @@ function pushZoom(f: { h: number }, sh: number) {
 }
 
 /** 推近到臉（跟著追蹤的目標）：跟隨推近特效，縮放打關鍵影格；沒有追蹤結果時停在臉原本的位置 */
-export function followPushFx(f: { x: number; y: number; h: number }, m: { width: number; height: number }, aspect: number, duration: number): ClipFx {
+/**
+ * 素材比例跟輸出不同（例如 16:9 放進 1:1，cover）時畫面只看得到中間一塊：片段先平移，讓主體盡量到畫面中間（不露邊）。
+ * 跟隨推近是對已經放進畫面的片段做的，只能在看得到的範圍裡推，主體在範圍外 / 邊上就推不到它
+ */
+export function subjectPan(f: { x: number; y: number }, m: { width: number; height: number }, aspect: number): [number, number] {
+  const [sw, sh] = fitSize(true, (m.width || 1) / (m.height || 1), aspect);
+  const mx = Math.max(0, (sw / aspect - 1) / 2), my = Math.max(0, (sh - 1) / 2);
+  const clamp = (v: number, lim: number) => Math.max(-lim, Math.min(lim, v));
+  return [clamp(-(f.x - 0.5) * sw / aspect, mx), clamp(-(f.y - 0.5) * sh, my)];
+}
+
+/** pan = 片段的平移（subjectPan）：還沒追蹤到之前的中心也要算進去 */
+export function followPushFx(f: { x: number; y: number; h: number }, m: { width: number; height: number }, aspect: number, duration: number, pan: [number, number] = [0, 0]): ClipFx {
   const [sw, sh] = fitSize(true, (m.width || 1) / (m.height || 1), aspect);
   const [z0, z1] = pushZoom(f, sh);
   const lin = [0, 0, 1, 1] as [number, number, number, number];
-  const center = [0.5 + (f.x - 0.5) * sw / aspect, 0.5 + (f.y - 0.5) * sh];
+  const center = [0.5 + (f.x - 0.5) * sw / aspect + pan[0], 0.5 + (f.y - 0.5) * sh + pan[1]];
   return { id: uid(), moduleId: FOLLOW_PUSH_ID, params: { center, zoom: z1, edge: true }, keys: { zoom: [newKey(0, z0, lin), newKey(duration, z1, lin)] } };
 }
 
@@ -601,22 +595,42 @@ function transitionOpts(st: AutoEditSettings, s: S, ids?: string[]) {
     .map((m) => ({ ...transitionOpt(m), weight: ids ? 1 : trWeight(st.trWeights, m.id) }));
 }
 
-/** 歌的秒數 → 拍號（分段的頭尾已經吸附在拍上；超過最後一拍 = 結尾） */
-export function zoneBeat(t: number, beats: { t: number }[]): number {
-  const i = beats.findIndex((b) => b.t >= t - 0.05);
-  return i < 0 ? beats.length : i;
+/**
+ * 拍號 → 分段存的秒數（zoneBeat 的反過來）。分段跟自動分段一樣存「歌裡的秒數」= 節拍分析的 beats[].t，
+ * 不是時間軸上的秒數（那個有對齊格線 / 提前量，轉回來會差幾格，每改一次就跑一點）
+ */
+export function zoneTime(b: number, beats: { t: number }[], end: number): number {
+  const n = beats.length;
+  if (!n) return 0;
+  if (b <= 0) return beats[0].t;
+  if (b >= n) return end;
+  const k = Math.floor(b), a = beats[k].t, z = k + 1 < n ? beats[k + 1].t : end;
+  return a + (z - a) * (b - k);
+}
+
+/** 歌的秒數 → 拍號（可以是小數：分段的頭尾可以不在拍上；超過最後一拍 = 結尾） */
+export function zoneBeat(t: number, beats: { t: number }[], end = Infinity): number {
+  const i = beats.findIndex((b) => b.t >= t - 0.002);
+  if (i < 0) {
+    // 最後一拍到歌的結尾之間（end = 歌的結尾，跟 zoneTime 一樣）
+    const n = beats.length, last = beats[n - 1]?.t ?? 0;
+    return n && t < end - 0.002 && end > last ? n - 1 + (t - last) / (end - last) : n;
+  }
+  if (i === 0 || beats[i].t - t <= 0.002) return i;
+  const a = beats[i - 1].t, b = beats[i].t;
+  return i - 1 + (b > a ? (t - a) / (b - a) : 0);
 }
 
 /**
  * 分段 → 編排器的分段 + 分段自己的特效層（span = 那段的拍號）。
  * 分段的特效層接在風格的特效層後面；同一種特效共用一條軌（分段不重疊）
  */
-export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[], st: AutoEditSettings, s: S, lane0: number): { zones: PlanZone[]; rules: RuleOpt[] } {
+export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[], st: AutoEditSettings, s: S, lane0: number, end = Infinity): { zones: PlanZone[]; rules: RuleOpt[] } {
   const out: PlanZone[] = [], rules: RuleOpt[] = [];
   const lanes: string[] = [];
   for (const z of zones ?? []) {
-    const b0 = zoneBeat(z.t0, beats), b1 = zoneBeat(z.t1, beats);
-    if (b1 - b0 < 1) continue;
+    const b0 = zoneBeat(z.t0, beats, end), b1 = zoneBeat(z.t1, beats, end);
+    if (b1 - b0 < 0.25) continue;
     out.push({
       b0, b1,
       ...(z.tr !== undefined ? { transitions: z.tr === null ? null : transitionOpts(st, s, z.tr) } : {}),
@@ -639,38 +653,24 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
 /** 設定 → 編排器的選項（只留目前存在的模組 / 組合） */
 export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): PlanOptions {
   const tr = transitionOpts(st, s);
-  const rules = st.rules.map((r) => ruleOpt(r, st, s)).filter((r): r is RuleOpt => !!r);
-  const pops = st.popOn && st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText } : undefined;
-  const speed = st.speedOn && st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
+  // 第幾條特效層 = 設定裡的順序（關掉的那層空著，下面的不會往上擠）
+  // 關掉（隱藏）的特效層 / 跳出 / 變速照樣編排，只是不放進這一版（見 planHide）：開關不會讓其他東西跟著變
+  const rules = st.rules.map((r, lane): RuleOpt | null => { const o = ruleOpt({ ...r, on: true }, st, s); return o && { ...o, lane }; }).filter((r): r is RuleOpt => !!r);
+  const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText } : undefined;
+  const speed = st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
   return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: st.order, pops, speed };
 }
 
-/** 時間軸上標著這一版編號的片段、特效、音樂、動畫 */
-export function takeItems(s: Pick<S, 'clips' | 'effects' | 'audios'> & { anims?: AnimItem[] }, id: string) {
-  return { clips: s.clips.filter((x) => x.take === id), effects: s.effects.filter((x) => x.take === id), audios: s.audios.filter((x) => x.take === id), anims: (s.anims ?? []).filter((x) => x.take === id) };
+/** 這一版的片段、特效、音樂、動畫（那一版自己的時間，0 = 歌的開頭） */
+export function takeItems(_s: unknown, id: string) {
+  const t = takeById(id);
+  return { clips: t?.clips ?? [], effects: t?.effects ?? [], audios: t?.audios ?? [], anims: t?.anims ?? [] };
 }
-/** 這一版的內容摘要：件數 + 雜湊（手動改過任何一個 = 不一樣） */
-export function takeSig(s: Pick<S, 'clips' | 'effects' | 'audios'> & { anims?: AnimItem[] }, id: string): string {
-  const t = takeItems(s, id);
-  // 鎖住 / 解鎖不算改過（鎖住之後照樣可以「再一版」）
-  const plain = <T extends { locked?: true }>(l: T[]) => l.map(({ locked: _l, ...x }) => x);
-  const text = JSON.stringify([plain(t.clips), plain(t.effects), plain(t.audios), ...(t.anims.length ? [plain(t.anims)] : [])]);
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return `${t.clips.length + t.effects.length + t.audios.length + t.anims.length}:${(h >>> 0).toString(36)}`;
-}
-let sigMemo: { clips: unknown; effects: unknown; audios: unknown; anims: unknown; take: unknown; ok: boolean } | null = null;
-/** 上一版還在時間軸上、沒被手動改過（「再一版」會先拿掉上一版）；編號存在專案裡，重新整理後照樣可以 */
+/** 已不使用（每一版自己存，時間軸上改不到）；留著給還在呼叫的地方 */
+export function takeSig(_s: unknown, _id: string): string { return ''; }
+/** 「再一版」：正在編輯的那一版還在 */
 export function canReplaceLast(): boolean {
-  const take = useAutoEdit.getState().lastTake;
-  if (!take) return false;
-  const s = useStore.getState();
-  const m = sigMemo;
-  if (m && m.clips === s.clips && m.effects === s.effects && m.audios === s.audios && m.anims === s.anims && m.take === take) return m.ok;
-  const sig = takeSig(s, take.id);
-  const ok = !sig.startsWith('0:') && sig === take.sig;
-  sigMemo = { clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, take, ok };
-  return ok;
+  return !!takeById(useAutoEdit.getState().lastTake?.id);
 }
 lastTake.replaceable = canReplaceLast;
 
@@ -745,6 +745,10 @@ export interface Prep {
   frames: Footage[];
   extra: Map<string, Partial<PlanMedia>>;
   opts: PlanOptions;
+  /** 還沒套能量曲線的分析（排的時候用目前的能量曲線） */
+  raw: MusicInfo;
+  /** 準備時有沒有做主體跳出的去背（之後才打開跳出：要重新準備） */
+  pops: boolean;
   popWhy: Partial<Record<PopWhy, number>>;
   warn?: string;
   recipe: Recipe;
@@ -756,7 +760,7 @@ export function cachedPrep(): Prep | null {
   const s = useStore.getState(), st = useAutoEdit.getState(), song = aeSong(s, st);
   const src = song && songSource(s, song);
   if (!lastPrep || !song || !src || lastPrep.key !== songKey(song) || lastPrep.n !== src.beats.length ||
-      lastPrep.signature !== footageSignature(aeFootage(s, st))) return null;
+      lastPrep.signature !== footageSignature(aeFootage(s, st)) || (st.popOn && st.popVariants.length > 0 && !lastPrep.pops)) return null;
   return lastPrep;
 }
 
@@ -772,7 +776,8 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
   if (director && !useAiSettings.getState().key) return { error: 'noKey' };
   const stopped = () => !!signal?.aborted;
   onProgress({ stage: 'music' });
-  const music = shapeMusic(await analyzeSource(src0), st.shape);
+  const raw = await analyzeSource(src0);
+  const music = shapeMusic(raw, st.shape);
   if (stopped()) return { error: 'cancelled' };
 
   const extra = new Map<string, Partial<PlanMedia>>();
@@ -882,18 +887,23 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
   }
 
   if (stopped()) return { error: 'cancelled' };
-  if (song.board && song.board.n !== src0.beats.length) useAutoEdit.getState().set({ song: { ...song, board: undefined } });
-  const opts = planOptions(st, s);
-  const zo = zoneOptions(songZones(song, src0.beats, music, st.params).list, src0.beats, st, s, opts.rules?.length ?? 0);
-  if (zo.zones.length) opts.zones = zo.zones;
-  if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
-  const chorus = chorusBeats(song.chorus, src0.beats);
-  if (opts.pops && chorus.length) opts.pops = { ...opts.pops, at: chorus };
-  if (opts.pops) opts.pops = { ...opts.pops, recent: recentPops, recentMedia: recentPopMedia };
-  const result: Prep = { key: songKey(song), signature: footageSignature(media), song, music, media: [...media, ...frames], frames, extra,
-    opts, popWhy, warn, recipe: { ...st.params }, n: src0.beats.length };
+  // 拍數跟存下來的編排不一樣（例如剛開專案，AI 節拍還沒載入）：不要刪掉存的編排，拍數對了就會再用它
+  const opts = prepOptions(song, src0.beats, music);
+  const result: Prep = { key: songKey(song), signature: footageSignature(media), song, music, raw, pops: !!(st.popOn && st.popVariants.length),
+    media: [...media, ...frames], frames, extra, opts, popWhy, warn, recipe: { ...st.params }, n: src0.beats.length };
   lastPrep = result;
   return result;
+}
+
+/** 目前的設定 → 編排選項（風格、分段、跳出 / 變速 / 特效層開關都照現在的；改了設定不用重新準備） */
+function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): PlanOptions {
+  const st = useAutoEdit.getState(), s = useStore.getState();
+  const opts = planOptions(st, s);
+  const zo = zoneOptions(songZones(song, beats, music, st.params).list, beats, st, s, st.rules.length, song.b);
+  if (zo.zones.length) opts.zones = zo.zones;
+  if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
+  if (opts.pops) opts.pops = { ...opts.pops, recent: recentPops, recentMedia: recentPopMedia };
+  return opts;
 }
 
 export function lockedFor(prep: Prep): PlanOptions['locked'] | undefined {
@@ -915,44 +925,48 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   for (const key of ['cuts', 'shots', 'tr', 'fx'] as const) if (reroll[key] || reroll.all) seeds[key] = nextSeed();
   const pins = reroll.all ? undefined : valid;
   const locked = replaceLast ? lockedFor(prep) : undefined;
-  const opts: PlanOptions = { ...prep.opts, ...(locked ? { locked } : {}) };
   const src = songSource(useStore.getState(), prep.song);
   if (!src) throw new Error('Music source is unavailable');
-  const plan = planFor(src, prep.music, prep.media, prep.recipe, seeds.cuts, opts, undefined, prep.extra,
-    pins ? { cuts: pins.cuts, keepCuts: !reroll.cuts, shots: pins.shots } : undefined, seeds);
+  // 用目前的設定排（開關、風格、能量曲線改了，重排就看得到）
+  const st = useAutoEdit.getState();
+  const music = shapeMusic(prep.raw, st.shape);
+  const opts: PlanOptions = { ...prepOptions(prep.song, src.beats, music), ...(locked ? { locked } : {}) };
+  // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
+  if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
+  const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
+    pins ? { cuts: pins.cuts, keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans } : undefined, seeds);
   const pinnedCuts = pins?.cuts.filter((c) => c.pin) ?? [];
-  const next: AeBoard = { n: prep.n, seeds, cuts: plan.shots.slice(1).map((shot) =>
-    ({ b: shot.b0, ...(pinnedCuts.some((c) => Math.abs(c.b - shot.b0) < 1e-6) ? { pin: true as const } : {}) })),
+  // 切點 = 每個鏡頭的開頭 + 鎖住的範圍的邊界（鎖住的片段不在 plan 裡，下次重抽才不會把那裡的切點弄丟）
+  const bounds = [...plan.shots.map((shot) => shot.b0), ...(locked?.shots.flat() ?? [])]
+    .filter((b) => b > 1e-6 && b < prep.n - 1e-6).sort((a, b) => a - b)
+    .filter((b, i, l) => !i || b - l[i - 1] > 1e-6);
+  const next: AeBoard = { n: prep.n, seeds, cuts: bounds.map((b) =>
+    ({ b, ...(pinnedCuts.some((c) => Math.abs(c.b - b) < 1e-6) ? { pin: true as const } : {}) })),
     shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
-      plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [] };
+      plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [],
+    ...(pins?.pops ? { pops: pins.pops } : {}), ...(pins?.overlays?.length ? { overlays: pins.overlays } : {}),
+    ...(pins?.trSpans?.length ? { trSpans: pins.trSpans } : {}) };
   return { plan, board: next };
 }
 
 export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force = false): { shots: number; effects: number; pops: number; masks?: number; popStats?: PopStats; ramps?: number; rampable?: number; speedSkip?: EditPlan['speedSkip']; warn?: string } | { error: AutoEditError } {
-  // 拿掉上一版 + 放上新的一版 = 一步復原
-  const replace = replaceLast && (force || canReplaceLast()) ? useAutoEdit.getState().lastTake?.id : null;
+  // 再一版 = 換掉正在編輯的那一版的內容（指向它的片段一起變）；新的一版 = 新增一版 + 時間軸最後面一塊；一步復原
+  const replace = replaceLast && (force || canReplaceLast()) ? useAutoEdit.getState().lastTake?.id ?? null : null;
   const { song, media, frames, popWhy, warn } = prep;
   const st = useAutoEdit.getState();
-  let s = useStore.getState();
+  const s = useStore.getState();
   beginHistoryTransaction();
   let ok = false;
   let shots = 0, nfx = 0, plannedPops = 0, masks = 0, ramps = 0, rampable = 0;
   let popStats: PopStats | undefined;
   let speedSkip: EditPlan['speedSkip'];
   try {
-    // 再一版：放在上一版的位置；新的一版：接在時間軸最後面（原本有什麼都不管）
-    let at = snapFrame(projectDuration(useStore.getState()));
-    // 上一版鎖住的東西：先拿下來（新的一版才會放在同樣的軌道上），剪完原封不動放回去
-    let kept: { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims: AnimItem[] } = { clips: [], effects: [], audios: [], anims: [] };
-    if (replace) {
-      const old = takeItems(useStore.getState(), replace);
-      at = Math.min(...[...old.clips, ...old.effects, ...old.audios, ...old.anims].map((x) => x.start));
-      kept = { clips: old.clips.filter((x) => x.locked), effects: old.effects.filter((x) => x.locked), audios: old.audios.filter((x) => x.locked), anims: old.anims.filter((x) => x.locked) };
-      useStore.setState((x) => ({ clips: x.clips.filter((c) => c.take !== replace), effects: x.effects.filter((e) => e.take !== replace), audios: x.audios.filter((a) => a.take !== replace), anims: x.anims.filter((a) => a.take !== replace) }));
-    }
-    s = useStore.getState();
-    const take = uid();
-    const audio = songClip(song, at, uid(), take);
+    // 上一版鎖住的東西：剪完原封不動放回去
+    const old = replace ? takeItems(null, replace) : { clips: [], effects: [], audios: [], anims: [] };
+    const kept = { clips: old.clips.filter((x) => x.locked), effects: old.effects.filter((x) => x.locked), audios: old.audios.filter((x) => x.locked), anims: old.anims.filter((x) => x.locked) };
+    const take = replace ?? uid();
+    // 那一版自己的時間：歌從 0 開始
+    const audio = songClip(song, 0, uid(), take);
     const src = musicSource(s, audio);
     if (!src) return { error: 'noMusic' };
     recentPops = [...recentPops, ...plan.pops.map((x) => x.variant)].slice(-RECENT_POPS);
@@ -962,20 +976,32 @@ export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force
       const f = frames.find((m) => m.id === id);
       return f ? [{ src: f.srcId ?? f.id, t: f.from ?? 0 }] : [];
     })].slice(-RECENT_POPS);
-    const { clips, effects, anims } = planItems(plan, src, s, media);
+    const { clips, effects, anims } = planItems(plan, src, s, media, planHide(st));
     if (!clips.length) return { error: 'empty' };
-    plannedPops = plan.pops?.length ?? 0;
+    plannedPops = st.popOn ? plan.pops?.length ?? 0 : 0;
     masks = plan.pops.filter((x) => x.variant === 'silhouetteWindow' || x.variant === 'subjectHole').length;
     popStats = st.popOn && st.popVariants.length && plan.popStats ? { ...plan.popStats, why: popWhy } : undefined;
     // 歌鎖住了：用鎖住的那一段，不再放一次
-    const p: Proposal = { summary: 'auto edit', op: { op: 'add_items', clips: clips.map((c) => ({ ...c, take })), effects: effects.map((e) => ({ ...e, take })), audios: kept.audios.length ? [] : [audio], anims: anims.map((a) => ({ ...a, take })) } };
-    applyProposals([p]);
-    // 鎖住的放回原位（換成這一版的編號，下次「再一版」照樣保留）
-    if (kept.clips.length || kept.effects.length || kept.audios.length || kept.anims.length) {
-      const tag = <T extends { take?: string }>(l: T[]) => l.map((x) => ({ ...x, take }));
-      useStore.setState((x) => ({ clips: [...x.clips, ...tag(kept.clips)], effects: [...x.effects, ...tag(kept.effects)], audios: [...x.audios, ...tag(kept.audios)], anims: [...x.anims, ...tag(kept.anims)] }));
+    const tag = <T extends { take?: string }>(l: T[]) => l.map((x) => ({ ...x, take }));
+    const prior = takeById(take);
+    const name = prior?.name ?? $t('自動剪輯 {0}', useAutoEdit.getState().takes.length + 1);
+    const next = buildTake(take, name, {
+      clips: [...tag(clips), ...kept.clips], effects: [...tag(effects), ...kept.effects],
+      audios: kept.audios.length ? kept.audios : [audio], anims: [...tag(anims), ...kept.anims],
+    }, 0);
+    // 再一版：這一版記住的歌 / 風格留著（之後的設定變更會再更新）
+    putTake(prior ? { ...next, song: prior.song, style: prior.style } : next);
+    if (!replace) {
+      const at = snapFrame(projectDuration(useStore.getState()));
+      const block = makeClip({ mediaId: '', nest: take, name, start: at, duration: next.duration, track: 0, in: 0 });
+      useStore.setState((x) => ({ clips: [...x.clips, block] }));
+    } else {
+      // 這一版變短：指向它的片段不要超過結尾（長度壞掉的也一起修）
+      useStore.setState((x) => ({ clips: x.clips.map((c) => c.nest !== take ? c
+        : !Number.isFinite(c.in) || !Number.isFinite(c.duration) ? { ...c, in: 0, duration: Math.max(1 / 30, next.duration) }
+        : c.in + c.duration > next.duration + 1e-4 ? { ...c, duration: Math.max(1 / 30, next.duration - c.in) } : c) }));
     }
-    useAutoEdit.getState().set({ lastTake: { id: take, sig: takeSig(useStore.getState(), take) } });
+    useAutoEdit.getState().set({ lastTake: { id: take, sig: '' } });
     ok = true;
     shots = clips.length;
     nfx = effects.length;
@@ -1001,7 +1027,7 @@ export async function runAutoEdit(replaceLast = false, onProgress: (p: AutoEditP
   let ok = false;
   try {
     const result = placePlan(prep, plan, replaceLast);
-    if (!('error' in result)) { useAutoEdit.getState().set({ song: { ...prep.song, board } }); ok = true; }
+    if (!('error' in result)) { useAutoEdit.getState().set({ song: { ...prep.song, board, plan } }); ok = true; }
     return result;
   } finally { endHistoryTransaction(ok); }
 }
@@ -1014,7 +1040,7 @@ export async function applyBoard(board: AeBoard, force = false) {
   let ok = false;
   try {
     const result = placePlan(prep, plan, force || canReplaceLast(), force);
-    if (!('error' in result)) { useAutoEdit.getState().set({ song: { ...prep.song, board: next } }); ok = true; }
+    if (!('error' in result)) { useAutoEdit.getState().set({ song: { ...prep.song, board: next, plan } }); ok = true; }
     return result;
   } finally { endHistoryTransaction(ok); }
 }
