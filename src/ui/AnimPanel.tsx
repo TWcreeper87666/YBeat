@@ -18,8 +18,9 @@ import { SlotCutoutEditor } from './CutoutEditor';
 import { slotEdit } from '../engine/cutoutEdit';
 import { usePrefs, type AnimPreset } from '../prefs';
 import { ANIM_PROPS, evalKeys, sortKeys, type AnimProp, type Keyframe } from '../engine/keyframes';
-import { animBeatAt, animSecAt, animTransformAt, type AnimItem, type AnimLayer, type AnimSlot } from '../engine/animation';
-import { addAnimLayerFx, patchAnimSlot, placeAnim, setAnimSameMedia, usedImageSlots } from '../engine/animPlace';
+import { animBeatAt, animBeatsAligned, animSecAt, animTransformAt, type AnimItem, type AnimLayer, type AnimSlot } from '../engine/animation';
+import { addAnimLayerFx, alignSelectedAnims, patchAnimSlot, placeAnim, setAnimSameMedia, usedImageSlots } from '../engine/animPlace';
+import { triggerBeats } from '../engine/trigger';
 import { imageMenu } from './animImageMenu';
 import { FavButton, LibFilter, LibToolbar, match, onBlank, openPicker, usePickerAnchor } from './Library';
 import { AnimMediaPicker } from './AnimMediaPicker';
@@ -291,7 +292,7 @@ function SlotRow({ a, slot, name }: { a: AnimItem; slot: AnimSlot; name: string 
     <div className={`anim-slot ${ok ? '' : 'missing'} ${over ? 'drop-here' : ''} ${picking ? 'picking' : ''} ${slot.hidden ? 'off' : ''}`} data-anim-slot={`${a.id}|${slot.id}`}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, imageMenu([a.id], slot.id)); }}>
       <button ref={pickRef} data-picker-anchor className="anim-slot-pick" title={$t('選擇素材')}
-        onClick={(e) => openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker animId={a.id} slotId={slot.id} onDone={close} />)}>
+        onClick={(e) => openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker current={slot.mediaId ?? undefined} onPick={(id) => { patchAnimSlot(a.id, slot.id, { mediaId: id, sourceTime: 0 }); close(); }} />)}>
         <div className={`anim-slot-thumb ${ph ? 'placeholder' : ''}`} style={ok && m.thumb ? { backgroundImage: `url(${m.thumb})` } : ph ? { backgroundImage: `url(${ph.url})` } : undefined} />
         <div className="anim-slot-text">
           <span className="anim-slot-role">{name}</span>
@@ -420,6 +421,12 @@ export function AnimInspector({ id }: { id: string }) {
     if (cur) updateAnimById(id, { layers: cur.layers.map((x) => (x.id === layerId ? { ...x, ...p } : x)) });
   };
   const sections: Section[] = [
+    ...(main && triggerBeats(1).length && !animBeatsAligned(main, triggerBeats(1)) ? [{
+      id: 'beat-align', title: $t('節拍'), rows: [{ label: $t('音樂'), node: <button className="btn" onClick={() => {
+        const ids = useStore.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
+        alignSelectedAnims(ids.length ? ids : [main.id]);
+      }}>{$t('對齊音樂節拍')}</button> }],
+    }] : []),
     {
       id: 'all', title: $t('整體'),
       channels: ANIM_PROPS.map(({ prop, label, step, suffix, min, max }): Channel => ({

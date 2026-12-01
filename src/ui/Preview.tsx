@@ -35,9 +35,6 @@ import { useFaces } from '../engine/face';
 import { useBoxTracks, trackKey } from '../engine/boxTrack';
 import { anchorTime, frameRectToBox, placedTransform, putAnchor, requestSubject, subjectAt, tracking } from '../engine/follow';
 import { stopBoxPick, useBoxPick } from './subjectUi';
-import { leadFromBox } from '../engine/leadPick';
-import { sampledNow } from '../engine/mediaSampler';
-import { useAutoEdit } from '../engine/autoEditSettings';
 import { sampleCtx } from './previewSample';
 import { animSampleMedia } from './previewSample';
 import { animTrialCtx, withAnimPlaceholders, withPlaceholderSlots } from './animTrial';
@@ -82,6 +79,7 @@ export function Preview() {
     let clock: { t: number; perf: number } | null = null;
     let lastSet = NaN;
     let lastScopeId: string | null = null;
+    let heldFrame: HTMLCanvasElement | null = null;
     let trialText: { key: object; clip: Clip } | null = null;
     let trialCombo: { key: object; item: FxItem } | null = null;
     let trialLoop = -1; // 剪接點試看轉場：第幾圈（換圈時影片要重新對時）
@@ -97,7 +95,20 @@ export function Preview() {
       if (!useSession.getState().exporting) {
         const scope = useTakeScope.getState();
         const take = takeById(scope.id ?? undefined);
-        if (scope.id !== lastScopeId) { clock = null; lastSet = NaN; idle = null; stopAudioPreview(); lastScopeId = scope.id; }
+        if (scope.id !== lastScopeId) {
+          // 保留舊畫面，等新來源的影片 seek / 圖片載入完成後再顯示。
+          if (!heldFrame && r.renders && r.canvas.parentElement) {
+            const rect = r.canvas.getBoundingClientRect(), parent = r.canvas.parentElement.getBoundingClientRect();
+            const hold = document.createElement('canvas');
+            hold.width = r.canvas.width; hold.height = r.canvas.height;
+            hold.getContext('2d')?.drawImage(r.canvas, 0, 0);
+            Object.assign(hold.style, { position: 'absolute', left: `${rect.left - parent.left}px`, top: `${rect.top - parent.top}px`,
+              width: `${rect.width}px`, height: `${rect.height}px`, maxWidth: 'none', maxHeight: 'none', zIndex: '1', pointerEvents: 'none' });
+            r.canvas.parentElement.appendChild(hold);
+            heldFrame = hold;
+          }
+          clock = null; lastSet = NaN; idle = null; stopAudioPreview(); lastScopeId = scope.id;
+        }
         let t = take ? scope.time : useSession.getState().time;
         if (useSession.getState().playing) {
           // 剛開始播放，或時間被別的地方改了（拖播放頭、Home / End…）→ 重新對準
@@ -212,6 +223,7 @@ export function Preview() {
           // 畫完才知道東西都準備好了沒：準備好了才記下來，下一圈同樣的狀態就不重畫
           const k = still ? r.settledKey() : null;
           idle = k == null ? null : { sig: sigOf(st, rt, k), renders: r.renders };
+          if (heldFrame && (rPlaying ? r.settledKey() != null : k != null)) { heldFrame.remove(); heldFrame = null; }
         }
         syncAudioPreview(take ? { ...take, media: st.media, modules: st.modules } : st, t, useSession.getState().playing, useLayout.getState().scrubAudio);
         // 閒置時預先編譯 shader，播放時第一次遇到特效才不會卡
@@ -222,6 +234,7 @@ export function Preview() {
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf);
+      heldFrame?.remove();
       r.pauseAll();
       stopAudioPreview();
       setRenderer(null);
@@ -437,7 +450,6 @@ function SubjectOverlay({ W, H }: { W: number; H: number }) {
 /** 框選目標：在預覽上拖一個框 → 在目前這一格加錨點（Esc 取消） */
 function BoxPickLayer({ W, H }: { W: number; H: number }) {
   const clipId = useBoxPick((s) => s.clipId);
-  const mode = useBoxPick((s) => s.mode);
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   useEffect(() => {
     if (!clipId) return;
@@ -455,19 +467,6 @@ function BoxPickLayer({ W, H }: { W: number; H: number }) {
     const local = useSession.getState().time - c.start;
     const box = frameRectToBox(c, m, local, frameAspect(), [d.x0, d.y0], [d.x1, d.y1]);
     if (!box) return;
-    if (mode === 'lead') {
-      const source = anchorTime(c, m, local, modules);
-      stopBoxPick();
-      // 這支影片還沒分析過：要先整支分析（可能要一下子）
-      if (!sampledNow.has(m.id)) toast($t('分析素材中…'));
-      void leadFromBox(m, source, box).then((lead) => {
-        if (lead) {
-          useAutoEdit.getState().set({ lead });
-          toast($t('已指定主角'));
-        } else toast($t('這裡找不到臉'), 'error');
-      }).catch(() => toast($t('這裡找不到臉'), 'error'));
-      return;
-    }
     const prev = c.subject?.kind === 'box' ? c.subject.anchors : [];
     st.updateClip(c.id, { subject: { kind: 'box', anchors: putAnchor(prev, { t: anchorTime(c, m, local, modules), box }) } });
     stopBoxPick();
@@ -495,7 +494,7 @@ function BoxPickLayer({ W, H }: { W: number; H: number }) {
       }}
     >
       {drag && <div className="box-pick-rect" style={{ left: Math.min(drag.x0, drag.x1) * W, top: Math.min(drag.y0, drag.y1) * H, width: Math.abs(drag.x1 - drag.x0) * W, height: Math.abs(drag.y1 - drag.y0) * H }} />}
-      <div className="face-status">{$t(mode === 'lead' ? '指定主角' : '框選目標')}</div>
+      <div className="face-status">{$t('框選目標')}</div>
     </div>
   );
 }

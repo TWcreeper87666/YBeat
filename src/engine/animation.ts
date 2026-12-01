@@ -153,10 +153,28 @@ export function animLayers(item: AnimItem, t: number, beatTime: number, aspect =
   });
 }
 
+const nearestGridBeat = (grid: number[], t: number) => grid.reduce((a, b) => Math.abs(b - t) < Math.abs(a - t) ? b : a);
+
 export function snapAnimBeats(item: AnimItem, grid: number[]): AnimItem {
   if (!item.beatTimes?.length || !grid.length) return item;
-  const nearest = (t: number) => grid.reduce((a, b) => Math.abs(b - t) < Math.abs(a - t) ? b : a);
-  return { ...item, beatTimes: item.beatTimes.map((b) => Math.max(0, nearest(item.start + b) - item.start)) };
+  return { ...item, beatTimes: item.beatTimes.map((b) => Math.max(0, nearestGridBeat(grid, item.start + b) - item.start)) };
+}
+
+/** 音樂格線是否涵蓋動畫每一拍。沒有格線時不提示。 */
+export function animBeatsAligned(item: AnimItem, grid: number[]): boolean {
+  return !grid.length || !!item.beatTimes?.length && item.beatTimes.every((b) =>
+    grid.some((t) => Math.abs(t - item.start - b) <= 1 / 60 + 1e-6));
+}
+
+/** 保留拍數，開頭與每一拍重新放在音樂格線上。 */
+export function alignAnimBeats(item: AnimItem, grid: number[]): AnimItem {
+  if (!grid.length) return item;
+  const n = Math.max(1, (item.beatTimes?.length ?? Math.round(item.duration / .5) + 1) - 1);
+  const first = nearestGridBeat(grid, item.start);
+  const index = grid.indexOf(first);
+  const step = grid.length > 1 ? grid[grid.length - 1] - grid[grid.length - 2] : .5;
+  const points = Array.from({ length: n + 1 }, (_, i) => grid[index + i] ?? grid[grid.length - 1] + (index + i - grid.length + 1) * step);
+  return { ...item, start: first, duration: points[n] - first, beatTimes: points.map((t) => t - first) };
 }
 
 const ease = (name: string): Keyframe['ease'] => name === 'hold' ? 'hold'

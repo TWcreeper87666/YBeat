@@ -75,7 +75,7 @@ export function audioSignal(
     srcs.push({ media: m, src: audioSourceTime(a, t - a.start), gain: a.volume, rate, local: t - a.start, clip: a });
   }
   for (const c of s.clips) {
-    if (t < c.start || t >= c.start + c.duration || (c.link && s.linked.has(c.link)) || s.tracks.video[c.track]?.muted) continue;
+    if (t < c.start || t >= c.start + c.duration || c.muted || (c.link && s.linked.has(c.link)) || s.tracks.video[c.track]?.muted) continue;
     if (f && !f.video?.includes(c.track)) continue;
     const m = s.media.get(c.mediaId);
     if (!m?.peaks || m.missing || m.kind !== 'video') continue;

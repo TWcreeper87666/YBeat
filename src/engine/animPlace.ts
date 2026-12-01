@@ -5,7 +5,7 @@ import { comboClipFx, mediaUsable, uid, useStore, type Clip, type ClipFx, type M
 import { matteAt, MATTE_SIZE } from './matte';
 import { popFraming, scoreMatte } from './subjectPop';
 import { usePrefs } from '../prefs';
-import { animTemplate, type AnimItem, type AnimSlot } from './animation';
+import { alignAnimBeats, animTemplate, type AnimItem, type AnimSlot } from './animation';
 import { POP_VARIANTS, type PopVariant } from './subjectPop';
 import { comboBeats, comboItem, isCombo } from './animCombos';
 import { triggerBeats } from './trigger';
@@ -22,11 +22,57 @@ function beatLenAt(t: number): number {
   return Math.max(0.05, g[i] - g[i - 1]);
 }
 
-/** 拖曳中的預覽長度（組合動畫照它自己的拍數，其他 4 拍） */
-export const animDropDur = (source?: string) => beatLenAt(useSession.getState().time) * (isCombo(source) ? comboBeats(source) : 4);
-
 /** 範本 / 我的動畫要用幾拍 */
 const beatsOf = (item: AnimItem) => Math.max(1, Math.ceil(Math.max(...item.layers.map((l) => l.toBeat), 1) - 1e-6));
+
+const presetOf = (source: string) => source.startsWith('my:') ? usePrefs.getState().animPresets.find((p) => `my:${p.id}` === source) : undefined;
+
+/** 動畫要用幾拍（我的動畫照它的圖層、組合照它自己的拍數，範本 4 拍） */
+function animBeats(source: string): number {
+  const preset = presetOf(source);
+  return preset ? beatsOf(preset.item) : isCombo(source) ? comboBeats(source) : 4;
+}
+
+/**
+ * 放在 time 時的開頭與長度（拖曳中的預覽和放下共用）。
+ * snap = 開頭吸附到最近的一拍；離節拍格線超過半拍（格線外）就不吸
+ */
+export function animSpan(source: string, time: number, snap = true): { start: number; duration: number; beats: number; beat: number } {
+  const grid = snap ? triggerBeats(1) : [];
+  const near = grid.length ? grid.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a), grid[0]) : time;
+  const start = Math.max(0, snapFrame(Math.abs(near - time) <= beatLenAt(near) / 2 + 1e-6 ? near : time));
+  const beat = beatLenAt(start), beats = animBeats(source);
+  return { start, duration: beats * beat, beats, beat };
+}
+
+/** 拖曳中的預覽長度（還沒有游標位置時用播放頭） */
+export const animDropDur = (source: string) => animSpan(source, useSession.getState().time).duration;
+
+export function alignSelectedAnims(ids: string[]) {
+  const grid = triggerBeats(1);
+  if (!grid.length) return;
+  const s = useStore.getState();
+  const patches: Record<string, Partial<AnimItem>> = {};
+  for (const a of s.anims) if (ids.includes(a.id) && !s.tracks.video[a.track]?.locked) {
+    const next = alignAnimBeats(a, grid);
+    patches[`anim:${a.id}`] = { start: next.start, duration: next.duration, beatTimes: next.beatTimes };
+  }
+  if (Object.keys(patches).length) s.patchItems(patches);
+}
+
+/** 拖曳預覽與實際放置共用軌道判斷。 */
+export function animDropTrack(track: number, start: number, duration: number): { track: number; overwrite: boolean } {
+  const s = useStore.getState(), end = start + duration;
+  const overlaps = (x: { track: number; start: number; duration: number }, tr: number) =>
+    x.track === tr && x.start < end - 1e-6 && x.start + x.duration > start + 1e-6;
+  if (!s.tracks.video[track]?.locked && s.anims.some((a) => overlaps(a, track))) return { track, overwrite: true };
+  const covering = s.clips.filter((c) => !c.text && start + 1e-3 >= c.start && start + 1e-3 < c.start + c.duration &&
+    mediaUsable(s.media.find((m) => m.id === c.mediaId)));
+  const under = covering.filter((c) => c.track <= track).sort((a, b) => b.track - a.track)[0] ?? covering[0];
+  let tr = Math.max(track, under ? under.track + 1 : track);
+  while (tr < s.tracks.video.length && (s.clips.some((c) => overlaps(c, tr)) || s.anims.some((a) => overlaps(a, tr)) || s.tracks.video[tr]?.locked)) tr++;
+  return { track: tr, overwrite: false };
+}
 
 /**
  * 在時間軸 time 放一個動畫（source = 範本種類，或 'my:<id>'）。
@@ -36,19 +82,16 @@ const beatsOf = (item: AnimItem) => Math.max(1, Math.ceil(Math.max(...item.layer
 export function placeAnim(source: string, track: number, time: number): string | null {
   const built = buildAnim(source, track, time);
   if (!built) return null;
-  const { item, under } = built;
-  const s = useStore.getState();
+  const { item } = built;
   const { start, duration, id } = item;
-  const end = start + duration;
-  // 軌道：底下的片段在同一條軌 / 這條軌這段時間有東西 → 往上找空軌，沒有就新增
-  const busy = (tr: number) => [...s.clips, ...s.anims].some((x) => x.track === tr && x.start < end - 1e-6 && x.start + x.duration > start + 1e-6);
-  let tr = Math.max(track, under ? under.track + 1 : track);
-  while (tr < s.tracks.video.length && (busy(tr) || s.tracks.video[tr]?.locked)) tr++;
+  const dest = animDropTrack(track, start, duration);
+  let tr = dest.track;
   if (tr >= useStore.getState().tracks.video.length) {
     useStore.getState().addTrack('video', useStore.getState().tracks.video.length);
     tr = useStore.getState().tracks.video.length - 1;
   }
   useStore.getState().addAnim({ ...item, track: tr });
+  if (dest.overwrite) useStore.getState().resolveTimelineDrop([`anim:${id}`], 'overwrite');
   useStore.getState().select({ type: 'anim', id });
   return id;
 }
@@ -72,16 +115,11 @@ export function subjectCenter(media: Media, sourceTime: number, f: { w: number; 
  */
 export function buildAnim(source: string, track: number, time: number, snap = true, opts?: { center?: { cx: number; cy: number } }): { item: AnimItem; under?: Clip } | null {
   const s = useStore.getState();
-  const grid = triggerBeats(1);
-  const snapT = snap && grid.length ? grid.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a), grid[0]) : time;
-  const start = Math.max(0, snapFrame(snapT));
-  const beat = beatLenAt(start);
-  const preset = source.startsWith('my:') ? usePrefs.getState().animPresets.find((p) => `my:${p.id}` === source) : undefined;
+  const preset = presetOf(source);
   const variant = (preset ? null : (POP_VARIANTS as string[]).includes(source) ? source : null) as PopVariant | null;
   const combo = !preset && isCombo(source) ? source : null;
   if (!preset && !variant && !combo) return null;
-  const nBeats = preset ? beatsOf(preset.item) : combo ? comboBeats(combo) : 4;
-  const duration = nBeats * beat;
+  const { start, duration, beats: nBeats, beat } = animSpan(source, time, snap);
   const end = start + duration;
 
   // 底下的片段：同一時間、在別的影片軌上（放在它上面）

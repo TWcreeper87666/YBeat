@@ -1,5 +1,5 @@
 import { useSession } from '../../sessionStore';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { blocksOf } from '../../engine/takes';
 import { confirmDialog } from '../uiStore';
 import { Activity, ArrowLeftRight, Magnet, ArrowRightLeft, ChevronDown, Dices, Eye, EyeOff, Film, Gauge, LayoutPanelLeft, Music, Plus, Redo2, Scissors, Sparkles, Undo2, Wand2 } from 'lucide-react';
@@ -7,7 +7,7 @@ import { $t, displayName } from '../../i18n';
 import { makeClip, projectDuration, uid, useStore } from '../../store';
 import { snapFrame } from '../../engine/rulerTicks';
 import { setScrubbing } from '../../engine/audio';
-import { songSource, useAutoEditRun, zoneTime } from '../../engine/autoEditApply';
+import { generateAutoEdit, songSource, useAutoEditRun, zoneTime } from '../../engine/autoEditApply';
 import { snapActive } from '../snapKey';
 import { openTake, useAutoEdit } from '../../engine/autoEditSettings';
 import { applySettings, applyZones, editBoard, ensurePrep, loadBoardMusic, setBoardVisible, useAeBoardEdit } from '../../engine/aeBoardEdit';
@@ -21,7 +21,7 @@ import { TimelineFrame } from '../tl/TimelineFrame';
 import { addZone } from '../AeZones';
 import { currentZones } from '../../engine/autoEditApply';
 import { readRowHeights, rowDefaults, ROW_KEY } from './trackLayout';
-import { useTakeScope } from '../takeScope';
+import { setTakeScope, useTakeScope } from '../takeScope';
 
 type Label = { id: string; name: string; icon: React.ReactNode; roll?: 'cuts' | 'shots' | 'fx' | 'tr' };
 const I = 13;
@@ -50,11 +50,11 @@ export function AeBoardPanel() {
   const run = useAutoEditRun();
   const mainTime = useSession((s) => s.time), playing = useSession((s) => s.playing);
   const scope = useTakeScope();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const id = visible && take && takeExists ? take.id : null;
-    useTakeScope.setState((s) => ({ id, time: id !== s.id ? 0 : s.time }));
-    return () => useTakeScope.setState({ id: null });
+    setTakeScope(id, useStore.getState().clips);
   }, [visible, take?.id, takeExists]);
+  useLayoutEffect(() => () => setTakeScope(null, useStore.getState().clips), []);
   const time = scope.id === take?.id ? scope.time : mainTime;
   const clips = useStore((s) => s.clips);
   const [view, setView] = useState<[number, number]>([0, 32]);
@@ -80,8 +80,12 @@ export function AeBoardPanel() {
   // 波形 / 樂段先出來；準備（素材分析）分開跑，不要等音樂分析（它卡住時編排永遠出不來）
   useEffect(() => { if (visible) { void loadBoardMusic(); void ensurePrep(); } }, [visible, take, song, media]);
   const labelPx = useLayout((s) => s.aebLabelPx);
-  useEffect(() => {
-    if (data) setView([0, Math.min(data.n, 32)]);
+  useLayoutEffect(() => {
+    if (data) {
+      const sp = Math.min(data.n, 32);
+      const left = Math.max(0, Math.min(data.n - sp, head - sp / 2));
+      setView([left, left + sp]);
+    }
   }, [data?.song.mediaId, data?.song.a, data?.song.b, data?.n]);
   // 滑鼠按著（拖東西）的時候播放頭跑出畫面不跟著捲（跟主時間軸一樣）
   useEffect(() => {
@@ -96,7 +100,7 @@ export function AeBoardPanel() {
   viewRef.current = view;
   // 只在播放頭動了 / 開始播放 / 分頁打開時跟著捲；改了編排（data 換新）不捲，不然拖完方塊畫面會被拉回播放頭
   const followed = useRef<{ time: number; playing: boolean; visible: boolean } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const [v0, v1] = viewRef.current, sp = v1 - v0;
     if (!visible || !data) return;
     const prev = followed.current;
@@ -166,12 +170,10 @@ export function AeBoardPanel() {
     changeView([left, left + nextSpan]);
   };
   const takes = useAutoEdit((s) => s.takes);
-  // 版本：切換正在編輯哪一版；沒有片段指向的版本可以再放到時間軸 / 刪除
+  // 版本：切換正在編輯哪一版、放到時間軸、刪除（時間軸上的片段一起移除）
   const versionMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const all = useStore.getState().clips;
     openMenu(r.left, r.bottom + 2, takes.map((t) => {
-      const used = all.some((c) => c.nest === t.id);
       return { label: t.name, checked: t.id === take?.id, submenu: [
         { label: $t('編輯'), action: () => openTake(t.id) },
         { label: $t('放到時間軸'), action: () => {
@@ -179,8 +181,19 @@ export function AeBoardPanel() {
           useStore.setState((x) => ({ clips: [...x.clips, makeClip({ mediaId: '', nest: t.id, name: t.name, start: at, duration: t.duration, track: 0, in: 0 })] }));
         } },
         { separator: true as const },
-        { label: $t('刪除'), danger: true, disabled: used, action: async () => {
-          if (!await confirmDialog({ title: $t('刪除這一版？'), message: t.name, ok: $t('刪除'), danger: true })) return;
+        { label: $t('刪除'), danger: true, action: async () => {
+          // 時間軸上指向這一版的片段一起移除
+          const blocks = useStore.getState().clips.filter((c) => c.nest === t.id);
+          if (!await confirmDialog({ title: $t('刪除這一版？'), danger: true, ok: $t('刪除'),
+            message: blocks.length ? `${t.name} · ${$t('時間軸上的片段會一起移除（{0}）', blocks.length)}` : t.name })) return;
+          if (blocks.length) {
+            const ids = new Set(blocks.map((c) => c.id));
+            useStore.setState((x) => ({
+              clips: x.clips.filter((c) => !ids.has(c.id)),
+              selected: x.selected.filter((k) => !(k.startsWith('clip:') && ids.has(k.slice(5)))),
+              ...(x.selection?.type === 'clip' && ids.has(x.selection.id) ? { selection: null } : {}),
+            }));
+          }
           const st = useAutoEdit.getState();
           st.set({ takes: st.takes.filter((x) => x.id !== t.id), ...(st.lastTake?.id === t.id ? { lastTake: null } : {}) });
         } },
@@ -188,6 +201,7 @@ export function AeBoardPanel() {
     }));
   };
   const toolbar = <>
+        <button className="tbtn" disabled={run.running} onClick={() => void generateAutoEdit(false)} title={$t('產生一版自動剪輯')}><Plus size={14} /> <span className="tb-lbl">{$t('新增')}</span></button>
         <button className="tbtn" disabled={!takes.length} onClick={versionMenu}>{take ? takes.find((t) => t.id === take.id)?.name ?? $t('版本') : $t('版本')} <ChevronDown size={11} /></button>
         <span className="sep" />
         <button className="tbtn" disabled={!canUndo} onClick={undo} title={$t('復原 (Ctrl+Z)')}><Undo2 size={15} /></button>
@@ -197,14 +211,6 @@ export function AeBoardPanel() {
         <button className={`tbtn ${magnet ? 'on' : ''}`} onClick={() => useSession.getState().setSnap(!magnet)} title={$t('磁吸對齊 (N)')}>
           <Magnet size={14} /> <span className="tb-lbl">{$t('磁吸')}</span></button>
 
-        <button className="tbtn" onClick={() => reroll('auto')}><Dices size={14} /> <span className="tb-lbl">{$t('重抽')}</span></button>
-        <button className="tbtn" title={$t('重抽選項')} onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          openMenu(r.left, r.bottom, [
-            { label: $t('重抽自動的'), action: () => reroll('auto') },
-            { label: $t('全部重抽'), action: () => reroll('all') },
-          ]);
-        }}><ChevronDown size={11} /></button>
         {plan && <span className="aeb-stat">
           {$t('鏡頭')} {plan.shots.length} · {$t('平均')} {(n / Math.max(1, plan.shots.length)).toFixed(1)} {$t('拍')}
         </span>}
@@ -215,7 +221,7 @@ export function AeBoardPanel() {
         <button className="tbtn" onClick={() => changeView([0, n])} title={$t('整首符合視窗 (\\)')}><ArrowLeftRight size={14} /> <span className="tb-lbl">{$t('符合')}</span></button>
       </>;
   return <div className="aeb-panel" tabIndex={0}>
-    {!data && !preparing ? <div className="aeb-empty">{run.running ? run.label : $t('還沒產生')}</div> : <>
+    {!takeExists || (!data && !preparing) ? <div className="aeb-empty">{!run.running && $t('還沒產生')}</div> : <>
       {data && board && plan ? <BoardRows data={data} board={board} plan={plan} view={view} width={width} snap={snap}
         selection={selection} select={select} takeStart={takeStart} heights={heights} render={(contents) =>
         <TimelineFrame id="ae-board" className="aeb-frame" contentClassName="ae-segs-drop"

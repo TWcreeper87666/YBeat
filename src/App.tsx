@@ -11,6 +11,7 @@ import { AnimPanel } from './ui/AnimPanel';
 import { isTextField, modalOpen } from './ui/focus';
 import { MaskPanel } from './ui/MaskPanel';
 import { navEdge, navItem, navRow } from './ui/trackNav';
+import { LIST, type ItemType, type AnyItem } from './engine/itemTypes';
 import { copyTransition, cutTransitions, navTransition, navTransitionEdge, navTransitionRow, pasteTransition, removeTransitions, selectAllTransitions, trSelRange } from './ui/trSelect';
 import { CodePanel } from './ui/CodePanel';
 import { AiPanel } from './ui/AiPanel';
@@ -749,8 +750,8 @@ function selRange(): { a: number; b: number } | null {
   const items = s.selected
     .map((k) => {
       const i = k.indexOf(':');
-      const type = k.slice(0, i) as 'clip' | 'effect' | 'audio';
-      const list = type === 'clip' ? s.clips : type === 'effect' ? s.effects : s.audios;
+      const type = k.slice(0, i) as ItemType;
+      const list = LIST[type] ? s[LIST[type]] as AnyItem[] : [];
       return list.find((x) => x.id === k.slice(i + 1));
     })
     .filter((x): x is NonNullable<typeof x> => !!x);

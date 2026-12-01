@@ -432,7 +432,7 @@ function centerResize(c0: Crop, dx: number, dy: number, edge: Edge, k: number | 
 }
 
 /** 拖框內 = 移動、拖把手 = 調大小（Alt = 從中心）（k = 鎖定的比例）、雙擊 = 回到整個畫面（鎖比例時 = 最大的框）；框內點一下（沒拖）= 播放 / 暫停 */
-function CropBox({ crop, set, k, onStart, onClick }: { crop: Crop; set: (c: Crop) => void; k: number | null; onStart: () => void; onClick: () => void }) {
+export function CropBox({ crop, set, k, onStart, onClick }: { crop: Crop; set: (c: Crop) => void; k: number | null; onStart: () => void; onClick: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const down = (e: React.PointerEvent, edge: Edge | null) => {
     if (e.button !== 0) return;

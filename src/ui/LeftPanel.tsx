@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
-import { attachedAudioIds, keyOf, uid, usedMediaIds, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { attachedAudioIds, keyOf, uid, usedMediaIds, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
 import { allTakes } from '../engine/takes';
 import { mediaUseCount } from '../engine/itemTypes';
 import { fxLevel } from '../engine/tracks';
@@ -1107,6 +1107,8 @@ function ClipInspector({ id }: { id: string }) {
   const modules = useStore((s) => s.modules);
   // 連結的音訊也要訂閱：只改音訊（音量、保持音調…）時片段本身沒變，不訂閱的話面板不會重畫
   const linkedAudio = useStore((s) => (clip?.link ? s.audios.find((a) => a.link === clip.link) : undefined));
+  const linkedMedia = useStore((s) => s.media.find((m) => m.id === linkedAudio?.mediaId));
+  const linkedChannels = useSourceChannels(linkedMedia && !linkedMedia.missing ? linkedMedia.url : undefined);
   if (!clip) return null;
   const { updateClip } = useStore.getState();
   const host = clipHost(clip.id)!;
@@ -1296,38 +1298,13 @@ function ClipInspector({ id }: { id: string }) {
     });
   }
   const la = linkedAudio;
-  if (isVideo && la) {
-    // 連結的音訊跟影片是一體的：音量 / 淡入淡出直接在這裡調
-    const { updateAudio } = useStore.getState();
-    sections.push({
-      id: 'sound',
-      title: $t('聲音'),
-      rows: [
-        { label: $t('音量'), node: <DragNumber variant="text" value={la.volume} min={0} max={1} step={0.01} display={100} suffix="%" def={1} onChange={(v) => updateAudio(la.id, { volume: v })} /> },
-        { label: $t('淡入'), node: <DragNumber variant="text" value={la.fadeIn} min={0} max={Math.min(10, la.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(la.id, { fadeIn: v })} /> },
-        { label: $t('淡出'), node: <DragNumber variant="text" value={la.fadeOut} min={0} max={Math.min(10, la.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(la.id, { fadeOut: v })} /> },
-        { label: $t('保持音調'), node: <PitchSwitch v={la.keepPitch !== false} on={(v) => updateAudio(la.id, { keepPitch: v })} /> },
-        {
-          label: '',
-          node: (
-            <>
-              <button className="btn small-h" onClick={() => openAudioEditor(la.id)}>
-                <AudioLines size={12} /> {$t('編輯音訊')}
-              </button>
-              <button className="btn small-h" onClick={() => useStore.getState().unlinkSelected()} title={$t('把聲音分開成獨立的音訊片段')}>
-                <Unlink size={12} /> {$t('取消影音連結')}
-              </button>
-            </>
-          ),
-        },
-      ],
-    });
-  } else if (isVideo && media?.hasAudio && !clip.audioSplit) {
+  if (!la && isVideo && media?.hasAudio && !clip.audioSplit) {
     const ok = plainSpeed(clip, new Map(modules.map((m) => [m.id, m]))) !== null;
     sections.push({
       id: 'sound',
       title: $t('聲音'),
       rows: [
+        { label: $t('靜音'), node: <Switch v={!!clip.muted} on={(v) => updateClip(clip.id, { muted: v || undefined })} /> },
         { label: $t('音量'), node: <DragNumber variant="text" value={clip.volume} min={0} max={1} step={0.01} display={100} suffix="%" def={1} onChange={(v) => updateClip(clip.id, { volume: v })} /> },
         { label: $t('保持音調'), node: <PitchSwitch v={clip.keepPitch !== false} on={(v) => updateClip(clip.id, { keepPitch: v })} /> },
         ...(!ok ? [{ label: '', node: <span className="muted small">{$t('目前的時間重映射不播放原音')}</span> }] : []),
@@ -1337,7 +1314,8 @@ function ClipInspector({ id }: { id: string }) {
 
   sections.push(...clipFxSections(clip, modules, local));
   return (
-    <EffectControls
+    <div className="clip-inspector">
+      <EffectControls
       host={host}
       sections={sections}
       extra={<AddClipFx clipId={clip.id} />}
@@ -1350,7 +1328,10 @@ function ClipInspector({ id }: { id: string }) {
           onRename={(n) => useStore.getState().renameItem('clip', clip.id, n)}
         />
       }
-    />
+      />
+      {isVideo && la && <EffectControls host={audioHost(la.id)!} sections={[audioSoundSection(la, linkedChannels, false, true)]}
+        title={<Title kind="k-audio" label={$t('聲音')} name={la.name ?? linkedMedia?.name ?? $t('（素材遺失）')} />} />}
+    </div>
   );
 }
 
@@ -2130,6 +2111,46 @@ function openAudioEditor(audioId: string) {
   openEditorWindow();
 }
 
+/** 音訊與影片連結原音共用欄位；關鍵影格一律由音訊 host 寫回音訊項目。 */
+function audioSoundSection(a: AudioClip, srcChannels: number, beats: boolean, linked = false, bpm?: number, time = useSession.getState().time): Section {
+  const { updateAudio } = useStore.getState();
+  const local = Math.max(0, Math.min(a.duration, time - a.start));
+  const at = (ch: AudioChannel, base: number) => (a.keys?.[ch]?.length ? evalKeys(a.keys[ch]!, local) : base);
+  const channels: Channel[] = [
+    { id: 'volume', label: $t('音量'), value: at('volume', a.volume), keys: a.keys?.volume ?? [], def: 1, min: 0, max: 1, step: 0.01, display: 100, suffix: '%' },
+    ...(twoChannelOut(a.channels, srcChannels)
+      ? ([['volL', $t('左聲道'), a.volL], ['volR', $t('右聲道'), a.volR]] as const).map(([ch, label, v]): Channel => (
+        { id: ch, label, value: at(ch, v ?? 1), keys: a.keys?.[ch] ?? [], def: 1, min: 0, max: 2, step: 0.01, display: 100, suffix: '%' }))
+      : [{ id: 'pan', label: $t('平衡'), value: at('pan', a.pan ?? 0), keys: a.keys?.pan ?? [], def: 0, min: -1, max: 1, step: 0.01, display: 100 }]),
+  ];
+  return { id: 'sound', title: $t('聲音'), channels, rows: [
+    { label: $t('靜音'), node: <Switch v={!!a.muted} on={(v) => updateAudio(a.id, { muted: v || undefined })} /> },
+    { label: $t('音調'), node: <DragNumber variant="text" value={a.pitch ?? 0} min={-24} max={24} step={0.1} suffix={$t('半音')} def={0} onChange={(v) => updateAudio(a.id, { pitch: v })} /> },
+    { label: $t('淡入'), node: <DragNumber variant="text" value={a.fadeIn} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(a.id, { fadeIn: v })} /> },
+    { label: $t('淡出'), node: <DragNumber variant="text" value={a.fadeOut} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(a.id, { fadeOut: v })} /> },
+    ...(!linked ? [{ label: $t('速率'), node: <DragNumber variant="text" value={a.rate ?? 1} min={0.1} max={4} step={0.01} suffix="×" def={1} onChange={(v) => { const duration = Math.min(a.duration * ((a.rate ?? 1) / v), maxDurFor('audio', a)); updateAudio(a.id, { rate: v, duration, keys: scaleKeyMap(a.keys, duration / a.duration) }); }} /> }] : []),
+    { label: $t('保持音調'), node: <PitchSwitch v={a.keepPitch !== false} on={(v) => updateAudio(a.id, { keepPitch: v })} /> },
+    { label: $t('聲道'), node: <select className="select" value={a.channels ?? 'stereo'} onChange={(e) => {
+      const v = e.target.value as NonNullable<typeof a.channels> | 'stereo';
+      updateAudio(a.id, { channels: v === 'stereo' ? undefined : v });
+    }}>
+      <option value="stereo">{$t('立體聲')}</option>
+      <option value="left">{$t('左')}</option>
+      <option value="right">{$t('右')}</option>
+      <option value="swap">{$t('左右交換')}</option>
+      <option value="mono">{$t('單聲道')}</option>
+    </select> },
+    ...(beats ? [
+      { label: $t('節拍格線'), node: <Switch v={a.beats !== false} on={(v) => updateAudio(a.id, { beats: v ? undefined : false })} /> },
+      ...(a.beats !== false && bpm ? [{ label: 'BPM', node: <span className="muted">{bpm.toFixed(1)}</span> }] : []),
+    ] : []),
+    ...(linked ? [{ label: '', node: <>
+      <button className="btn small-h" onClick={() => openAudioEditor(a.id)}><AudioLines size={12} /> {$t('編輯音訊')}</button>
+      <button className="btn small-h" onClick={() => useStore.getState().unlinkSelected()} title={$t('把聲音分開成獨立的音訊片段')}><Unlink size={12} /> {$t('取消影音連結')}</button>
+    </> }] : []),
+  ] };
+}
+
 function AudioInspector({ id }: { id: string }) {
   useBeatVersion();
   const a = useStore((s) => s.audios.find((c) => c.id === id));
@@ -2138,41 +2159,11 @@ function AudioInspector({ id }: { id: string }) {
   const time = useSession((s) => s.time);
   const srcChannels = useSourceChannels(media && !media.missing ? media.url : undefined);
   if (!a) return null;
-  const { updateAudio } = useStore.getState();
   const bpm = mediaBeats(media)?.bpm;
-  const host = audioHost(id)!;
-  const local = Math.max(0, Math.min(a.duration, time - a.start));
-  const at = (ch: AudioChannel, base: number) => (a.keys?.[ch]?.length ? evalKeys(a.keys[ch]!, local) : base);
-  // 輸出兩個聲道 → 左 / 右聲道各自的音量；只有一個聲道 → 平衡
-  const channels: Channel[] = [
-    { id: 'volume', label: $t('音量'), value: at('volume', a.volume), keys: a.keys?.volume ?? [], def: 1, min: 0, max: 1, step: 0.01, display: 100, suffix: '%' },
-    ...(twoChannelOut(a.channels, srcChannels)
-      ? ([['volL', $t('左聲道'), a.volL], ['volR', $t('右聲道'), a.volR]] as const).map(([ch, label, v]): Channel => (
-        { id: ch, label, value: at(ch, v ?? 1), keys: a.keys?.[ch] ?? [], def: 1, min: 0, max: 2, step: 0.01, display: 100, suffix: '%' }))
-      : [{ id: 'pan', label: $t('平衡'), value: at('pan', a.pan ?? 0), keys: a.keys?.pan ?? [], def: 0, min: -1, max: 1, step: 0.01, display: 100 }]),
-  ];
-  return (
-    <EffectControls host={host}
-      title={<Title kind="k-audio" label={$t('音訊')} name={a.name ?? media?.name ?? $t('（素材遺失）')} onRename={(n) => useStore.getState().renameItem('audio', a.id, n)} />}
-      sections={[{ id: 'info', title: $t('資訊'), rows: infoRows(a, media ?? undefined) }, { id: 'sound', title: $t('聲音'), channels, rows: [
-        { label: $t('音調'), node: <DragNumber variant="text" value={a.pitch ?? 0} min={-24} max={24} step={0.1} suffix={$t('半音')} def={0} onChange={(v) => updateAudio(id, { pitch: v })} /> },
-        { label: $t('淡入'), node: <DragNumber variant="text" value={a.fadeIn} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(id, { fadeIn: v })} /> },
-        { label: $t('淡出'), node: <DragNumber variant="text" value={a.fadeOut} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(id, { fadeOut: v })} /> },
-        { label: $t('速率'), node: <DragNumber variant="text" value={a.rate ?? 1} min={0.1} max={4} step={0.01} suffix="×" def={1} onChange={(v) => { const duration = Math.min(a.duration * ((a.rate ?? 1) / v), maxDurFor('audio', a)); updateAudio(id, { rate: v, duration, keys: scaleKeyMap(a.keys, duration / a.duration) }); }} /> },
-        { label: $t('保持音調'), node: <PitchSwitch v={a.keepPitch !== false} on={(v) => updateAudio(id, { keepPitch: v })} /> },
-        { label: $t('聲道'), node: <Seg className="small-seg" value={a.channels ?? 'stereo'} on={(v) => updateAudio(id, { channels: v === 'stereo' ? undefined : v })} opts={[
-          { v: 'stereo', label: $t('立體聲') }, { v: 'left', label: $t('左') }, { v: 'right', label: $t('右') }, { v: 'swap', label: $t('對調') }, { v: 'mono', label: $t('單聲道') },
-        ] as const} /> },
-        // 節拍格線的來源（連結在影片上的原音不提供）
-        ...(attached
-          ? []
-          : [
-              { label: $t('節拍格線'), node: <Switch v={a.beats !== false} on={(v) => updateAudio(id, { beats: v ? undefined : false })} /> },
-              ...(a.beats !== false && bpm ? [{ label: 'BPM', node: <span className="muted">{bpm.toFixed(1)}</span> }] : []),
-            ]),
-      ] }]}
-    />
-  );
+  return <EffectControls host={audioHost(id)!}
+    title={<Title kind="k-audio" label={$t('音訊')} name={a.name ?? media?.name ?? $t('（素材遺失）')} onRename={(n) => useStore.getState().renameItem('audio', a.id, n)} />}
+    sections={[{ id: 'info', title: $t('資訊'), rows: infoRows(a, media ?? undefined) }, audioSoundSection(a, srcChannels, !attached, false, bpm, time)]}
+  />;
 }
 
 function useMediaProbe(m: Media | undefined) {

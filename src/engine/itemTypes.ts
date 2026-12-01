@@ -47,6 +47,7 @@ export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: 
       };
     },
     validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'video'); ctx.time(v, path, ['in']);
+      if (v.muted !== undefined && v.muted !== true) throw new Error(`${path}.muted`);
       if (!v.text) ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`);
       ctx.moduleRef(v.remap, `${path}.remap`);
       for (const key of ['transitionIn', 'transitionOut']) if (v[key]) ctx.moduleRef(v[key], `${path}.${key}`);
@@ -67,7 +68,7 @@ export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: 
     list: 'audios', kind: 'audio', mediaRefs: (a) => [a.mediaId], moduleRefs: () => [],
     relinkMedia: (a, from, to) => a.mediaId === from ? { ...a, mediaId: to } : a,
     relinkModule: (a) => a,
-    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'audio'); ctx.time(v, path, ['in']); ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`); },
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'audio'); ctx.time(v, path, ['in']); ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`); if (v.muted !== undefined && v.muted !== true) throw new Error(`${path}.muted`); },
   },
   anim: {
     list: 'anims', kind: 'video',

@@ -1,8 +1,9 @@
 import { useSession } from '../sessionStore';
 import { snapFrame } from '../engine/rulerTicks';
 import { snapActive } from './snapKey';
-import { addAnimLayerFx, animDropDur, placeAnim, setAnimSlot } from '../engine/animPlace';
+import { addAnimLayerFx, animDropDur, animDropTrack, animSpan, placeAnim, setAnimSlot } from '../engine/animPlace';
 import { stopLibraryPreview } from './SourcePanel';
+import { openLeadDialog } from './LeadDialog';
 import { $t, displayName } from '../i18n';
 import type React from 'react';
 import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
@@ -83,6 +84,10 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const s = useStore.getState();
   const clipEl = els.find((e) => e.dataset.key?.startsWith('clip:'));
   const clip = clipEl ? s.clips.find((c) => c.id === clipEl.dataset.key!.slice(5)) : undefined;
+  if (payload.kind === 'media' && els.some((e) => e.classList?.contains('ae-lead-drop'))) {
+    const m = s.media.find((x) => x.id === payload.id);
+    return mediaUsable(m) && m.kind !== 'audio' ? { kind: 'aeLead', mediaId: m.id } : null;
+  }
 
   // 拖到自動剪輯分頁：音訊（或拖到「音樂」卡片上的影片）= 換歌；影片 / 圖片 = 加入指定片段
   if ((payload.kind === 'media' || payload.kind === 'mediaBatch') && els.some((e) => e.classList?.contains('ae-segs-drop'))) {
@@ -282,7 +287,12 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     return { kind: 'lane', lane, idx, time, duration: info.dur, label: info.label, overlap: { fit, replaceId } };
   }
   // 動畫：照游標位置（放下時會吸附到拍、放到底下片段的上面那條空軌，不在這條軌上找空位）
-  if (payload.kind === 'anim') return { kind: 'lane', lane, idx, time, duration: info.dur, label: info.label };
+  if (payload.kind === 'anim') {
+    const span = animSpan(payload.id, time);
+    const dest = animDropTrack(idx, span.start, span.duration);
+    return { kind: 'lane', lane, idx: dest.track, time: span.start, duration: span.duration, label: info.label,
+      ...(dest.overwrite ? { overlap: { fit: null } } : {}) };
+  }
   // 同一軌不能重疊：放到最近的空位；圖片 / 色板 / 文字放進空隙時縮短到剛好填滿
   const flexible = payload.kind === 'text';
   const fit = flexible ? fitInGap(spansOf(s), `${lane}:${idx}`, time, info.dur) : { start: fitStart(spansOf(s), `${lane}:${idx}`, time, info.dur), duration: info.dur };
@@ -325,6 +335,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     }
     return;
   }
+  if (target.kind === 'aeLead') { openLeadDialog(target.mediaId); return; }
   if (target.kind === 'animSlot') {
     if (payload.kind === 'media') setAnimSlot(target.animId, target.slotId, payload.id);
     else if (payload.kind === 'color') {
@@ -334,7 +345,11 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     return;
   }
   if (payload.kind === 'anim') {
-    if (target.kind === 'lane' && !placeAnim(payload.id, target.idx, target.time)) toast($t('這裡不能放'), 'error');
+    if (target.kind === 'lane') {
+      beginHistoryTransaction();
+      try { if (!placeAnim(payload.id, target.idx, target.time)) toast($t('這裡不能放'), 'error'); }
+      finally { endHistoryTransaction(true); }
+    }
     return;
   }
   if (target.kind === 'aeSong') {

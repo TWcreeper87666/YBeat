@@ -31,7 +31,8 @@ import { projectRestored } from '../engine/project';
 import { rememberScroll, savedScroll } from './timelineView';
 import { revealMedia, useDock } from './Dock';
 import { panScroll } from './middlePan';
-import { aeRowOf, removeClipsFromAutoEdit, revealInAutoEdit } from './AeSegments';
+import { alignSelectedAnims } from '../engine/animPlace';
+import { animBeatsAligned } from '../engine/animation';
 import { takeById } from '../engine/takes';
 import { expandBlock } from '../engine/takeExpand';
 import { LabelSplit } from './tl/TimelineFrame';
@@ -45,7 +46,7 @@ import { clickTrack, moveRows, moveRowsToEnd, parseRowKey, rowKey, useTrackSel, 
 import { closeSource } from './SourcePanel';
 import { beatLead, beatSnapPoints, fitToBeats, getBeats, splitAtBeats, useBeats } from './beatGrid';
 import { beatSource } from '../engine/beats';
-import { startLeadPick, useSubjectStatus } from './subjectUi';
+import { useSubjectStatus } from './subjectUi';
 import { sourceTime, tracking } from '../engine/follow';
 import { faceDone, useFaces } from '../engine/face';
 import { boxCoverage, useBoxTracks } from '../engine/boxTrack';
@@ -219,6 +220,18 @@ function movePreview(key: string) {
   const moving = useMovePreview((s) => s.moving.has(key));
   const affected = useMovePreview((s) => s.affected[key]);
   return { moving, affected };
+}
+/** 動畫卡拖到這個方塊上（覆蓋）：被蓋到的範圍。只訂閱算好的字串，拖曳中其他片段不用重畫 */
+function animDropAffected(item: { track: number; start: number; duration: number }, pps: number) {
+  const span = useDrag((s) => {
+    const d = s.drag, t = d?.target;
+    if (d?.payload.kind !== 'anim' || t?.kind !== 'lane' || !t.overlap || t.idx !== item.track) return '';
+    const left = Math.max(item.start, t.time), right = Math.min(item.start + item.duration, t.time + t.duration);
+    return right > left ? `${left - item.start}:${right - left}` : '';
+  });
+  if (!span) return null;
+  const [l, w] = span.split(':').map(Number);
+  return { left: l * pps, width: w * pps };
 }
 
 /** 按住 Ctrl / Alt / Shift 時讓把手和游標有不同樣子 */
@@ -906,23 +919,25 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     items.push({ label: $t('在素材分頁顯示'), action: () => revealMedia(media.id) });
     items.push({ label: mediaUsable(media) ? $t('替換素材…') : $t('重新連結素材…'), action: () => relinkWithPicker(media.id) });
   }
-  // 自動剪輯素材清單：選取的片段用到的範圍從清單扣掉 / 跳到清單那一列
-  const autoEditRow = type === 'clip' && aeRowOf(it as Clip);
-  if (type === 'clip' && (autoEditRow || media?.kind === 'video' || media?.kind === 'image')) items.push({ separator: true });
-  if (autoEditRow) {
-    const clips = sel.filter((x) => x.type === 'clip').map(({ id }) => st.clips.find((c) => c.id === id)).filter((c): c is Clip => !!c && !!aeRowOf(c));
-    items.push(
-      { label: $t('在自動剪輯清單顯示'), action: () => revealInAutoEdit(it as Clip) },
-      { label: clips.length > 1 ? $t('從自動剪輯素材移除（{0}）', clips.length) : $t('從自動剪輯素材移除'), action: () => { if (removeClipsFromAutoEdit(clips.length ? clips : [it as Clip])) toast($t('已從自動剪輯素材移除')); } },
-    );
-  }
-  if (type === 'clip' && (media?.kind === 'video' || media?.kind === 'image')) {
-    items.push({ label: $t('指定主角'), action: () => startLeadPick(it.id) });
-  }
+  const sound = sel.flatMap<{ type: 'audio' | 'clip'; id: string; muted?: true }>(({ type: t, id }) => {
+    if (t === 'audio') { const a = st.audios.find((x) => x.id === id); return a ? [{ type: 'audio' as const, id, muted: a.muted }] : []; }
+    if (t !== 'clip') return [];
+    const c = st.clips.find((x) => x.id === id);
+    const m = c && st.media.find((x) => x.id === c.mediaId);
+    if (!c || !m?.hasAudio) return [];
+    const linked = linkedAudioOf(st, c);
+    return linked ? [{ type: 'audio' as const, id: linked.id, muted: linked.muted }] : !c.audioSplit ? [{ type: 'clip' as const, id, muted: c.muted }] : [];
+  });
+  if (sound.length) items.push({ label: $t(sound.every((x) => x.muted) ? '取消靜音' : '靜音'), action: () => {
+    const muted = sound.every((x) => x.muted) ? undefined : true;
+    useStore.getState().patchItems(Object.fromEntries(sound.map((x) => [`${x.type}:${x.id}`, { muted }])));
+  } });
   // 動畫：複製 / 貼上圖片列表（多選 = 貼到所有選取的動畫）
   if (type === 'anim') {
     const ids = useStore.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
     items.push({ separator: true }, ...imageMenu(ids.length ? ids : [it.id]));
+    if (triggerBeats(1).length && ids.some((id) => { const a = st.anims.find((x) => x.id === id); return a && !animBeatsAligned(a, triggerBeats(1)); }))
+      items.push({ label: $t('對齊音樂節拍'), action: () => alignSelectedAnims(ids) });
   }
   items.push(
     { separator: true },
@@ -1188,8 +1203,8 @@ const NestView = React.memo(function NestView({ c, pps, sel }: { c: Clip; pps: n
       onContextMenu={(e) => itemMenu(e, 'clip', c)}
     >
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'clip', c, 'l', true)} />
-      {!take && <TriangleAlert size={12} className="warn-ico" />}
-      <Wand2 size={11} className="link-ico" />
+      {!take && <JumpBadge type="clip" item={c} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
+      <JumpBadge type="clip" item={c} section="info" title={$t('巢狀片段')} className="icon"><Wand2 size={11} /></JumpBadge>
       {c.locked && <LockBadge type="clip" item={c} />}
       <span className="clip-name" title={`${name} · ${c.duration.toFixed(2)}s`}>{name}</span>
       <div className="handle r" onPointerDown={(e) => resizeItem(e, 'clip', c, 'r', true, take ? take.duration : Infinity)} />
@@ -1200,6 +1215,7 @@ const NestView = React.memo(function NestView({ c, pps, sel }: { c: Clip; pps: n
 const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel, remapName, drop, dropThumb }: ClipViewProps) {
   const key = keyOf('clip', c.id);
   const preview = movePreview(key);
+  const dropAffected = animDropAffected(c, pps);
   const opCls = useOpCls(key);
   const isText = !!c.text;
   const ok = isText || mediaUsable(m);
@@ -1209,12 +1225,12 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
   return (
     <div
       data-key={key}
-      className={`clip ${c.locked ? 'locked' : ''} ${c.duration * pps < NARROW ? 'narrow' : ''} ${la ? 'av' : ''} ${isText ? 'textclip' : ''} ${sel ? 'sel' : ''} ${ok && !(drop === 'relink' && dropThumb) ? '' : 'missing'} ${drop ? 'drop-hint' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected ? 'move-affected' : ''} ${opCls}`}
+      className={`clip ${c.locked ? 'locked' : ''} ${c.duration * pps < NARROW ? 'narrow' : ''} ${la ? 'av' : ''} ${isText ? 'textclip' : ''} ${sel ? 'sel' : ''} ${ok && !(drop === 'relink' && dropThumb) ? '' : 'missing'} ${drop ? 'drop-hint' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected || dropAffected ? 'move-affected' : ''} ${opCls}`}
       style={{
         left: c.start * pps,
         width: Math.max(1, c.duration * pps),
         '--x': `${c.start * pps}px`, '--w': `${Math.max(1, c.duration * pps)}px`,
-        '--overlap-left': `${preview.affected?.left ?? 0}px`, '--overlap-width': `${preview.affected?.width ?? 0}px`,
+        '--overlap-left': `${(preview.affected ?? dropAffected)?.left ?? 0}px`, '--overlap-width': `${(preview.affected ?? dropAffected)?.width ?? 0}px`,
         backgroundImage: relinkGhost ? dropThumb : !isText && ok && m!.thumb ? `url(${m!.thumb})` : undefined,
       } as React.CSSProperties}
       title={ok ? undefined : $t('素材遺失：把素材拖到這裡、或右鍵「重新連結素材…」')}
@@ -1223,11 +1239,11 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       onContextMenu={(e) => itemMenu(e, 'clip', c, m)}
     >
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'clip', c, 'l', m?.kind === 'video')} />
-      {isText && <span className="text-ico">T</span>}
-      {!ok && <TriangleAlert size={12} className="warn-ico" />}
+      {isText && <JumpBadge type="clip" item={c} section="text" title={$t('文字')} className="icon text-ico">T</JumpBadge>}
+      {!ok && <JumpBadge type="clip" item={c} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
       {ok && !isText && m && <ClipBars clip={c} media={m} width={c.duration * pps} />}
-      {c.link && <Link2 size={11} className="link-ico" />}
-      {c.group && <Group size={11} className="link-ico" />}
+      {c.link && <JumpBadge type="clip" item={c} section="info" title={$t('連結')} className="icon"><Link2 size={11} /></JumpBadge>}
+      {c.group && <JumpBadge type="clip" item={c} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
       {c.locked && <LockBadge type="clip" item={c} />}
       <span className="clip-name" title={`${name} · ${c.duration.toFixed(2)}s`}>{name}</span>
       {(remapName || +sp.toFixed(2) !== 1) && <JumpBadge type="clip" item={c} section="speed" title={`${remapName ?? $t('變速')} · ${+sp.toFixed(2)}×`}><Gauge size={10} /></JumpBadge>}
@@ -1237,16 +1253,12 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       {drop === 'effect' && <span className="badge replace-tag"><Plus size={10} /> {$t('片段特效')}</span>}
       {drop === 'mask' && <span className="badge replace-tag"><Plus size={10} /> {$t('片段遮罩')}</span>}
       <OpBadge k={key} />
-      {ok && !isText && m!.hasAudio && m!.kind === 'video' && (la ? la.volume === 0 : c.volume === 0 && !c.audioSplit) && (
-        <span className="badge click" title={$t('取消靜音')}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => { e.stopPropagation(); const st = useStore.getState(); if (la) st.updateAudio(la.id, { volume: 1 }); else st.updateClip(c.id, { volume: 1 }); }}>
-          <VolumeX size={10} />
-        </span>
+      {ok && !isText && m!.hasAudio && m!.kind === 'video' && (la ? la.muted : c.muted && !c.audioSplit) && (
+        <JumpBadge type="clip" item={c} section="sound" title={$t('靜音')}><VolumeX size={10} /></JumpBadge>
       )}
       {la && (
         <div className="av-strip" title={$t('連結的音訊（右鍵「取消影音連結」可以分開成獨立的音訊片段）')}>
-          {ok && <Waveform media={m!} inT={la.in} dur={audioSourceEnd(la) - la.in} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} />}
+          {ok && <Waveform media={m!} inT={la.in} dur={audioSourceEnd(la) - la.in} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} muted={!!la.muted} />}
           {la.fadeIn > 0 && <div className="fade in" style={{ width: la.fadeIn * pps }} />}
           {la.fadeOut > 0 && <div className="fade out" style={{ width: la.fadeOut * pps }} />}
         </div>
@@ -1316,8 +1328,8 @@ const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, mar
     >
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'effect', f, 'l', false)} />
       {marks && marks.split(',').map((m) => <i key={m} className="fx-trig" style={{ left: Number(m) * pps }} />)}
-      {f.trigger && (tr ? <ArrowRightLeft size={10} className="link-ico" /> : <Repeat size={10} className="link-ico" />)}
-      {f.group && <Group size={11} className="link-ico" />}
+      {f.trigger && <JumpBadge type="effect" item={f} section="trigger" title={$t('觸發')} className="icon">{tr ? <ArrowRightLeft size={10} /> : <Repeat size={10} />}</JumpBadge>}
+      {f.group && <JumpBadge type="effect" item={f} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
       {f.locked && <LockBadge type="effect" item={f} />}
       <span className="clip-name" title={`${name} · ${f.duration.toFixed(2)}s`}>{name}</span>
       {!!f.stack?.length && <JumpBadge type="effect" item={f} section={`sfx.${f.stack![0].id}`} title={$t('另外疊加 {0} 個特效', f.stack.length)}><Layers size={10} /> {f.stack.length}</JumpBadge>}
@@ -1335,15 +1347,18 @@ const animLabel = (a: AnimItem) => a.name ?? templateName(a.presetId) ?? $t('動
 const AnimView = React.memo(function AnimView({ a, pps, sel, missing }: { a: AnimItem; pps: number; sel: boolean; missing: boolean }) {
   const key = keyOf('anim', a.id);
   const preview = movePreview(key);
+  const dropAffected = animDropAffected(a, pps);
   const opCls = useOpCls(key);
+  const grid = triggerBeats(1);
   return <div data-key={key}
-    className={`fxitem animblock ${a.locked ? 'locked' : ''} ${sel ? 'sel' : ''} ${missing ? 'missing' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected ? 'move-affected' : ''} ${opCls}`}
-    style={{ left: a.start * pps, width: Math.max(1, a.duration * pps), '--x': `${a.start * pps}px`, '--w': `${Math.max(1, a.duration * pps)}px` } as React.CSSProperties}
+    className={`fxitem animblock ${a.locked ? 'locked' : ''} ${sel ? 'sel' : ''} ${missing ? 'missing' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected || dropAffected ? 'move-affected' : ''} ${opCls}`}
+    style={{ left: a.start * pps, width: Math.max(1, a.duration * pps), '--x': `${a.start * pps}px`, '--w': `${Math.max(1, a.duration * pps)}px`, '--overlap-left': `${(preview.affected ?? dropAffected)?.left ?? 0}px`, '--overlap-width': `${(preview.affected ?? dropAffected)?.width ?? 0}px` } as React.CSSProperties}
     onPointerDown={(e) => itemPointerDown(e, 'anim', a)} onDoubleClick={() => openItemEditor('anim', a.id)} onContextMenu={(e) => itemMenu(e, 'anim', a)}>
     <div className="handle l" onPointerDown={(e) => resizeItem(e, 'anim', a, 'l', false)} />
     {a.locked && <LockBadge type="anim" item={a} />}
     <span className="clip-name" title={animLabel(a)}>{animLabel(a)}</span>
-    {missing && <span className="badge" title={$t('缺少素材')}><TriangleAlert size={10} /></span>}
+    {missing && <JumpBadge type="anim" item={a} section="slots" title={$t('缺少素材')}><TriangleAlert size={10} /></JumpBadge>}
+    {!!grid.length && !animBeatsAligned(a, grid) && <JumpBadge type="anim" item={a} section="beat-align" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
     <OpBadge k={key} />
     <div className="handle r" onPointerDown={(e) => resizeItem(e, 'anim', a, 'r', false)} />
   </div>;
@@ -1372,16 +1387,17 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       onDoubleClick={() => openItemEditor('audio', a.id)}
       onContextMenu={(e) => itemMenu(e, 'audio', a, m)}
     >
-      {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} />}
+      {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} muted={!!a.muted} />}
+      {a.muted && <JumpBadge type="audio" item={a} section="sound" title={$t('靜音')}><VolumeX size={10} /></JumpBadge>}
       {ok && <AudioBeats a={a} pps={pps} />}
-      {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
+      {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} section="sound" title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
       <OpBadge k={key} />
       {a.fadeIn > 0 && <div className="fade in" style={{ width: a.fadeIn * pps }} />}
       {a.fadeOut > 0 && <div className="fade out" style={{ width: a.fadeOut * pps }} />}
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'audio', a, 'l', true)} />
-      {!ok && <TriangleAlert size={12} className="warn-ico" />}
-      {a.link && <Link2 size={11} className="link-ico" />}
-      {a.group && <Group size={11} className="link-ico" />}
+      {!ok && <JumpBadge type="audio" item={a} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
+      {a.link && <JumpBadge type="audio" item={a} section="info" title={$t('連結')} className="icon"><Link2 size={11} /></JumpBadge>}
+      {a.group && <JumpBadge type="audio" item={a} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
       {a.locked && <LockBadge type="audio" item={a} />}
       <span className="clip-name" title={`${label} · ${a.duration.toFixed(2)}s`}>{ok ? label : $t('遺失：{0}', label)}</span>
       <div className="handle r" onPointerDown={(e) => resizeItem(e, 'audio', a, 'r', true, audioMaxEnd(a, ok ? m : undefined))} />
@@ -1993,6 +2009,11 @@ export function Timeline() {
 
   /** 特效軌的層級分隔：上一列是特效、這一列是影片時畫一條線，提示特效只作用到線以下 */
   const fxBoundary = (i: number) => !!rows[i - 1] && rows[i].kind !== 'audio' && rows[i - 1].kind !== 'audio' && rows[i].kind !== rows[i - 1].kind;
+  const newAnimRow = drag?.payload.kind === 'anim' && drag.target?.kind === 'lane' && drag.target.idx === tracks.video.length
+    ? <div className="tl-row tlf-flow-row video" style={{ height: TRACK_H.video }}>
+      <div className="tl-label tlf-flow-label">{$t('影片 {0}', tracks.video.length + 1)}</div>
+      <div className="lane tlf-flow-cell">{ghostFor('video', tracks.video.length)}</div>
+    </div> : null;
 
   return (
     <div
@@ -2018,6 +2039,7 @@ export function Timeline() {
             <Ruler end={end} pps={pps} onPointerDown={stableScrub} />
           </div>
 
+          {useSession.getState().upperAt === 'top' && newAnimRow}
           {rows.map(({ kind, idx }, i) => {
             const st = tracks[kind][idx];
             const h = rowH(tracks, kind, idx);
@@ -2083,6 +2105,7 @@ export function Timeline() {
             );
           })}
 
+          {useSession.getState().upperAt === 'bottom' && newAnimRow}
           <div className="tl-row tlf-flow-row add-row">
             <div className="tl-label tlf-flow-label add">
               <button className="add-main" title={$t('新增軌道（可一次新增多條）')} onClick={(e) => openAddTrack(e.clientX, e.clientY - 200, 'video', null)}><Plus size={14} /> {$t('新增軌道')}</button>
@@ -2188,7 +2211,7 @@ const gainAt = (g: Gain | undefined, local: number) => {
   return g.volume * Math.min(1, Math.max(0, f));
 };
 
-function Waveform({ media, inT, dur, width, gain }: { media: Media; inT: number; dur: number; width: number; gain?: Gain }) {
+function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Media; inT: number; dur: number; width: number; gain?: Gain; muted?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const theme = useResolvedTheme((s) => s.theme);
   const gv = gain?.volume, gi = gain?.fadeIn, go = gain?.fadeOut, gl = gain?.len;
@@ -2231,7 +2254,7 @@ function Waveform({ media, inT, dur, width, gain }: { media: Media; inT: number;
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media, inT, dur, width, gv, gi, go, gl, theme]);
-  return <canvas ref={ref} className="wave" />;
+  return <canvas ref={ref} className={`wave ${muted ? 'off' : ''}`} />;
 }
 
 const Ruler = React.memo(function Ruler({ end, pps, onPointerDown }: { end: number; pps: number; onPointerDown: (e: React.PointerEvent) => void }) {

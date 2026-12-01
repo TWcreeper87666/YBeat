@@ -357,6 +357,12 @@ const sameKey = (a: KeyRef, b: KeyRef) => a.ch === b.ch && a.id === b.id;
 function currentHost(): Host | null {
   const s = useStore.getState().selection;
   if (!s) return null;
+  const keySel = useKeySel.getState();
+  if (keySel.focus && keySel.owner?.startsWith('audio:') && s.type === 'clip') {
+    const clip = useStore.getState().clips.find((c) => c.id === s.id);
+    const audio = clip?.link && useStore.getState().audios.find((a) => a.link === clip.link);
+    if (audio && keySel.owner === `audio:${audio.id}`) return hostFor(keySel.owner);
+  }
   return hostFor(`${s.type}:${s.id}`);
 }
 
@@ -459,7 +465,9 @@ export function selectAllKeys(): boolean {
   const s = useStore.getState();
   const sel = s.selection!;
   const keys: KeyRef[] = [];
-  if (sel.type === 'clip') {
+  if (host.owner.startsWith('audio:') && sel.type === 'clip') {
+    keys.push(...hostKinds.audio.all(host.owner.slice(6)));
+  } else if (sel.type === 'clip') {
     const c = s.clips.find((x) => x.id === sel.id);
     for (const [ch, l] of Object.entries(c?.keys ?? {})) for (const k of l ?? []) keys.push({ ch, id: k.id });
     for (const f of c?.effects ?? []) for (const [ch, l] of Object.entries(f.keys ?? {})) for (const k of l) keys.push({ ch: cfxCh(f.id, ch), id: k.id });

@@ -199,10 +199,6 @@ export function AeInspector() {
       { label: $t('轉場'), node: <Seg value={zone.tr === undefined ? 'style' : zone.tr === null ? 'none' : 'only'}
         on={(v) => changeZone({ tr: v === 'style' ? undefined : v === 'none' ? null : zone.tr ?? [] })}
         opts={[{ v: 'style', label: $t('照風格') }, { v: 'none', label: $t('不用') }, { v: 'only', label: $t('指定') }]} /> },
-      ...(Array.isArray(zone.tr) ? [{ label: $t('指定轉場'), node: <SegToggles items={modules
-        .filter((m) => m.kind === 'transition').map((m) => ({ key: m.id, label: displayName(m.name),
-          v: zone.tr?.includes(m.id) ?? false, on: (on) => changeZone({ tr: on
-            ? [...(zone.tr ?? []), m.id] : zone.tr?.filter((id) => id !== m.id) }) }))} /> }] : []),
       { label: $t('轉場頻率'), node: num(Math.round((zone.trRate ?? st.params.transitionRate) * 100),
         (v) => changeZone({ trRate: v / 100 }), 100, '%') },
       { label: $t('風格特效量'), node: num(Math.round((zone.fxRate ?? 1) * 100),
@@ -231,6 +227,16 @@ export function AeInspector() {
       { label: $t('給 AI 的指示'), node: <textarea className="text-input" defaultValue={zone.prompt ?? ''}
         onBlur={(e) => changeZone({ prompt: e.currentTarget.value.trim() || undefined })} /> },
     ] });
+    if (Array.isArray(zone.tr)) {
+      const all = modules.filter((m) => m.kind === 'transition');
+      const setW = (ids: string[], v: number) => changeZone({ tr: v > 0
+        ? [...new Set([...(zone.tr ?? []), ...ids])] : (zone.tr ?? []).filter((id) => !ids.includes(id)) });
+      rows.push({ title: $t('指定轉場'), rows: [
+        { label: `${zone.tr.length}/${all.length}`, node: <><button className="link" onClick={() => setW(all.map((m) => m.id), 1)}>{$t('全選')}</button>
+          <button className="link" onClick={() => changeZone({ tr: [] })}>{$t('硬切')}</button></> },
+      ], extra: <TrWeights groups={moduleGroups('transition', all)} weight={(id) => zone.tr?.includes(id) ? 1 : 0}
+        setW={setW} switchesOnly /> });
+    }
   }
   if (pop || speed || overlay) {
     kind = pop ? $t('動畫') : speed ? $t('變速') : $t('特效層');
@@ -329,8 +335,8 @@ export function AeInspector() {
 }
 
 /** 轉場區塊的權重清單（跟風格的轉場一樣照分類收合；點名稱試看） */
-function TrWeights({ groups, weight, setW }: { groups: ReturnType<typeof moduleGroups>; weight: (id: string) => number; setW: (ids: string[], v: number) => void }) {
+function TrWeights({ groups, weight, setW, switchesOnly = false }: { groups: ReturnType<typeof moduleGroups>; weight: (id: string) => number; setW: (ids: string[], v: number) => void; switchesOnly?: boolean }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const toggle = (id: string) => setOpen((o) => { const n = new Set(o); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  return <WeightList groups={groups} weight={weight} setW={setW} open={open} toggle={toggle} onPick={previewModule} />;
+  return <WeightList groups={groups} weight={weight} setW={setW} open={open} toggle={toggle} onPick={previewModule} switchesOnly={switchesOnly} />;
 }

@@ -19,10 +19,10 @@ const TYPE_OF: Record<TrackKind, ItemType> = { video: 'clip', fx: 'effect', audi
 function itemsOn(s: S, row: Row): Ref[] {
   const type = TYPE_OF[row.kind];
   const attached = type === 'audio' ? attachedAudioIds(s) : null;
-  return (s[LIST[type]] as AnyItem[])
-    .filter((x) => x.track === row.idx && !attached?.has(x.id))
-    .sort((a, b) => a.start - b.start)
-    .map((it) => ({ type, it }));
+  return (row.kind === 'video' ? (['clip', 'anim'] as ItemType[]) : [type]).flatMap((t) =>
+    (s[LIST[t]] as AnyItem[]).filter((x) => x.track === row.idx && !attached?.has(x.id))
+      .map((it) => ({ type: t, it })))
+    .sort((a, b) => a.it.start - b.it.start);
 }
 
 function find(s: S, type: ItemType, id: string): AnyItem | undefined {
@@ -32,7 +32,7 @@ function find(s: S, type: ItemType, id: string): AnyItem | undefined {
 /** 目前操作的軌道：主選取所在的軌道 → 選中的軌道 → 最上面一條有東西的影片軌 */
 function currentRow(s: S): Row | null {
   const sel = s.selection;
-  if (sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio')) {
+  if (sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim')) {
     const it = find(s, sel.type, sel.id);
     if (it) return { kind: KIND_OF[sel.type], idx: it.track };
   }
@@ -65,7 +65,7 @@ function extendTo(r: Ref) {
 /** 目前「游標」在哪一個項目：延伸中 = focus，不然 = 主選取 */
 function cursor(s: S, list: Ref[]): number {
   const sel = s.selection;
-  const f = focus && s.selected.includes(keyOf(focus.type, focus.id)) ? focus : sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio') ? { type: sel.type, id: sel.id } : null;
+  const f = focus && s.selected.includes(keyOf(focus.type, focus.id)) ? focus : sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim') ? { type: sel.type, id: sel.id } : null;
   return f ? list.findIndex((r) => r.type === f.type && r.it.id === f.id) : -1;
 }
 

@@ -25,7 +25,6 @@ export function openSource(mediaId: string, range: [number, number] | null = nul
   useSource.setState({ mediaId, color: null, open: true, inspect: !range, range, label, crop: o.crop ?? null, autoplay: o.autoplay ?? true });
   useDock.getState().activatePanel('preview', true);
 }
-
 /** 在「預覽」面板試看顏色 */
 export function openColor(color: string) {
   stopPreviewFx();
@@ -271,7 +270,7 @@ function SourceView({ media, range, label, crop }: { media: Media; range: [numbe
             )}
           </div>
         )}
-        {media.kind === 'image' && <img src={media.url} alt={media.name} />}
+        {media.kind === 'image' && <img className="src-image" src={media.url} alt={media.name} />}
         {media.kind === 'audio' && (
           <>
             <audio ref={ref} src={media.url} loop preload="auto" />

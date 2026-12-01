@@ -7,6 +7,8 @@ import { openTake, useAutoEdit } from '../src/engine/autoEditSettings';
 import { buildTake, nestedAudios, putTake, takeById, withNestedAudios } from '../src/engine/takes';
 import { expandBlock } from '../src/engine/takeExpand';
 import { resetHistory, undo } from '../src/engine/history';
+import { useSession } from '../src/sessionStore';
+import { setTakeScope, useTakeScope } from '../src/ui/takeScope';
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
 const fx = (id: string, start: number, duration: number, track: number) => ({ id, moduleId: 'fx-flash', params: {}, start, duration, track } as unknown as FxItem);
@@ -38,6 +40,26 @@ assert.ok(takeById('t'));
 useStore.setState({ clips: [block], audios: [], effects: [], anims: [], tracks: { video: [{}], fx: [], audio: [{}] } });
 assert.equal(withNestedAudios(useStore.getState()).length, 1);
 console.log('PASS 混音 / 節拍看得到一塊裡的聲音');
+
+// 分頁播放頭：主播放頭落在巢狀片段時對應到該版；離開後各版保留自己的位置。
+{
+  const lower = makeClip({ id: 'lower', mediaId: '', nest: 't', start: 20, duration: 3, in: 1, track: 0 });
+  const upper = makeClip({ id: 'upper', mediaId: '', nest: 't', start: 20, duration: 3, in: 5, track: 2 });
+  useSession.setState({ time: 21 });
+  setTakeScope('t', [lower, upper]);
+  assert.equal(useTakeScope.getState().time, 6, '重疊時選最上層，使用 renderer 的 in + local 換算');
+  useTakeScope.getState().setTime(8);
+  setTakeScope(null, [lower, upper]);
+  assert.equal(useSession.getState().time, 21, '離開不更動主播放頭');
+  setTakeScope('other', []);
+  useTakeScope.getState().setTime(3);
+  setTakeScope('t', []);
+  assert.equal(useTakeScope.getState().time, 8, '回到原版恢復記住的時間');
+  setTakeScope('other', []);
+  assert.equal(useTakeScope.getState().time, 3, '另一版也保留自己的時間');
+  setTakeScope(null, []);
+  console.log('PASS 分頁播放頭對應最上層巢狀片段、各版記憶、主播放頭不變');
+}
 
 // 展開：從那一塊的軌道往下新增軌道，範圍外的切掉，那一版不動，一步復原
 resetHistory();

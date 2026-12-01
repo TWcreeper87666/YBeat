@@ -133,7 +133,7 @@ export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlan
   // 影片原音：只有一般變速（非倒放 / 非自訂重映射）的片段會帶聲音
   for (const c of s.clips) {
     const m = media.get(c.mediaId);
-    if (!m || m.missing || m.kind !== 'video' || !m.hasAudio || c.volume <= 0 || s.tracks.video[c.track]?.muted) continue;
+    if (!m || m.missing || m.kind !== 'video' || !m.hasAudio || c.muted || c.volume <= 0 || s.tracks.video[c.track]?.muted) continue;
     if (c.link && s.audios.some((a) => a.link === c.link)) continue; // 聲音由連結的音訊片段負責
     const speed = plainSpeed(c, modules);
     if (!speed) continue;
@@ -687,6 +687,7 @@ export async function mixdown(s: PlanInput, modules: Map<string, Module>, durati
 
 /** 音訊片段是否靜音：連結在影片上的音訊跟著影片軌的靜音，其他看音訊軌 */
 export function audioMuted(s: { tracks: Tracks; clips?: Clip[] }, a: AudioClip) {
+  if (a.muted) return true;
   const c = a.link ? s.clips?.find((x) => x.link === a.link) : undefined;
   if (c) return !!s.tracks.video[c.track]?.muted;
   return !!s.tracks.audio[a.track]?.muted;

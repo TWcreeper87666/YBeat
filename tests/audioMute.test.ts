@@ -1,0 +1,35 @@
+(globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+(globalThis as any).window = globalThis;
+import { strict as assert } from 'node:assert';
+import { audioPlan } from '../src/engine/audio';
+import { audioSignal } from '../src/engine/audioReact';
+import { nestedAudios } from '../src/engine/takes';
+import { validateProject } from '../src/engine/projectValidate';
+import { packProject } from '../src/engine/project';
+import { writePack, readPack } from '../src/engine/ybeatPack';
+import { makeAudio, makeClip, useStore, type Media } from '../src/store';
+
+const media: Media = { id: 'm', name: 'm', kind: 'video', url: 'test', thumb: '', width: 16, height: 9, duration: 2, hasAudio: true, peaks: new Float32Array(200).fill(.8), peaksPerSec: 100 };
+const audio = makeAudio({ id: 'a', mediaId: 'm', duration: 2, volume: .7, muted: true,
+  keys: { volume: [{ t: 0, v: 1 }, { t: 1, v: .5 }] } });
+const clip = makeClip({ id: 'c', mediaId: 'm', duration: 2, volume: .9, muted: true });
+const tracks = { video: [{}], fx: [{}], audio: [{}] };
+const state = { clips: [clip], audios: [audio], media: [media], tracks };
+assert.equal(audioPlan(state, new Map()).length, 0);
+assert.equal(audioSignal({ ...state, media: new Map([['m', media]]), linked: new Set() }, .5).level, 0);
+assert.equal(audioPlan({ ...state, clips: [], audios: [{ ...audio, muted: undefined }] }, new Map()).length, 1);
+assert.equal(nestedAudios(clip, { id: 'take', name: 'take', duration: 2, clips: [], effects: [], audios: [audio], anims: [], tracks }).length, 0);
+
+const saved = packProject({ ...useStore.getState(), ...state });
+assert.equal(saved.clips[0].muted, true);
+assert.equal(saved.audios[0].muted, true);
+assert.equal(validateProject(saved).audios[0].muted, true);
+
+void (async () => {
+  const blob = await writePack(saved, []);
+  const { manifest } = await readPack(blob);
+  const imported = validateProject(manifest.project);
+  assert.equal(imported.clips[0].muted, true);
+  assert.equal(imported.audios[0].muted, true);
+  console.log('PASS audio mute and project package');
+})().catch((e) => { console.error(e); process.exitCode = 1; });

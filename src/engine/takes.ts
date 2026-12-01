@@ -56,7 +56,7 @@ export function patchTake(id: string, fn: (t: AeTake) => AeTake) {
 
 /** 這一塊播放範圍裡的聲音（換成主時間軸時間，範圍外的切掉，套上片段的音量 / 軌道靜音） */
 export function nestedAudios(block: Clip, take: AeTake, mutedTrack = false): AudioClip[] {
-  if (mutedTrack || (block.volume ?? 1) <= 0) return [];
+  if (mutedTrack || block.muted || (block.volume ?? 1) <= 0) return [];
   const w0 = block.in, w1 = block.in + block.duration, off = block.start - block.in;
   const out: AudioClip[] = [];
   for (const a of take.audios) {

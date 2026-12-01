@@ -144,6 +144,7 @@ export interface Clip extends ItemBase {
   /** 關鍵影格（片段內時間） */
   keys: Keys;
   volume: number;
+  muted?: true;
   /** 整體播放速率（Ctrl+拖曳邊緣調整；一般變速模組會直接改它的 speed 參數） */
   rate: number;
   /** 文字 / 字幕片段（沒有素材，mediaId 為空字串） */
@@ -211,6 +212,7 @@ export interface AudioClip extends ItemBase {
   duration: number;
   in: number;
   volume: number;
+  muted?: true;
   fadeIn: number;
   fadeOut: number;
   /** 播放速率 */

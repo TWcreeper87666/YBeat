@@ -4,13 +4,11 @@
 import React, { useState } from 'react';
 import { $t } from '../i18n';
 import { mediaUsable, useStore } from '../store';
-import { patchAnimSlot } from '../engine/animPlace';
 import { LibFilter, LibToolbar, match } from './Library';
 import { useLayout } from './uiStore';
 
-export function AnimMediaPicker({ animId, slotId, onDone }: { animId: string; slotId: string; onDone: () => void }) {
+export function AnimMediaPicker({ current, onPick }: { current?: string; onPick: (mediaId: string) => void }) {
   const media = useStore((s) => s.media);
-  const current = useStore((s) => s.anims.find((a) => a.id === animId)?.slots.find((x) => x.id === slotId)?.mediaId);
   const view = useLayout((s) => s.libView.animMedia ?? 'grid');
   const cat = useLayout((s) => (s.libFilterOpen.animMedia ? s.modCat.animMedia ?? 'all' : 'all'));
   const setCat = (c: string) => useLayout.getState().set({ modCat: { ...useLayout.getState().modCat, animMedia: c } });
@@ -21,10 +19,6 @@ export function AnimMediaPicker({ animId, slotId, onDone }: { animId: string; sl
     count: id === 'all' ? usable.length : usable.filter((m) => m.kind === id).length,
   }));
   const list = usable.filter((m) => (cat === 'all' || m.kind === cat) && match(m.name, q));
-  const pick = (id: string) => {
-    patchAnimSlot(animId, slotId, { mediaId: id, sourceTime: 0 });
-    onDone();
-  };
   return (
     <div className="lib" onContextMenu={(e) => e.preventDefault()}>
       <LibToolbar id="animMedia" query={q} setQuery={setQ} filter={{ active: cat !== 'all', reset: () => setCat('all') }} />
@@ -33,7 +27,7 @@ export function AnimMediaPicker({ animId, slotId, onDone }: { animId: string; sl
         {list.length === 0 && <p className="muted small center">{usable.length ? $t('沒有符合的素材') : $t('還沒有素材')}</p>}
         <div className={view === 'grid' ? 'lib-grid' : 'lib-list'}>
           {list.map((m) => (
-            <div key={m.id} className={`lib-item ${current === m.id ? 'current' : ''}`} title={m.name} onClick={() => pick(m.id)}>
+            <div key={m.id} className={`lib-item ${current === m.id ? 'current' : ''}`} title={m.name} onClick={() => onPick(m.id)}>
               <div className={`lib-thumb ${m.kind}`} style={m.thumb ? { backgroundImage: `url(${m.thumb})` } : undefined}>
                 {view === 'grid' && m.kind === 'video' && <span className="dur">{m.duration.toFixed(1)}s</span>}
               </div>

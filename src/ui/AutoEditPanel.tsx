@@ -1,6 +1,6 @@
 import { useSession } from '../sessionStore';
 ﻿import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Pencil, RotateCcw, Save, Trash2, Wand2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Dices, ImagePlus, Pencil, RotateCcw, Save, Trash2, Wand2, X } from 'lucide-react';
 import { $t, displayName } from '../i18n';
 import { useStore } from '../store';
 import { useBeatVersion } from '../engine/beats';
@@ -17,6 +17,11 @@ import { useAeView, type AeTab } from './AeZones';
 import { CommitNumber } from './DragNumber';
 import { AeRangeDialog, SegList, useAeFocus } from './AeSegments';
 import { pausePreviews } from './SourcePanel';
+import { AnimMediaPicker } from './AnimMediaPicker';
+import { openPicker } from './Library';
+import { editBoard, useAeBoardEdit } from '../engine/aeBoardEdit';
+import { openMenu } from './uiStore';
+import { LeadDialog, openLeadDialog } from './LeadDialog';
 import { useDrag, usePreviewFx } from './uiStore';
 import { useDock } from './Dock';
 import { applySettings } from '../engine/aeBoardEdit';
@@ -55,10 +60,10 @@ export function moduleGroups(kind: 'transition' | 'effect', list: Module[]) {
 }
 
 /** 轉場權重（依分類收合）：0 = 不用、1 = 一般、3 = 常出現 */
-export function WeightList({ groups, weight: w, setW, open, toggle, onPick }: {
+export function WeightList({ groups, weight: w, setW, open, toggle, onPick, switchesOnly = false }: {
   groups: { id: string; label: string; items: { id: string; label: React.ReactNode }[] }[];
   weight: (id: string) => number; setW: (ids: string[], v: number) => void;
-  open: Set<string>; toggle: (id: string) => void; onPick: (id: string) => void;
+  open: Set<string>; toggle: (id: string) => void; onPick: (id: string) => void; switchesOnly?: boolean;
 }) {
   return (
     <>
@@ -79,7 +84,8 @@ export function WeightList({ groups, weight: w, setW, open, toggle, onPick }: {
                 {g.items.map((i) => (
                   <div key={i.id} className={'check' + (w(i.id) > 0 ? '' : ' ae-dim')}>
                     <button type="button" className="check-label ae-tr-jump" onClick={() => onPick(i.id)}>{i.label}</button>
-                    <CommitNumber value={w(i.id)} min={0} max={3} step={0.5} decimals={1} suffix="×" onCommit={(v) => setW([i.id], Math.round(v * 2) / 2)} />
+                    {switchesOnly ? <Switch v={w(i.id) > 0} on={(v) => setW([i.id], v ? 1 : 0)} />
+                      : <CommitNumber value={w(i.id)} min={0} max={3} step={0.5} decimals={1} suffix="×" onCommit={(v) => setW([i.id], Math.round(v * 2) / 2)} />}
                   </div>
                 ))}
               </div>
@@ -145,8 +151,14 @@ export function AutoEditPanel() {
   const mine = st.myStyles.find((x) => `my:${x.id}` === st.recipe);
 
   const dropOver = useDrag((x) => x.drag?.target?.kind === 'autoEdit');
+  const leadDropOver = useDrag((x) => x.drag?.target?.kind === 'aeLead');
   const run = useAutoEditRun();
   const canGo = !run.running && !!songSrc && using.length > 0;
+  const board = useAeBoardEdit((s) => s.board);
+  const hasTake = st.takes.some((t) => t.id === st.lastTake?.id);
+  const reroll = (all = false) => {
+    if (board && !useAutoEditRun.getState().running) void editBoard(board, all ? { all: true } : { cuts: true, shots: true, tr: true, fx: true });
+  };
   const knob = (label: string, node: React.ReactNode) => <label className="ae-knob"><span>{label}</span>{node}</label>;
   const pct = (v: number, on: (v: number) => void, max = 100) => <CommitNumber value={Math.round(v * 100)} min={0} max={max} step={5} decimals={0} suffix="%" onCommit={(x) => on(x / 100)} />;
   const beatsKnob = (i: number) => <CommitNumber value={p.beatsPerShot[i]} min={1} max={32} step={1} decimals={0} suffix={$t(' 拍')} onCommit={(v) => setLevel(i, Math.round(v))} />;
@@ -154,9 +166,13 @@ export function AutoEditPanel() {
   return (
     <div className={`auto-edit-panel ae-segs-drop ${dropOver ? 'drop-here' : ''}`}>
       <AeRangeDialog />
+      <LeadDialog />
       {/* 常用：產生、音樂與能量曲線、智慧挑選、素材、風格 */}
       <div className="ae-bar">
-        <button className="btn primary ae-go" disabled={!canGo} onClick={() => void generateAutoEdit(false)}><Wand2 size={15} />{$t('產生')}</button>
+        {hasTake ? <>
+          <button className="btn primary ae-go" disabled={run.running || !board} onClick={() => reroll()}><Dices size={15} />{$t('重抽自動的')}</button>
+          <button className="btn ae-go" disabled={run.running || !board} onClick={() => reroll(true)}><Dices size={15} />{$t('全部重抽')}</button>
+        </> : <button className="btn primary ae-go" disabled={!canGo} onClick={() => void generateAutoEdit(false)}><Wand2 size={15} />{$t('產生')}</button>}
       </div>
 
       {/* 寬的時候左右兩欄：左 = 音樂地圖（曲線、段落、分段）；右 = 分頁 */}
@@ -186,7 +202,14 @@ export function AutoEditPanel() {
               </div>
               <div className="ae-smart">
                 <Check v={st.analyze} on={(v) => set({ analyze: v })} title={$t('依運動量、畫質、有沒有人、原本的剪接點挑片段')}>{$t('分析影片內容')}</Check>
-                {st.lead && <div className="ae-seg ae-lead"><img src={st.lead.thumb} alt="" /><span className="ae-seg-name">{$t('主角')}</span><button className="ec-icon" title={$t('清除')} onClick={() => set({ lead: null })}><X size={13} /></button></div>}
+                <div className="ae-lead-wrap"><span className="ae-label">{$t('主角')}</span>
+                  <div className={`ae-lead-card ae-lead-drop lib-thumb ${leadDropOver ? 'drop-here' : ''}`} role="button" tabIndex={0}
+                    onClick={(e) => openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker onPick={(id) => { close(); openLeadDialog(id); }} />)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.currentTarget.click(); }}>
+                    {st.lead ? <><img src={st.lead.thumb} alt="" /><button className="ec-icon ae-lead-clear" title={$t('清除')} onClick={(e) => { e.stopPropagation(); set({ lead: null }); }}><X size={15} /></button></>
+                      : <span><ImagePlus size={26} />{$t('主角')}</span>}
+                  </div>
+                </div>
                 {st.lead && <Check v={!st.lead.mixed} on={(v) => { const { mixed: _, ...l } = st.lead!; set({ lead: v ? l : { ...l, mixed: true } }); }}>{$t('避開沒有主角的片段')}</Check>}
               </div>
               <SegList />
