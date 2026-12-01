@@ -26,6 +26,7 @@ export function ModuleCode({ module, onFork }: { module: Module; onFork?: (newId
         </button>
       )}
       {!module.builtin && <button className="btn small-h" onClick={() => openModuleEditor(module.id)}><Code2 size={12} /> {$t('編輯程式碼')}</button>}
+      {module.embedded && <button className="btn small-h" onClick={() => useStore.getState().addModuleToLibrary(module.id)}>{$t('加入素材庫')}</button>}
     </div>
   );
 }

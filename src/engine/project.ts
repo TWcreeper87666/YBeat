@@ -2,7 +2,7 @@ import { $t } from '../i18n';
 import { afterRelease, pointerHeld } from './pointerHold';
 import { create } from 'zustand';
 import { useSession } from '../sessionStore';
-import { DEFAULT_FORMAT, DEFAULT_TRACKS, makeAudio, projectModuleIds, makeClip, usedMediaIds, useStore, type Clip, type AnimItem, type Media } from '../store';
+import { DEFAULT_FORMAT, DEFAULT_TRACKS, makeAudio, projectModuleIds, makeClip, usedMediaIds, uid, useStore, type Clip, type AnimItem, type Media } from '../store';
 import type { Module } from '../modules/builtin';
 import { historyPath, resetHistory, settleHistory } from './history';
 import { clearDetachedMedia } from './detachedMedia';
@@ -13,7 +13,8 @@ import { pruneCaches } from './storageUsage';
 import { useAutoEdit } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
 import { validateProject } from './projectValidate';
-import { aeDocOf, docOf, emptyDoc, sameAeDoc, sameDoc, type AeDoc, type ProjectDoc } from './projectDoc';
+import { aeDocOf, docOf, embeddedModulesOf, emptyDoc, sameAeDoc, sameDoc, sameEmbeddedModules, type AeDoc, type ProjectDoc, type Timeline } from './projectDoc';
+import { ITEM_ORDER, ITEM_TYPES, LIST, type AnyItem } from './itemTypes';
 
 /** 專案自動存檔：素材檔案（Blob）與時間軸存在 IndexedDB，重新整理不會遺失 */
 
@@ -95,12 +96,19 @@ let saveTimer = 0;
 let started = false;
 
 /** 上次存檔時的專案內容（物件參照）：復原回這個狀態 = 跟存檔一樣，不用再存 */
-type StoreRefs = ProjectDoc;
-type SavedRefs = { doc: ProjectDoc; ae: AeDoc };
+type StoreRefs = ProjectDoc & { modules: Module[] };
+type SavedRefs = { doc: ProjectDoc; ae: AeDoc; modules: Module[] };
 let savedRefs: SavedRefs | null = null;
-export const refsOf = (s: StoreRefs): SavedRefs => ({ doc: docOf(s), ae: aeDocOf(useAutoEdit.getState()) });
-const sameStore = sameDoc;
-export const sameRefs = (a: SavedRefs, b: SavedRefs) => sameDoc(a.doc, b.doc) && sameAeDoc(a.ae, b.ae);
+export const refsOf = (s: StoreRefs): SavedRefs => ({ doc: docOf(s), ae: aeDocOf(useAutoEdit.getState()), modules: embeddedModulesOf(s.modules) });
+const sameStore = (a: StoreRefs, b: StoreRefs) => sameDoc(a, b) && sameEmbeddedModules(embeddedModulesOf(a.modules), embeddedModulesOf(b.modules));
+export const sameRefs = (a: SavedRefs, b: SavedRefs) => sameDoc(a.doc, b.doc) && sameAeDoc(a.ae, b.ae) && sameEmbeddedModules(a.modules, b.modules);
+
+export const projectModulesForSave = (s: StoreRefs, takes = useAutoEdit.getState().takes): Module[] => {
+  const used = projectModuleIds(s, takes);
+  return embeddedModulesOf(s.modules).filter((m) => used.has(m.id));
+};
+export const projectModulesForLoad = (library: Module[], saved: Module[] = []): Module[] =>
+  [...library.filter((m) => !m.embedded), ...saved.filter((m) => !m.builtin).map((m) => ({ ...m, embedded: true as const }))];
 
 async function save() {
   useSaveState.setState({ state: 'saving' });
@@ -113,6 +121,7 @@ async function save() {
     // 圖片的 thumb 就是 blob URL，重新載入時再產生
     media: s.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb })),
     autoEdit: autoEditPart(),
+    modules: projectModulesForSave(s),
   };
   try {
     await run('project', 'readwrite', (os) => os.put(data, 'current'));
@@ -208,11 +217,11 @@ async function loadProject() {
         const isAudio = (data.audios ?? []).some((a) => a.mediaId === c.mediaId);
         media.push({ id: c.mediaId, name: $t('未知素材'), kind: isAudio ? 'audio' : 'video', url: '', width: 1080, height: 1920, duration: c.duration, thumb: '', hasAudio: isAudio, missing: true });
       }
-      useStore.setState(docOf({ ...emptyDoc(), ...data, media,
+      useStore.setState({ ...docOf({ ...emptyDoc(), ...data, media,
         clips: (data.clips ?? []).map((c) => makeClip(c)), effects: data.effects ?? [],
         audios: (data.audios ?? []).map((a) => makeAudio(a)), anims: projectAnims(data),
         markers: data.markers ?? [], tracks: data.tracks ?? DEFAULT_TRACKS, format: data.format ?? DEFAULT_FORMAT,
-      }));
+      }), modules: projectModulesForLoad(useStore.getState().modules, data.modules) });
       resetProjectSession();
       setAutoEditPart(data.autoEdit, media);
     }
@@ -238,6 +247,7 @@ export async function newProject() {
   clearDetachedMedia();
   useStore.setState({
     ...emptyDoc(),
+    modules: projectModulesForLoad(useStore.getState().modules),
     selection: null, selected: [],
   });
   resetProjectSession();
@@ -259,6 +269,37 @@ export const packProject = (s: ReturnType<typeof useStore.getState>): Saved => {
     autoEdit: autoEditPart(),
   };
 };
+
+export function relinkProjectModule(project: Saved, from: string, to: string): Saved {
+  const relinkTimeline = <T extends Timeline>(timeline: T): T => {
+    const next = { ...timeline };
+    for (const type of ITEM_ORDER) {
+      const key = LIST[type];
+      (next as unknown as Record<string, AnyItem[]>)[key] = (timeline[key] as AnyItem[]).map((item) =>
+        (ITEM_TYPES[type].relinkModule as (item: AnyItem, from: string, to: string) => AnyItem)(item, from, to));
+    }
+    return next;
+  };
+  return { ...project, ...relinkTimeline(project as Timeline),
+    autoEdit: project.autoEdit ? { ...project.autoEdit, takes: project.autoEdit.takes?.map(relinkTimeline) } : undefined,
+  };
+}
+
+export function resolveImportedModules(project: Saved, library: Module[], makeId = () => uid()): { project: Saved; modules: Module[] } {
+  const modules: Module[] = [];
+  for (const m of project.modules ?? []) {
+    if (m.builtin) continue;
+    const existing = library.find((x) => x.id === m.id);
+    if (existing?.code === m.code && existing.kind === m.kind) continue;
+    let id = m.id;
+    if (existing) {
+      do { id = `${m.kind}-${makeId()}`; } while (library.some((x) => x.id === id) || modules.some((x) => x.id === id) || project.modules?.some((x) => x.id === id));
+      project = relinkProjectModule(project, m.id, id);
+    }
+    modules.push({ ...m, id, embedded: true });
+  }
+  return { project, modules: [...library.filter((m) => !m.embedded), ...modules] };
+}
 
 /** 可攜專案包：時間軸、模組及所有可用素材放進同一個檔案（格式見 ybeatPack.ts）。 */
 export async function exportProjectPack(onProgress?: PackProgress): Promise<Blob> {
@@ -288,6 +329,8 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
   catch (e) { throw new Error($t('專案欄位錯誤：{0}', e instanceof Error ? e.message : 'project')); }
   const ids = new Set(project.media.map((m) => m.id));
   if ([...pack.blobs.keys()].some((id) => !ids.has(id))) throw new Error($t('無效的專案包'));
+  const resolved = resolveImportedModules(project, useStore.getState().modules);
+  project = resolved.project;
   const decoded = pack.blobs;
   const media: Media[] = project.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: !decoded.has(m.id) }));
   const next = {
@@ -295,7 +338,7 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
       audios: project.audios.map(makeAudio), anims: projectAnims(project),
       markers: project.markers ?? [], format: project.format ?? DEFAULT_FORMAT }),
     // 專案包附的自訂模組補進 store；同 id 的保留使用者自己的
-    ...(project.modules?.length ? { modules: [...useStore.getState().modules, ...project.modules.filter((m) => !m.builtin && !useStore.getState().modules.some((x) => x.id === m.id))] } : {}),
+    modules: resolved.modules,
     selection: null, selected: [],
   };
   clearTimeout(saveTimer);

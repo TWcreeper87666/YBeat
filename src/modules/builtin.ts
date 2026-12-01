@@ -7,9 +7,12 @@ export interface Module {
   name: string;
   code: string;
   builtin?: boolean;
+  embedded?: true;
   /** 內建模組的版本：改了內建程式碼就 +1，舊存檔裡的同 id 程式碼會被新版取代 */
   rev?: number;
 }
+
+export const libraryModules = (modules: Module[]): Module[] => modules.filter((m) => !m.embedded);
 
 // ───────────────────────── 特效（GLSL）─────────────────────────
 // 寫一個 vec4 effect(vec2 uv)；可用：tex(uv)、u_progress(0→1)、u_local(秒)、

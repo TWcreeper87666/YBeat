@@ -5,7 +5,7 @@ import { $t, displayName } from './i18n';
 import { create } from 'zustand';
 import { useSession } from './sessionStore';
 import { persist } from 'zustand/middleware';
-import { BUILTIN_MODULES, NEW_MODULE_TEMPLATES, type Module, type ModuleKind } from './modules/builtin';
+import { BUILTIN_MODULES, NEW_MODULE_TEMPLATES, libraryModules, type Module, type ModuleKind } from './modules/builtin';
 import { isHitFx, parseDuration, type ParamValues } from './engine/params';
 import { clipSource, plainSpeed } from './engine/remap';
 import { DEFAULT_TRANSFORM, EASES, normalizeScale, type EaseName, type Fit, type Transform } from './engine/transform';
@@ -371,6 +371,7 @@ interface State {
   mergeSelected(): number;
   updateModuleCode(id: string, code: string): void;
   renameModule(id: string, name: string): void;
+  addModuleToLibrary(id: string): void;
   forkModule(id: string): string;
   resetModule(id: string): void;
   createModule(kind: ModuleKind, init?: { name?: string; code?: string }): string;
@@ -1918,6 +1919,11 @@ export const useStore = create<State>()(
 
         updateModuleCode: (id, code) => set((s) => ({ modules: s.modules.map((m) => (m.id === id ? { ...m, code } : m)) })),
         renameModule: (id, name) => set((s) => ({ modules: s.modules.map((m) => (m.id === id ? { ...m, name } : m)) })),
+        addModuleToLibrary: (id) => set((s) => ({ modules: s.modules.map((m) => {
+          if (m.id !== id || !m.embedded) return m;
+          const { embedded, ...libraryModule } = m;
+          return libraryModule;
+        }) })),
 
         forkModule: (id) => {
           const m = get().modules.find((x) => x.id === id);
@@ -1981,7 +1987,7 @@ export const useStore = create<State>()(
       name: 'ybeat-modules',
       version: 1,
       // 模組（你寫的程式碼）存在 localStorage；專案與素材另外存在 IndexedDB（見 engine/project.ts）
-      partialize: (s) => ({ modules: s.modules }),
+      partialize: (s) => ({ modules: libraryModules(s.modules) }),
       merge: (persisted, current) => {
         return { ...current, modules: mergeModules((persisted as { modules?: Module[] })?.modules ?? []) };
       },

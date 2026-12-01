@@ -4,7 +4,7 @@ import { useAutoEdit } from '../engine/autoEditSettings';
 import { effectById, effectInTake, effectOffset, updateEffectById } from '../engine/itemSource';
 import { useAeBoardEdit } from '../engine/aeBoardEdit';
 import { AeInspector } from './aeboard/AeProps';
-import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors } from 'lucide-react';
+import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors, Package } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onScopeKey } from './keyScope';
 import { createPortal } from 'react-dom';
@@ -502,7 +502,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
   const favSet = new Set(favorites);
   const ofKind = all.filter((m) => m.kind === kind);
   const inCat = (m: Module, c: string) =>
-    c === 'all' || (c === 'fav' ? favSet.has(m.id) : c === 'hit' ? isHitFx(m) : c === 'hold' ? !isHitFx(m) : c === 'face' ? canFollow(m) : categoryOf(m) === c);
+    c === 'all' || (c === 'project' ? !!m.embedded : c === 'custom' ? !m.embedded && !m.builtin : c === 'fav' ? favSet.has(m.id) : c === 'hit' ? isHitFx(m) : c === 'hold' ? !isHitFx(m) : c === 'face' ? canFollow(m) : categoryOf(m) === c);
   const filtered = ofKind.filter((m) => match(m.name, q) && inCat(m, cat));
   const modules = cat === 'fav' ? byFavOrder(filtered, (m) => m.id, favorites) : filtered;
   // 組合：我的組合 + 內建（只有特效分頁；挑選視窗不顯示）
@@ -556,6 +556,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
     ...(kind === 'effect' ? [{ id: 'hit', label: $t('衝擊'), icon: <Zap size={11} fill="currentColor" /> }, { id: 'hold', label: $t('持續') }] : []),
     ...(kind === 'effect' || kind === 'transition' ? [{ id: 'face', label: $t('追蹤'), icon: <Crosshair size={11} /> }] : []),
     ...CATEGORIES[kind],
+    { id: 'project', label: $t('專案') },
     { id: 'custom', label: $t('自訂') },
   ].filter((c) => c.id === 'all' || c.id === 'fav' || c.id === 'combo' || ofKind.some((m) => inCat(m, c.id)));
 
@@ -625,6 +626,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
       ...(kind !== 'remap' ? [{ label: $t('用時間軸畫面試看'), shortcut: $t('Alt+點擊'), action: () => togglePreview(m.id, true) }] : []),
       // 內建模組不能直接改：複製成自訂模組再編輯
       ...(m.builtin ? [] : [{ label: $t('編輯程式碼'), action: () => { stopPreviewFx(); openModuleEditor(m.id); } }]),
+      ...(m.embedded ? [{ label: $t('加入素材庫'), action: () => S.addModuleToLibrary(m.id) }] : []),
       { label: $t('複製為新模組'), action: () => openModuleEditor(S.forkModule(m.id)) },
       ...(m.builtin
         ? []
@@ -684,7 +686,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
       <LibFilter id={kind} cats={cats.map((c) => ({ ...c, count: ofKind.filter((m) => c.id !== 'combo' && inCat(m, c.id)).length + combos.filter((x) => comboInCat(x, c.id)).length }))} cur={cat} set={setCat} />
       <div className="lib-body" onClick={onBlank(onPick ? undefined : stopPreviewFx)} onDoubleClick={onBlank(onPick ? undefined : () => newModule(kind))}>
         {modules.length === 0 && comboList.length === 0 && (
-          <p className="muted small center">{cat === 'fav' ? $t('還沒有我的最愛') : cat === 'custom' ? $t('還沒有自訂模組') : $t('沒有符合的模組')}</p>
+          <p className="muted small center">{cat === 'fav' ? $t('還沒有我的最愛') : cat === 'custom' ? $t('還沒有自訂模組') : cat === 'project' ? $t('沒有專案模組') : $t('沒有符合的模組')}</p>
         )}
         <div ref={gridRef} className={view === 'grid' ? 'lib-grid mods' : 'lib-list'}>
           {comboList.map(comboCard)}
@@ -699,11 +701,12 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
               onContextMenu={(e) => (onPick ? e.preventDefault() : itemMenu(e, m))}
             >
               <ModuleThumb m={m} />
+              {m.embedded && <span className="proj-mark" title={$t('專案模組')}><Package size={11} /></span>}
               <FavButton on={favSet.has(m.id)} toggle={() => toggleFav(m.id)} />
               <div className="lib-meta">
                 {/* 名稱提示只放在名稱上：整張卡片都有 title 的話，滑到角落的圖示時瀏覽器會一直顯示卡片的提示 */}
                 <div className="lib-name" title={onPick ? $t('{0}（點一下加入）', displayName(m.name)) : displayName(m.name)}>{!onPick && previewing === m.id && <Play size={10} fill="currentColor" />} {displayName(m.name)}</div>
-                {view === 'list' && !m.builtin && <div className="lib-sub">{$t('自訂')}</div>}
+                {view === 'list' && !m.builtin && <div className="lib-sub">{m.embedded ? $t('專案') : $t('自訂')}</div>}
               </div>
             </div>
           ))}
