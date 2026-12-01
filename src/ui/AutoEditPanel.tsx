@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 ﻿import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Pencil, RotateCcw, Save, Trash2, Wand2, X } from 'lucide-react';
 import { $t, displayName } from '../i18n';
@@ -40,7 +41,7 @@ function Addon({ title, count, right, on, children }: { title: string; count?: s
 
 /** 點轉場 / 特效的名稱：在預覽用示範畫面試看 */
 export function previewModule(id: string) {
-  useStore.getState().setPlaying(false);
+  useSession.getState().setPlaying(false);
   useDock.getState().activatePanel('preview');
   usePreviewFx.setState({ fx: { moduleId: id, t0: performance.now() }, text: null, anim: null });
 }

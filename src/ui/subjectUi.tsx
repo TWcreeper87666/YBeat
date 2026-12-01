@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 片段追蹤（臉部 / 自訂目標）共用的介面狀態：進度 / 錯誤 / 重試、預覽上的框選模式。
  */
@@ -16,8 +17,8 @@ export function startBoxPick(clipId: string, mode: 'subject' | 'lead' = 'subject
   const s = useStore.getState();
   const c = s.clips.find((x) => x.id === clipId);
   if (!c) return;
-  const inside = s.time >= c.start && s.time < c.start + c.duration;
-  useStore.setState({ playing: false, ...(inside ? {} : { time: c.start }) });
+  const inside = useSession.getState().time >= c.start && useSession.getState().time < c.start + c.duration;
+  useSession.setState({ playing: false, ...(inside ? {} : { time: c.start }) });
   s.select({ type: 'clip', id: clipId });
   useBoxPick.setState({ clipId, mode });
 }

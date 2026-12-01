@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useEffect, useRef } from 'react';
 import { Columns2, Redo2, Rows2, Sparkles, Undo2, X } from 'lucide-react';
@@ -35,11 +36,11 @@ export function openEditorWindow(maskKey?: string) {
   const s = useStore.getState();
   const r = scopeOf(s);
   if (!r) return;
-  saved = { loop: s.loop, doc: snapshotDoc() };
+  saved = { loop: useSession.getState().loop, doc: snapshotDoc() };
   // 視窗裡的編輯有自己的復原紀錄；完成時整段算一步
   beginHistoryScope();
   // 播放頭不在項目裡 → 移到項目開頭；播放範圍限制在項目內
-  useStore.setState({ loop: r, ...(s.time < r.a || s.time >= r.b ? { time: r.a } : {}) });
+  useSession.setState({ loop: r, ...(useSession.getState().time < r.a || useSession.getState().time >= r.b ? { time: r.a } : {}) });
   useEditorWindow.setState({ open: true });
 }
 
@@ -48,7 +49,7 @@ export function closeEditorWindow(commit = true) {
   if (!useEditorWindow.getState().open) return;
   endHistoryScope(commit);
   useEditorWindow.setState({ open: false });
-  useStore.setState({ loop: saved?.loop ?? null });
+  useSession.setState({ loop: saved?.loop ?? null });
   saved = null;
 }
 
@@ -96,8 +97,8 @@ useStore.subscribe((s, p) => {
   if (!useEditorWindow.getState().open) return;
   if (p.selection && !s.selection) return closeEditorWindow();
   const r = scopeOf(s);
-  if (r && (!s.loop || Math.abs(s.loop.a - r.a) > 1e-9 || Math.abs(s.loop.b - r.b) > 1e-9)) {
-    useStore.setState({ loop: r, ...(s.time < r.a || s.time >= r.b ? { time: r.a } : {}) });
+  if (r && (!useSession.getState().loop || Math.abs(useSession.getState().loop!.a - r.a) > 1e-9 || Math.abs(useSession.getState().loop!.b - r.b) > 1e-9)) {
+    useSession.setState({ loop: r, ...(useSession.getState().time < r.a || useSession.getState().time >= r.b ? { time: r.a } : {}) });
   }
 });
 

@@ -1,3 +1,4 @@
+import { useSession } from '../../sessionStore';
 import { applyZones, editBoard, moveBoardCut, snapBeat, useAeBoardEdit, type BoardSelection } from '../../engine/aeBoardEdit';
 import { currentZones, editZones, songSource, zoneBeat, zoneTime } from '../../engine/autoEditApply';
 import type { PlanPop } from '../../engine/subjectPop';
@@ -61,7 +62,7 @@ function beatTime(beat: number): number | null {
 /** 播放頭在第幾拍（吸附） */
 function playheadBeat(): number | null {
   const src = source(), { view, snap } = useAeBoardEdit.getState();
-  return src && view ? snapBeat(timelineTimeBeat(src, useTakeScope.getState().id ? useTakeScope.getState().time : useStore.getState().time, takeStart()), view.n, snap || 8) : null;
+  return src && view ? snapBeat(timelineTimeBeat(src, useTakeScope.getState().id ? useTakeScope.getState().time : useSession.getState().time, takeStart()), view.n, snap || 8) : null;
 }
 
 /** 寫入這一層特效的範圍（undefined = 改回自動） */
@@ -326,7 +327,7 @@ function navKey(e: KeyboardEvent, mod: boolean): boolean {
     if (!it) return;
     if (mod) { select(it.sel); useAeBoardEdit.setState((s) => ({ reveal: { beat: it.b0, n: (s.reveal?.n ?? 0) + 1 } })); }
     const t = beatTime(it[edge]);
-    if (t !== null) (useTakeScope.getState().id ? useTakeScope.getState().setTime(t) : useStore.getState().setTime(t));
+    if (t !== null) (useTakeScope.getState().id ? useTakeScope.getState().setTime(t) : useSession.getState().setTime(t));
   };
   if (!mod && (e.key === 'Home' || e.key === 'End')) { if (i < 0) return false; go(list[i], e.key === 'Home' ? 'b0' : 'b1'); return true; }
   if (mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {

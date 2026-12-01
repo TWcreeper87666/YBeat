@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 預覽代理檔：關鍵影格很稀（> 1 秒）或解析度很高的影片，在背景產生一份
  * 短邊 540px、每 0.5 秒一個關鍵影格的 H.264 副本，只給時間軸預覽 / 素材預覽用（跳轉快很多）。
@@ -89,7 +90,7 @@ function takeWorker(): Worker {
 }
 
 /** 時間軸播放中：代理檔先停著（軟體解碼 + 編碼吃滿 CPU 時預覽會卡），停下來再接著做 */
-const previewBusy = () => useStore.getState().playing;
+const previewBusy = () => useSession.getState().playing;
 function syncPause() {
   const on = previewBusy();
   for (const w of workers) w.postMessage({ type: 'pause', on });
@@ -374,8 +375,8 @@ export function startProxies() {
   };
   useStore.subscribe((s, p) => {
     if (s.media !== p.media) check();
-    if (s.playing !== p.playing) syncPause();
   });
+  useSession.subscribe((s, p) => { if (s.playing !== p.playing) syncPause(); });
   usePrefs.subscribe((s, p) => { if (s.proxy !== p.proxy) check(); });
   // 換畫質：停一下（設定視窗裡可能連點、取消會還原）再把代理檔全部重做
   let built = usePrefs.getState().proxyQuality;

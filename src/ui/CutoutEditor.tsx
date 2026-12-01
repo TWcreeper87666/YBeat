@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 修正去背的視窗（片段 / 動畫的圖片位置共用）：在 AI 遮罩上補上 / 擦掉（筆刷、套索）。
  * 去背掉的部分用紅色蓋著；修正存成素材 0~1 座標，影片 / 動態圖片每一格都套用。
@@ -47,7 +48,7 @@ export function ClipCutoutEditor({ clipId, onClose }: { clipId: string; onClose:
   const [time] = useState(() => {
     const s = useStore.getState();
     if (!clip || !media) return 0;
-    const local = Math.min(clip.duration, Math.max(0, s.time - clip.start));
+    const local = Math.min(clip.duration, Math.max(0, useSession.getState().time - clip.start));
     return media.kind === 'image' ? local : +clipSource(clip, local, media, new Map(s.modules.map((m) => [m.id, m]))).src.toFixed(4);
   });
   if (!clip || !media) return null;

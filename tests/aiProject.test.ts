@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -22,13 +23,8 @@ const mk = (id: string, start: number, duration: number, track = 0) => ({
   keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, rate: 1, flipX: false,
 });
 const reset = () => {
-  useStore.setState({
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    media: media as any, clips: [mk('a', 0, 2), mk('b', 2, 2), mk('c', 5, 2)] as any, audios: [],
-    effects: [{ id: 'e1', moduleId: 'fx-shake', params: {}, start: 0, duration: 1, track: 0 }],
-    tracks: { video: [{}], fx: [{}], audio: [{}] },
-    selection: { type: 'clip', id: 'b' }, selected: ['clip:b'], leftTab: 'media',
-  });
+  useStore.setState({ media: media as any, clips: [mk('a', 0, 2), mk('b', 2, 2), mk('c', 5, 2)] as any, audios: [], effects: [{ id: 'e1', moduleId: 'fx-shake', params: {}, start: 0, duration: 1, track: 0 }], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
+  useSession.setState({ leftTab: 'media' });
   resetHistory();
 };
 const S = () => useStore.getState();
@@ -88,7 +84,7 @@ ok(blk!.track === 1 && s.tracks.fx.length === 2 && !s.effects.some((e) => e.id =
 ok(s.clips.find((c) => c.id === 'c')!.remap.moduleId === 'remap-curve' && !!s.clips.find((c) => c.id === 'c')!.remap.keys?.length, '變速套用（曲線預設 → 曲線關鍵影格）');
 ok(s.clips.filter((c) => c.effects?.some((f) => f.moduleId === 'fx-rgb')).length === 2, '片段特效套用到兩個片段');
 ok(r.done === 1 + 1 + 1 + 2 + 1 && r.skipped === 0, `套用數量 ${r.done}`);
-ok(s.selection?.id === 'b' && s.leftTab === 'media', '套用後選取 / 分頁不跳');
+ok(s.selection?.id === 'b' && useSession.getState().leftTab === 'media', '套用後選取 / 分頁不跳');
 undo();
 ok(S().clips === before && S().effects.length === 1 && S().effects[0].id === 'e1', '一次復原整批');
 

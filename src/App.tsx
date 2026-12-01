@@ -1,3 +1,4 @@
+import { useSession } from './sessionStore';
 import { $t, keyLabel, LANGS, lang, saveLang, type Lang } from './i18n';
 import { useTakeScope } from './ui/takeScope';
 import { useAutoEdit } from './engine/autoEditSettings';
@@ -69,7 +70,7 @@ function ExportDialog({ close }: { close: () => void }) {
   const [quality, setQuality] = useState(20);
   const [filename, setFilename] = useState('YBeat_export');
   const full = useStore((s) => projectDuration(s));
-  const loop = useStore((s) => s.loop);
+  const loop = useSession((s) => s.loop);
   const [onlyLoop, setOnlyLoop] = useState(!!loop);
   const range = onlyLoop && loop ? { a: loop.a, b: Math.min(loop.b, full) } : undefined;
   const dur = range ? Math.max(0, range.b - range.a) : full;
@@ -609,7 +610,7 @@ const fmtEta = (sec: number) => {
 };
 
 function ExportOverlay() {
-  const ex = useStore((s) => s.exporting);
+  const ex = useSession((s) => s.exporting);
   if (!ex) return null;
   return (
     <div className="overlay export-overlay">
@@ -618,7 +619,7 @@ function ExportOverlay() {
         <div className="bar"><div style={{ width: `${ex.progress * 100}%` }} /></div>
         <div className="muted export-eta">{ex.cancel ? $t('取消中…') : ex.prep ? $t('準備中…') : ex.eta !== undefined ? $t('剩下約 {0}', fmtEta(ex.eta)) : $t('估算剩餘時間…')}</div>
         <div className="dialog-actions">
-          <button className="btn" onClick={() => useStore.setState({ exporting: { ...ex, cancel: true } })}>{$t('取消')}</button>
+          <button className="btn" onClick={() => useSession.setState({ exporting: { ...ex, cancel: true } })}>{$t('取消')}</button>
         </div>
       </div>
     </div>
@@ -696,11 +697,11 @@ function menus(): { label: string; items: () => MenuItem[] }[] {
           ...panelMenuItems(),
           { separator: true },
           { label: $t('預覽：浮動視窗'), checked: L.floating, action: () => L.set({ floating: !L.floating }) },
-          { label: $t('磁吸對齊'), shortcut: 'N', checked: s.snap, action: () => s.setSnap(!s.snap) },
+          { label: $t('磁吸對齊'), shortcut: 'N', checked: useSession.getState().snap, action: () => useSession.getState().setSnap(!useSession.getState().snap) },
           { label: $t('拖曳播放頭時播放聲音'), checked: L.scrubAudio, action: () => L.set({ scrubAudio: !L.scrubAudio }) },
           { separator: true },
-          { label: $t('時間軸放大'), shortcut: '=', action: () => s.setPps(s.pps * 1.25) },
-          { label: $t('時間軸縮小'), shortcut: '-', action: () => s.setPps(s.pps / 1.25) },
+          { label: $t('時間軸放大'), shortcut: '=', action: () => useSession.getState().setPps(useSession.getState().pps * 1.25) },
+          { label: $t('時間軸縮小'), shortcut: '-', action: () => useSession.getState().setPps(useSession.getState().pps / 1.25) },
           { label: $t('時間軸符合視窗'), shortcut: '\\', action: () => window.dispatchEvent(new Event('timeline-fit')) },
           { separator: true },
 
@@ -854,8 +855,8 @@ function onKey(e: KeyboardEvent) {
   if (mod) {
     if (e.shiftKey && k === 'm') {
       e.preventDefault();
-      const next = s.markers.find((m) => m.t > s.time + 1e-3);
-      if (next) { s.setTime(next.t); revealPlayhead(); }
+      const next = s.markers.find((m) => m.t > useSession.getState().time + 1e-3);
+      if (next) { useSession.getState().setTime(next.t); revealPlayhead(); }
       return;
     }
     // 時間軸：Ctrl+← / → 換片段、加 Shift 延伸選取；Ctrl+Home / End 頭尾；Ctrl+↑ / ↓ 換軌道
@@ -897,35 +898,35 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   switch (e.key) {
-    case ' ': e.preventDefault(); s.togglePlay(); break;
+    case ' ': e.preventDefault(); useSession.getState().togglePlay(); break;
     case 'Delete': case 'Backspace': e.preventDefault(); s.removeSelection(e.altKey ? 'all' : e.shiftKey); break;
-    case 'Home': { e.preventDefault(); const r = selRange(); s.setTime(r ? r.a : 0); revealPlayhead(); break; }
+    case 'Home': { e.preventDefault(); const r = selRange(); useSession.getState().setTime(r ? r.a : 0); revealPlayhead(); break; }
     // 跟 Premiere / DaVinci 一樣停在片段的出點（剪接點上），不是最後一格
-    case 'End': { e.preventDefault(); const r = selRange(); s.setTime(r ? r.b : projectDuration(s)); revealPlayhead(); break; }
-    case 'ArrowLeft': e.preventDefault(); s.setTime(s.time - (e.shiftKey ? 1 : frame)); break;
-    case 'ArrowRight': e.preventDefault(); s.setTime(s.time + (e.shiftKey ? 1 : frame)); break;
-    case 'ArrowUp': { e.preventDefault(); const p = editPoints().filter((t) => t < s.time - 1e-3); if (p.length) s.setTime(p[p.length - 1]); break; }
-    case 'ArrowDown': { e.preventDefault(); const p = editPoints().find((t) => t > s.time + 1e-3); if (p !== undefined) s.setTime(p); break; }
-    case 'Escape': stopPreviewFx(); closeSource(); s.setLoop(null); s.select(null); break;
+    case 'End': { e.preventDefault(); const r = selRange(); useSession.getState().setTime(r ? r.b : projectDuration(s)); revealPlayhead(); break; }
+    case 'ArrowLeft': e.preventDefault(); useSession.getState().setTime(useSession.getState().time - (e.shiftKey ? 1 : frame)); break;
+    case 'ArrowRight': e.preventDefault(); useSession.getState().setTime(useSession.getState().time + (e.shiftKey ? 1 : frame)); break;
+    case 'ArrowUp': { e.preventDefault(); const p = editPoints().filter((t) => t < useSession.getState().time - 1e-3); if (p.length) useSession.getState().setTime(p[p.length - 1]); break; }
+    case 'ArrowDown': { e.preventDefault(); const p = editPoints().find((t) => t > useSession.getState().time + 1e-3); if (p !== undefined) useSession.getState().setTime(p); break; }
+    case 'Escape': stopPreviewFx(); closeSource(); useSession.getState().setLoop(null); s.select(null); break;
     case 'F1': e.preventDefault(); openDialog('shortcuts'); break;
     case 'Enter': if (s.selection?.type === 'clip' || s.selection?.type === 'effect' || s.selection?.type === 'transition' || s.selection?.type === 'anim') { e.preventDefault(); openEditorWindow(); } break;
-    case '=': case '+': s.setPps(s.pps * 1.25); break;
-    case '-': s.setPps(s.pps / 1.25); break;
+    case '=': case '+': useSession.getState().setPps(useSession.getState().pps * 1.25); break;
+    case '-': useSession.getState().setPps(useSession.getState().pps / 1.25); break;
     case '\\': window.dispatchEvent(new Event('timeline-fit')); break;
     default:
       if (k === 'm') {
         e.preventDefault();
         if (e.shiftKey) {
-          const previous = s.markers.filter((m) => m.t < s.time - 1e-3);
-          if (previous.length) { s.setTime(previous[previous.length - 1].t); revealPlayhead(); }
-        } else s.addMarker(s.time);
+          const previous = s.markers.filter((m) => m.t < useSession.getState().time - 1e-3);
+          if (previous.length) { useSession.getState().setTime(previous[previous.length - 1].t); revealPlayhead(); }
+        } else s.addMarker(useSession.getState().time);
       }
       // 單鍵：加 Shift / Alt 不算（Shift+M 上面另外處理）
       else if (e.shiftKey || e.altKey) return;
       else if (k === 's') s.split();
       else if (k === 'q') s.trim('start');
       else if (k === 'w') s.trim('end');
-      else if (k === 'n') { s.setSnap(!s.snap); toast($t('磁吸：{0}', !s.snap ? $t('開') : $t('關'))); }
+      else if (k === 'n') { const snap = useSession.getState().snap; useSession.getState().setSnap(!snap); toast($t('磁吸：{0}', !snap ? $t('開') : $t('關'))); }
   }
 }
 
@@ -949,7 +950,7 @@ export default function App() {
   useEffect(() => {
     window.addEventListener('keydown', onKey);
     const warn = (e: BeforeUnloadEvent) => {
-      if (useStore.getState().exporting) e.preventDefault();
+      if (useSession.getState().exporting) e.preventDefault();
       // 關掉自動儲存時，有沒存的變更就提醒
       else if (!usePrefs.getState().autosave && useSaveState.getState().state === 'dirty') e.preventDefault();
     };

@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
 import { makeClip, useStore } from '../src/store';
@@ -8,7 +9,8 @@ const base = () => {
   const a = makeClip({ id: 'a', mediaId: '', track: 0, start: 0, duration: 2 });
   const b = makeClip({ id: 'b', mediaId: '', track: 0, start: 2, duration: 2 });
   const c = makeClip({ id: 'c', mediaId: '', track: 0, start: 6, duration: 2 });
-  useStore.setState({ clips: [a, b, c], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] }, selected: ['clip:b'], selection: { type: 'clip', id: 'b' }, clipboard: null, time: 3 });
+  useStore.setState({ clips: [a, b, c], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] }, selected: ['clip:b'], selection: { type: 'clip', id: 'b' }, clipboard: null });
+  useSession.setState({ time: 3 });
 };
 const clip = (id: string) => useStore.getState().clips.find((x) => x.id === id);
 
@@ -42,7 +44,8 @@ console.log('PASS 鎖住的可以刪除');
 
 // 沒選東西按 S：鎖住的不切，其他的切
 base();
-useStore.setState({ clips: useStore.getState().clips.map((x) => (x.id === 'b' ? { ...x, locked: true as const } : x)), selected: [], selection: null, time: 3 });
+useStore.setState({ clips: useStore.getState().clips.map((x) => (x.id === 'b' ? { ...x, locked: true as const } : x)), selected: [], selection: null });
+useSession.setState({ time: 3 });
 useStore.getState().split();
 assert.equal(useStore.getState().clips.filter((x) => x.track === 0).length, 3);
 console.log('PASS 沒選東西分割：鎖住的不切');

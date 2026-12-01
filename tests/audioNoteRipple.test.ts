@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
 import { strict as assert } from 'node:assert';
@@ -25,7 +26,7 @@ assert.equal(a.duration, 2);
 assert.equal(b.start, 3);
 assert.equal(a.keys?.volume?.[0].t, 1.5);
 useStore.getState().stretchAudioNote('first', 0.5, 1, 2);
-useStore.setState({ time: 2, selection: { type: 'audio', id: 'first' }, selected: ['audio:first'] });
+useSession.setState({ time: 2, selection: { type: 'audio', id: 'first' }, selected: ['audio:first'] });
 useStore.getState().split();
 const halves = useStore.getState().audios.filter((clip) => clip.mediaId === 'm' && clip.track === 0 && clip.id !== 'following');
 assert.equal(halves.length, 2);

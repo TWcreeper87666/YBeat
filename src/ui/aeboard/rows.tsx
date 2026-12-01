@@ -1,3 +1,4 @@
+import { useSession } from '../../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { listenPointerDrag } from '../pointerDrag';
 import { takeById, takeClipAt, toggleTakeLock } from '../../engine/takes';
@@ -24,8 +25,8 @@ import { ClipBars } from '../clipBars';
 import { carve, clearOverlayEdit, newTrSpan, placeTrBlock, rerollTrBlock, setBoardPops, setLaneSpans, setTrSpans, trBlocks } from './focus';
 import { useTakeScope } from '../takeScope';
 
-const boardTime = () => useTakeScope.getState().id ? useTakeScope.getState().time : useStore.getState().time;
-const setBoardTime = (time: number) => useTakeScope.getState().id ? useTakeScope.getState().setTime(time) : useStore.getState().setTime(time);
+const boardTime = () => useTakeScope.getState().id ? useTakeScope.getState().time : useSession.getState().time;
+const setBoardTime = (time: number) => useTakeScope.getState().id ? useTakeScope.getState().setTime(time) : useSession.getState().setTime(time);
 
 export interface RowProps {
   data: BoardView; board: AeBoard; plan: EditPlan; view: [number, number]; width: number; snap: number;

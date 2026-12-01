@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { ensureShapes } from './maskShapes';
 import { prepareAnimMattes, prepareMattes } from './matte';
 import { prepareSubjects } from './follow';
@@ -54,8 +55,8 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
   const total = Math.ceil(dur * fps);
   const ctx = makeCtx(st0);
   // 匯出畫面馬上出來（準備遮罩、去背可能要一陣子），準備中也可以取消
-  useStore.setState({ playing: false, exporting: { progress: 0, cancel: false, t: start, a: start, b: start + dur, prep: true } });
-  const stopIfCancelled = () => { if (useStore.getState().exporting?.cancel) throw new Error($t('已取消')); };
+  useSession.setState({ playing: false, exporting: { progress: 0, cancel: false, t: start, a: start, b: start + dur, prep: true } });
+  const stopIfCancelled = () => { if (useSession.getState().exporting?.cancel) throw new Error($t('已取消')); };
   let vConfig: VideoEncoderConfig | null;
   try {
     // 自訂遮罩形狀要先解碼好（預覽時是背景載入）
@@ -71,7 +72,7 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
     vConfig = await pickVideoConfig(st0.format.w, st0.format.h, fps, bitrate);
     if (!vConfig) throw new Error($t('找不到可用的 H.264 編碼設定'));
   } catch (e) {
-    useStore.setState({ exporting: null });
+    useSession.setState({ exporting: null });
     throw e;
   }
   const { w: FW, h: FH } = st0.format;
@@ -124,7 +125,7 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
 
     encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => (encodeError = e) });
     encoder.configure(vConfig);
-    const cancelled = () => !!useStore.getState().exporting?.cancel;
+    const cancelled = () => !!useSession.getState().exporting?.cancel;
     const frameFor = async (clip: { id: string }, media: { id: string; url: string }, sourceTime: number) => {
       if (unsupported.has(media.id) || seekClips.has(clip.id)) return null;
       usedNow.add(clip.id);
@@ -158,7 +159,7 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
     });
     const stopWatch: (() => void)[] = [];
     const t0 = performance.now();
-    useStore.setState((s) => ({ exporting: s.exporting && { ...s.exporting, prep: undefined } }));
+    useSession.setState((s) => ({ exporting: s.exporting && { ...s.exporting, prep: undefined } }));
     try {
       for (let i = 0; i < total; i++) {
         if (cancelled()) throw new Error($t('已取消'));
@@ -179,7 +180,7 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
           const spent = (performance.now() - t0) / 1000, p = (i + 1) / total;
           const eta = spent > 2 ? (spent / p) * (1 - p) : undefined;
           // 不要蓋掉使用者剛按的取消
-          useStore.setState((s) => ({ exporting: s.exporting && { ...s.exporting, progress: i / total, t, ...(eta !== undefined ? { eta } : {}) } }));
+          useSession.setState((s) => ({ exporting: s.exporting && { ...s.exporting, progress: i / total, t, ...(eta !== undefined ? { eta } : {}) } }));
         }
       }
     } finally {
@@ -194,6 +195,6 @@ export async function exportMp4(fps: number, range?: { a: number; b: number }, b
     readers.forEach((reader) => reader.close());
     demuxCache.clear();
     if (encoder && encoder.state !== 'closed') encoder.close();
-    useStore.setState({ exporting: null });
+    useSession.setState({ exporting: null });
   }
 }

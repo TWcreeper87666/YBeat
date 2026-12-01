@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useAutoEdit } from '../engine/autoEditSettings';
 import { effectById, effectInTake, effectOffset, updateEffectById } from '../engine/itemSource';
@@ -156,12 +157,12 @@ export function MediaPanel() {
     st.selectKeys(found.map((x) => keyOf(x.type, x.it.id)));
     const first = found[0];
     useStore.setState({ selection: { type: first.type, id: first.it.id } });
-    if (st.time < first.it.start || st.time >= first.it.start + first.it.duration) st.setTime(first.it.start);
+    if (useSession.getState().time < first.it.start || useSession.getState().time >= first.it.start + first.it.duration) useSession.getState().setTime(first.it.start);
     revealSelection();
   };
 
   const insertPicked = (items: Media[]) => {
-    const plan = planMediaBatch(items.map((m) => m.id), useStore.getState().time);
+    const plan = planMediaBatch(items.map((m) => m.id), useSession.getState().time);
     const count = plan ? applyMediaBatch(plan) : 0;
     if (count) { revealSelection(); toast($t('已插入 {0} 個素材', count)); }
   };
@@ -330,7 +331,7 @@ export function TextPanel() {
   const styles = useMemo(() => TEXT_PRESETS.map((p) => ({ ...DEFAULT_TEXT, ...p.style })), []);
   const add = (id: string) => {
     const s = useStore.getState();
-    s.addText(id, s.time, s.trackForInsert('video', s.time, stillDur()));
+    s.addText(id, useSession.getState().time, s.trackForInsert('video', useSession.getState().time, stillDur()));
     revealSelection();
   };
   const items = [
@@ -355,7 +356,7 @@ export function TextPanel() {
   const empty = cat === 'user' && !userStyles.length ? $t('還沒有我的樣式') : $t('沒有符合的樣式');
   const previewing = usePreviewFx((s) => s.text?.preset);
   const togglePreview = (id: string, name: string) => {
-    useStore.getState().setPlaying(false);
+    useSession.getState().setPlaying(false);
     usePreviewFx.setState({ fx: null, anim: null, text: previewing === id ? null : { preset: id, name, t0: performance.now() } });
   };
   return (
@@ -563,14 +564,14 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
     if (kind === 'effect') {
       const m = s.modules.find((x) => x.id === id);
       const dur = fxCombo(id)?.fx.duration ?? (m ? parseDuration(m.code, 0.5) : 0.5);
-      s.addEffect(id, s.time, s.trackForInsert('fx', s.time, dur));
+      s.addEffect(id, useSession.getState().time, s.trackForInsert('fx', useSession.getState().time, dur));
       return revealSelection();
     }
     let clipId = s.selection?.type === 'clip' ? s.selection.id : s.selection?.type === 'transition' ? parseTrSel(s.selection.id).clipId : null;
     if (!clipId) {
       const ctx = makeCtx(s);
       for (let i = ctx.videoTracks.length - 1; i >= 0 && !clipId; i--) {
-        const fr = computeFrame(ctx.videoTracks[i], s.time);
+        const fr = computeFrame(ctx.videoTracks[i], useSession.getState().time);
         clipId = fr.kind === 'clip' ? fr.clip.id : fr.kind === 'transition' ? (fr.B ?? fr.A)!.id : null;
       }
     }
@@ -581,7 +582,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
 
   /** timeline：用時間軸畫面試看（預設用示範的 A / B 畫面）；再點一次同一個（同一種方式）：特效 / 轉場 = 從頭再播、變速 = 停止 */
   const togglePreview = (id: string, timeline = false) => {
-    useStore.getState().setPlaying(false);
+    useSession.getState().setPlaying(false);
     const cur = usePreviewFx.getState().fx;
     const same = kind === 'remap' && cur?.moduleId === id && !!cur.timeline === timeline;
     usePreviewFx.setState({ fx: same ? null : { moduleId: id, t0: performance.now(), ...(timeline ? { timeline } : {}) }, text: null, anim: null });
@@ -1098,7 +1099,7 @@ function ClipInspector({ id }: { id: string }) {
   const clip = useStore((s) => s.clips.find((c) => c.id === id));
   const media = useStore((s) => s.media.find((m) => m.id === clip?.mediaId));
   const remapMod = useStore((s) => s.modules.find((m) => m.id === clip?.remap.moduleId));
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   const modules = useStore((s) => s.modules);
   // 連結的音訊也要訂閱：只改音訊（音量、保持音調…）時片段本身沒變，不訂閱的話面板不會重畫
   const linkedAudio = useStore((s) => (clip?.link ? s.audios.find((a) => a.link === clip.link) : undefined));
@@ -1106,7 +1107,7 @@ function ClipInspector({ id }: { id: string }) {
   const { updateClip } = useStore.getState();
   const host = clipHost(clip.id)!;
   const local = Math.min(clip.duration, Math.max(0, time - clip.start));
-  const nowLocal = () => Math.min(clip.duration, Math.max(0, useStore.getState().time - clip.start));
+  const nowLocal = () => Math.min(clip.duration, Math.max(0, useSession.getState().time - clip.start));
   // 數值欄右鍵「套用到同軌」（等比例縮放時 X / Y 一起）
   const chs = clipChannels(clip, local).map((c) => ({ ...c, menu: clipPropMenu(clip.id, [c.id, ...(c.partner ? [c.partner.id] : [])] as AnimProp[], nowLocal) }));
   const isText = !!clip.text;
@@ -1841,7 +1842,7 @@ export function EffectInspector({ id }: { id: string }) {
   const fx = main ?? inTake;
   const mod = useStore((s) => s.modules.find((m) => m.id === fx?.moduleId));
   const modules = useStore((s) => s.modules);
-  const time = useStore((s) => s.time) - effectOffset(id);
+  const time = useSession((s) => s.time) - effectOffset(id);
   if (!fx) return null;
   if (mod?.kind === 'transition') return <TransitionBlockInspector fx={fx} />;
   const updateEffect = updateEffectById;
@@ -2130,7 +2131,7 @@ function AudioInspector({ id }: { id: string }) {
   const a = useStore((s) => s.audios.find((c) => c.id === id));
   const media = useStore((s) => s.media.find((m) => m.id === a?.mediaId));
   const attached = useStore((s) => !!a && attachedAudioIds(s).has(a.id));
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   const srcChannels = useSourceChannels(media && !media.missing ? media.url : undefined);
   if (!a) return null;
   const { updateAudio } = useStore.getState();

@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
@@ -14,14 +15,16 @@ const clipAt = (id: string, track: number, start: number, duration: number) => (
 
 for (const upperAt of ['bottom', 'top'] as const) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  useStore.setState({ media: [img as any], clips: [clipAt('a', 0, 0, 5) as any, clipAt('b', 1, 8, 5) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, upperAt, activeTrack: { kind: 'video', idx: 1 }, selection: null, selected: [], time: 3 });
+  useStore.setState({ media: [img as any], clips: [clipAt('a', 0, 0, 5) as any, clipAt('b', 1, 8, 5) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, activeTrack: { kind: 'video', idx: 1 }, selection: null, selected: [] });
+  useSession.setState({ upperAt, time: 3 });
   const s0 = useStore.getState();
   useStore.getState().insertMedia('img');
   let s = useStore.getState();
   const c = s.clips.find((x) => !['a', 'b'].includes(x.id))!;
   ok(!!c && c.start === 3 && c.track === 1 && s.tracks.video.length === 2, `${upperAt}：選中的軌道在播放頭有空位 → 放在播放頭、同一條軌道`);
 
-  useStore.setState({ ...s0, clips: s0.clips, tracks: s0.tracks, activeTrack: { kind: 'video', idx: 1 }, time: 9 });
+  useStore.setState({ ...s0, clips: s0.clips, tracks: s0.tracks, activeTrack: { kind: 'video', idx: 1 } });
+  useSession.setState({ time: 9 });
   const rowsBefore = displayRows(useStore.getState().tracks, upperAt);
   const selRow = rowsBefore.findIndex((r) => r.kind === 'video' && r.idx === 1);
   useStore.getState().insertMedia('img');
@@ -114,7 +117,8 @@ for (const upperAt of ['bottom', 'top'] as const) {
 
 // Ctrl+V 使用目前選中的軌道，不沿用複製來源軌道。
 {
-  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, selected: [], selection: null, activeTrack: { kind: 'video', idx: 0 }, time: 4 });
+  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, selected: [], selection: null, activeTrack: { kind: 'video', idx: 0 } });
+  useSession.setState({ time: 4 });
   useStore.getState().select({ type: 'clip', id: 'source' });
   ok(useStore.getState().activeTrack?.idx === 0, '選中片段同步選中來源軌道');
   useStore.getState().copy();
@@ -125,7 +129,8 @@ for (const upperAt of ['bottom', 'top'] as const) {
   useStore.getState().select({ type: 'clip', id: pasted!.id });
   ok(useStore.getState().activeTrack?.idx === 1, '選中貼上片段同步選中目標軌道');
 
-  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('occupied', 1, 2, 6) as any, clipAt('later', 1, 9, 2) as any], selected: [], selection: null, activeTrack: { kind: 'video', idx: 1 }, time: 4 });
+  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('occupied', 1, 2, 6) as any, clipAt('later', 1, 9, 2) as any], selected: [], selection: null, activeTrack: { kind: 'video', idx: 1 } });
+  useSession.setState({ time: 4 });
   const choice = useStore.getState().paste();
   ok(choice?.conflict === true && choice.preview[0]?.track === 1 && choice.preview[0]?.start === 4 && useStore.getState().clips.length === 3, '貼上撞到片段：回傳目標位置預覽，不先修改時間軸');
   useStore.getState().paste(undefined, 'insert');
@@ -135,7 +140,8 @@ for (const upperAt of ['bottom', 'top'] as const) {
   ok(pieces.length === 2 && pieces.some((c) => c.start === 2 && c.duration === 2) && pieces.some((c) => c.start === 6 && c.duration === 4), '貼上到被佔用的位置：原片段切開並後移');
   ok(useStore.getState().clips.find((c) => c.id === 'later')?.start === 11 && useStore.getState().clips.find((c) => c.id === 'source')?.start === 0, '貼上插入：同軌後續片段移動，其他軌不動');
 
-  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('occupied', 1, 2, 6) as any], selected: [], selection: null, activeTrack: { kind: 'video', idx: 1 }, time: 4 });
+  useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('occupied', 1, 2, 6) as any], selected: [], selection: null, activeTrack: { kind: 'video', idx: 1 } });
+  useSession.setState({ time: 4 });
   useStore.getState().paste(undefined, 'overwrite');
   ok(useStore.getState().clips.some((c) => c.track === 1 && c.start === 4 && c.duration === 2)
     && useStore.getState().clips.some((c) => c.track === 1 && c.start === 6 && c.duration === 2), '貼上覆蓋：只取代重疊的時間範圍');
@@ -146,7 +152,7 @@ for (const upperAt of ['bottom', 'top'] as const) {
   const vid = { ...img, id: 'vid-long', kind: 'video', duration: 20 };
   const source = { ...clipAt('source', 0, 0, 4), mediaId: 'vid-long', link: 'pair' };
   const sound = { id: 'sound', mediaId: 'vid-long', track: 0, start: 0, duration: 4, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
-  const reset = () => useStore.setState({ media: [img as any, vid as any], clips: [source as any, clipAt('next', 1, 7, 2) as any], audios: [sound as any], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] }, selection: null, selected: [], activeTrack: { kind: 'video', idx: 1 }, time: 5 });
+  const reset = () => { useStore.setState({ media: [img as any, vid as any], clips: [source as any, clipAt('next', 1, 7, 2) as any], audios: [sound as any], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] }, selection: null, selected: [], activeTrack: { kind: 'video', idx: 1 } }); useSession.setState({ time: 5 }); };
   reset();
   useStore.getState().select({ type: 'clip', id: 'source' });
   useStore.getState().copy();
@@ -172,7 +178,7 @@ for (const upperAt of ['bottom', 'top'] as const) {
 
 // Ctrl+D 固定接在原片段尾端；遇到其他片段時由選單模式決定。
 {
-  const reset = () => useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('next', 0, 3, 2) as any], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [] }, selection: null, selected: [], time: 0 });
+  const reset = () => { useStore.setState({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('next', 0, 3, 2) as any], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [] }, selection: null, selected: [] }); useSession.setState({ time: 0 }); };
   reset();
   useStore.getState().select({ type: 'clip', id: 'source' });
   const choice = useStore.getState().duplicate();

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
@@ -51,7 +52,7 @@ const fitPitch = (notes: Note[], shift: number): [number, number] => {
 export function AudioWave({ id }: { id: string }) {
   const a = useStore((s) => s.audios.find((x) => x.id === id));
   const media = useStore((s) => s.media.find((m) => m.id === a?.mediaId));
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   usePitchAnalysis((s) => s.version);
   const [buf, setBuf] = useState<AudioBuffer | null>(null);
   const [analysis, setAnalysis] = useState<PitchAnalysis | null>(null);
@@ -391,7 +392,7 @@ export function AudioWave({ id }: { id: string }) {
   // ── 滑鼠 ──
   const seek = (clientX: number) => {
     const r = bar.current!.getBoundingClientRect(), [v0, v1] = viewRef.current;
-    useStore.getState().setTime(a.start + v0 + Math.max(0, Math.min(1, (clientX - r.left - AXIS) / Math.max(1, r.width - AXIS))) * (v1 - v0));
+    useSession.getState().setTime(a.start + v0 + Math.max(0, Math.min(1, (clientX - r.left - AXIS) / Math.max(1, r.width - AXIS))) * (v1 - v0));
   };
   /** 拖曳平移：dx 水平、dy 垂直（px） */
   const panBy = (v: [number, number], p: [number, number], dx: number, dy: number, horizontal: boolean) => {

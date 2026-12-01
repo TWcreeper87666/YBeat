@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * AI 助手：設定（金鑰 / 模型，只存在這個瀏覽器）、聊天狀態、以及「產生 → 本機編譯 → 有錯就自動修正」的流程。
  */
@@ -300,7 +301,7 @@ export function sendChat(text: string, attach?: Attach, withFrame = false) {
   const named = namedModules(text, attach?.code);
   const snapText = `${apiText}${refBlock(text, attach?.code)}\n\n<project_snapshot>\n${projectSnapshot()}\n</project_snapshot>`;
   const withSnap: Turn = frame
-    ? { role: 'user', text: snapText, img: true, parts: [{ text: snapText }, { text: `Attached: the current preview frame at the playhead (${useStore.getState().time.toFixed(2)}s).` }, imagePart(frame)] }
+    ? { role: 'user', text: snapText, img: true, parts: [{ text: snapText }, { text: `Attached: the current preview frame at the playhead (${useSession.getState().time.toFixed(2)}s).` }, imagePart(frame)] }
     : { role: 'user', text: snapText };
   const history = chatHistory(S.msgs);
   useAiChat.setState({ msgs: [...S.msgs, user] });

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * AI 操作專案的工具：讀時間軸 / 節拍 / 選取，以及「提議」修改。
  * 修改不會馬上執行：先驗證、收集成操作清單，聊天裡按「套用」才一次執行（一步復原）。
@@ -638,7 +639,7 @@ function readTimeline(s: S, a: Record<string, unknown>) {
   return {
     format: `${s.format.w}x${s.format.h}`,
     duration: r3(end),
-    playhead: r3(s.time),
+    playhead: r3(useSession.getState().time),
     tracks: { video: s.tracks.video.length, fx: s.tracks.fx.length, audio: s.tracks.audio.length },
     clips: cut(clips).map((c) => {
       const m = media.get(c.mediaId);
@@ -706,9 +707,9 @@ function readSelection(s: S) {
   const sel = s.selection;
   if (sel?.type === 'transition') keys.unshift({ type: 'transition' as never, id: sel.id });
   return {
-    playhead: r3(s.time),
+    playhead: r3(useSession.getState().time),
     selected: keys.map((k) => (k.type === ('transition' as never) ? { type: 'transition', clipId: k.id.replace(/^out:/, ''), side: k.id.startsWith('out:') ? 'out' : 'in' } : k)),
-    ...(s.loop ? { loop: { from: r3(s.loop.a), to: r3(s.loop.b) } } : {}),
+    ...(useSession.getState().loop ? { loop: { from: r3(useSession.getState().loop!.a), to: r3(useSession.getState().loop!.b) } } : {}),
   };
 }
 
@@ -1167,7 +1168,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
 /** 一次套用所有提議（一步復原）；回傳實際套用了幾項、幾項因為目標不見了而跳過 */
 export function applyProposals(list: Proposal[], hooks: ApplyHooks = {}): { done: number; skipped: number } {
   const s0 = useStore.getState();
-  const keep = { selection: s0.selection, selected: s0.selected, leftTab: s0.leftTab };
+  const keep = { selection: s0.selection, selected: s0.selected, leftTab: useSession.getState().leftTab };
   let done = 0;
   let skipped = 0;
   beginHistoryTransaction();
@@ -1197,6 +1198,7 @@ export function applyProposals(list: Proposal[], hooks: ApplyHooks = {}): { done
   const sel = keep.selection && alive(keep.selection.type, keep.selection.id) ? keep.selection : null;
   const selected = keep.selected.filter((k) => { const x = parseKey(k); return alive(x.type, x.id); });
   // 沒變就不要動（同一個物件 = 面板不會切換）
-  if (sel !== s.selection || selected.length !== s.selected.length || s.leftTab !== keep.leftTab) useStore.setState({ selection: sel, selected, leftTab: keep.leftTab });
+  if (sel !== s.selection || selected.length !== s.selected.length) useStore.setState({ selection: sel, selected });
+  if (useSession.getState().leftTab !== keep.leftTab) useSession.setState({ leftTab: keep.leftTab });
   return { done, skipped };
 }

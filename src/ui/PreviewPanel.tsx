@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t } from '../i18n';
 import { Camera, Ellipsis, PaintBucket, Minimize2, Pause, PictureInPicture2, Play, Repeat, Repeat1, SkipBack, SkipForward, StepBack, StepForward, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { useMonitor } from '../engine/audio';
@@ -31,14 +32,14 @@ export function PreviewPanel() {
 }
 
 function Transport() {
-  const playing = useStore((s) => s.playing);
-  const time = useStore((s) => s.time);
-  const loop = useStore((s) => s.loop);
+  const playing = useSession((s) => s.playing);
+  const time = useSession((s) => s.time);
+  const loop = useSession((s) => s.loop);
   const dur = useStore((s) => projectDuration(s));
   const clips = useStore((s) => s.clips);
   const floating = useLayout((s) => s.floating);
   const repeat = useLayout((s) => s.repeat);
-  const ex = useStore((s) => s.exporting);
+  const ex = useSession((s) => s.exporting);
   const S = useStore.getState();
   const barRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -66,12 +67,12 @@ function Transport() {
     return Math.min(total - (scope || take ? 1 / fps() : 0), Math.max(0, ((x - r.left) / r.width) * total));
   };
 
-  const seek = (t: number) => take ? useTakeScope.getState().setTime(t) : S.setTime(t);
+  const seek = (t: number) => take ? useTakeScope.getState().setTime(t) : useSession.getState().setTime(t);
 
   const scrub = (e: React.PointerEvent) => {
     e.preventDefault();
-    const wasPlaying = S.playing;
-    S.setPlaying(false);
+    const wasPlaying = useSession.getState().playing;
+    useSession.getState().setPlaying(false);
     seek(snapFrame(t0 + tAt(e.clientX)));
     const mv = (ev: PointerEvent) => {
       setScrubbing(true);
@@ -81,14 +82,14 @@ function Transport() {
       setScrubbing(false);
       window.removeEventListener('pointermove', mv);
       window.removeEventListener('pointerup', up);
-      if (wasPlaying) S.setPlaying(true);
+      if (wasPlaying) useSession.getState().setPlaying(true);
     };
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
   };
 
   const step = (d: number) => () => seek(take ? Math.min(total - 1 / fps(), Math.max(0, useTakeScope.getState().time + d))
-    : scope ? Math.min(scope.b - 1 / fps(), Math.max(scope.a, S.time + d)) : Math.max(0, S.time + d));
+    : scope ? Math.min(scope.b - 1 / fps(), Math.max(scope.a, useSession.getState().time + d)) : Math.max(0, useSession.getState().time + d));
 
   return (
     <div className={`transport ${ex ? 'exporting' : ''}`}>
@@ -110,12 +111,12 @@ function Transport() {
       <div className="transport-row">
         <button className="tp skip" title={$t('回到開頭 (Home)')} onClick={() => seek(t0)}><SkipBack size={15} /></button>
         <button className="tp step" title={$t('上一格 (←)')} onClick={step(-1 / fps())}><StepBack size={15} /></button>
-        <button className="tp play" title={$t('播放 / 暫停 (Space)')} onClick={S.togglePlay}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</button>
+        <button className="tp play" title={$t('播放 / 暫停 (Space)')} onClick={useSession.getState().togglePlay}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</button>
         <button className="tp step" title={$t('下一格 (→)')} onClick={step(1 / fps())}><StepForward size={15} /></button>
         <button className="tp skip" title={$t('到結尾 (End)')} onClick={() => seek(take ? total - 1 / fps() : scope ? scope.b - 1 / fps() : dur)}><SkipForward size={15} /></button>
         <span className="tp-time">{fmt(take || scope ? local : ex ? ex.t : time)} <span className="muted tp-total">/ {fmt(total)}</span></span>
         <span className="spacer" />
-        {loop && !scope && <button className="tp on" title={$t('停止循環 (Esc)')} onClick={() => S.setLoop(null)}><Repeat1 size={15} /></button>}
+        {loop && !scope && <button className="tp on" title={$t('停止循環 (Esc)')} onClick={() => useSession.getState().setLoop(null)}><Repeat1 size={15} /></button>}
         <MonitorVolume />
         <GridButton />
         {/* 不常用的按鈕收進「⋯」，滑過往上展開（跟音量一樣） */}
@@ -177,8 +178,8 @@ async function captureFrame() {
   const st = useStore.getState();
   const scoped = useTakeScope.getState();
   const take = takeById(scoped.id ?? undefined);
-  const time = take ? scoped.time : st.time;
-  if (st.playing) st.setPlaying(false);
+  const time = take ? scoped.time : useSession.getState().time;
+  if (useSession.getState().playing) useSession.getState().setPlaying(false);
   // 預覽每一格都會重設大小，這裡改成輸出解析度只影響這一次
   r.setSize(st.format.w, st.format.h, st.format.h);
   r.render(take ? takeCtx(take, makeCtx(st)) : makeCtx(st), time, 'preview', false);

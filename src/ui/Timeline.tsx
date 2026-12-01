@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { TRACK_SCALE } from '../engine/tracks';
 import { ClipBars } from './clipBars';
 import { snapActive } from './snapKey';
@@ -97,7 +98,7 @@ export function showPendingPlacement(result: Pick<PasteResult, 'fit' | 'preview'
 /** 貼上遇到重疊時才讓使用者決定如何處理；取消時不修改時間軸。 */
 export function pasteTimeline(at?: { time: number; track: number; kind: TrackKind }, point?: { x: number; y: number }) {
   const s = useStore.getState();
-  const target = at ?? (s.activeTrack ? { time: s.time, track: s.activeTrack.idx, kind: s.activeTrack.kind } : undefined);
+  const target = at ?? (s.activeTrack ? { time: useSession.getState().time, track: s.activeTrack.idx, kind: s.activeTrack.kind } : undefined);
   const result = s.paste(target);
   if (!result?.conflict) return;
   const head = document.querySelector('.timeline .playhead')?.getBoundingClientRect();
@@ -149,7 +150,7 @@ function nearest(v: number, pts: number[], _pps?: number) {
 
 function snapPoints(exclude: Set<string>, includePlayhead = true) {
   const s = useStore.getState();
-  const pts = [0, ...(includePlayhead ? [s.time] : []), ...beatSnapPoints(), ...s.markers.filter((m) => !exclude.has(`marker:${m.id}`)).map((m) => m.t)];
+  const pts = [0, ...(includePlayhead ? [useSession.getState().time] : []), ...beatSnapPoints(), ...s.markers.filter((m) => !exclude.has(`marker:${m.id}`)).map((m) => m.t)];
   (['clip', 'effect', 'audio', 'anim'] as ItemType[]).forEach((type) => {
     for (const c of s[LIST[type]] as AnyItem[]) if (!exclude.has(keyOf(type, c.id))) pts.push(c.start, c.start + c.duration);
   });
@@ -173,14 +174,14 @@ function snapPoints(exclude: Set<string>, includePlayhead = true) {
 /** 滑鼠 x → 時間軸時間：用當下的縮放與捲動算（拖曳中縮放也對得上） */
 function timeAtX(clientX: number): number {
   const lane = document.querySelector<HTMLElement>('.tl-scroll [data-lane-kind]');
-  return lane ? (clientX - lane.getBoundingClientRect().left) / useStore.getState().pps : 0;
+  return lane ? (clientX - lane.getBoundingClientRect().left) / useSession.getState().pps : 0;
 }
 /** 修剪時預覽顯示邊緣那一格（結尾：剛好在結尾之前一點點 = 片段的最後一格）；播放頭不動 */
 const trimView = (side: 'l' | 'r', start: number, duration: number) => useTrimView.setState({ t: side === 'r' ? start + duration - 1e-3 : start });
 
 /** 時間軸最小單位是一格（設定的格線）：拖曳時取最近的一格 */
 const qf = snapFrame;
-const livePps = () => useStore.getState().pps;
+const livePps = () => useSession.getState().pps;
 
 function laneAt(ev: PointerEvent, kind: TrackKind): number | null {
   for (const el of document.elementsFromPoint(ev.clientX, ev.clientY)) {
@@ -195,7 +196,7 @@ function listen(onMove: (ev: PointerEvent) => void, onUp?: (ev: PointerEvent) =>
   let last: PointerEvent | null = null;
   const move = (ev: PointerEvent) => { last = ev; onMove(ev); };
   const rerun = () => { const ev = last; if (ev) requestAnimationFrame(() => last === ev && onMove(ev)); };
-  const unsub = useStore.subscribe((st, prev) => { if (st.pps !== prev.pps) rerun(); });
+  const unsub = useSession.subscribe((st, prev) => { if (st.pps !== prev.pps) rerun(); });
   // 拖曳中捲動時間軸（滾輪 / 捲軸）：滑鼠沒動也要更新位置
   const onScroll = (e: Event) => { if ((e.target as Element)?.classList?.contains('tl-scroll')) rerun(); };
   window.addEventListener('scroll', onScroll, true);
@@ -242,7 +243,7 @@ function slipItem(e: React.PointerEvent, type: 'clip' | 'audio', it: AnyItem) {
   const m = S.media.find((x) => x.id === (it as Clip).mediaId);
   if (!m || m.missing || m.kind === 'image') return;
   S.select({ type, id: it.id });
-  const pps = S.pps;
+  const pps = useSession.getState().pps;
   const in0 = (it as Clip).in ?? 0;
   const speed = itemSpeed(type, it) ?? 1;
   const span = it.duration * speed; // 用掉的素材長度
@@ -280,7 +281,7 @@ function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 
   const end = Math.max(...group.map((g) => g.it.start + g.it.duration));
   const anchor = side === 'r' ? start : end;
   const edge0 = side === 'r' ? it.start + it.duration : it.start;
-  const pps = st.pps;
+  const pps = useSession.getState().pps;
   const pts = snapPoints(new Set(st.selected));
   const sp0 = itemSpeed(type, it) ?? 1;
   const x0 = e.clientX;
@@ -389,29 +390,29 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   if (e.shiftKey) return S.select({ type, id: it.id }, 'range');
   const already = S.selected.includes(key);
   if (!already) S.select({ type, id: it.id });
-  else useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track }, leftTab: 'editor' });
+  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track } }); useSession.setState({ leftTab: 'editor' }); }
 
   const st = useStore.getState();
-  const timeBeforeDrag = st.time;
+  const timeBeforeDrag = useSession.getState().time;
   const group = st.selected
     .map(parseKey)
     .map(({ type: t, id }) => ({ type: t, it: (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)! }))
     .filter((g) => g.it);
   // 鎖住的片段（或選取裡有鎖住的）：只選取、不拖
   if (group.some((g) => st.tracks[KIND_OF[g.type]][g.it.track]?.locked || g.it.locked)) return;
-  const pps = st.pps;
+  const pps = useSession.getState().pps;
   // 吸附點不含播放頭（播放頭會跟著片段走）
   const pts = snapPoints(new Set(st.selected)).slice(0);
   pts.splice(1, 1);
   const movingKeys = new Set(st.selected);
   // 按下就移動播放頭（不等放開，沒有延遲）：點未選中的片段 → 移到片段開頭，但播放頭已經在片段裡就不動；
   // 點已選中的片段 → 回到片段開頭。接著拖曳的話，播放頭在片段裡就跟著片段一起移動（看到的還是同一格）
-  let inside = st.time >= it.start - 1e-6 && st.time < it.start + it.duration;
+  let inside = useSession.getState().time >= it.start - 1e-6 && useSession.getState().time < it.start + it.duration;
   if (already || !inside) {
-    st.setTime(it.start);
+    useSession.getState().setTime(it.start);
     inside = true;
   }
-  const head = useStore.getState().time;
+  const head = useSession.getState().time;
   const minStart = Math.min(...group.map((g) => g.it.start));
   const kind = KIND_OF[type];
   const x0 = e.clientX, y0 = e.clientY;
@@ -446,7 +447,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
       }
       useStore.getState().patchItems(patches);
       if (dTrack) useStore.getState().setActiveTrack({ kind, idx: it.track + dTrack });
-      if (inside) useStore.getState().setTime(head + fdt);
+      if (inside) useSession.getState().setTime(head + fdt);
       const current = useStore.getState();
       const attached = attachedAudioIds(current);
       const visualLane = (t: ItemType, x: AnyItem) => {
@@ -516,7 +517,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
   if (e.shiftKey && !e.ctrlKey && !e.metaKey) return before.select({ type, id: it.id }, 'range');
   if ((e.ctrlKey || e.metaKey) && (type !== 'clip' || before.selected.length > 1)) return stretchItems(e, type, it, side);
   if (!before.selected.includes(key)) before.select({ type, id: it.id });
-  else useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track }, leftTab: 'editor' });
+  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track } }); useSession.setState({ leftTab: 'editor' }); }
   const S = useStore.getState();
   const edge0 = side === 'r' ? it.start + it.duration : it.start;
   const showEffectiveSnap = (snap: { v: number; d: number }, edge: number) => {
@@ -528,7 +529,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
     return selectedItemsAtTime(S[LIST[itemType]] as AnyItem[], selectedIds, edge0, side === 'r' ? 'end' : 'start')
       .map((item) => ({ type: itemType, item }));
   });
-  const pps = S.pps;
+  const pps = useSession.getState().pps;
   const movingKeys = new Set<string>();
   const addLinkedItems = (itemType: ItemType, item: AnyItem) => {
     movingKeys.add(keyOf(itemType, item.id));
@@ -791,7 +792,7 @@ function resizeTransition(e: React.PointerEvent, c: Clip, side: TrSide, handle: 
   }
   const S = useStore.getState();
   S.select({ type: 'transition', id: trSelId(c.id, side) });
-  const pps = S.pps;
+  const pps = useSession.getState().pps;
   const pts = snapPoints(new Set([trSelId(c.id, side)]));
   // 轉場的固定點：剪接點的中心 / 開頭轉場的片段開頭 / 結尾轉場的片段結尾
   const anchor = w.mode === 'cut' ? w.t0 + w.d / 2 : w.mode === 'head' ? c.start : c.start + c.duration;
@@ -876,7 +877,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
         const st = useStore.getState();
         const its = st.selected.map(parseKey).map(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)).filter((x): x is AnyItem => !!x);
         const list = its.length ? its : [it];
-        S.setLoop({ a: Math.min(...list.map((x) => x.start)), b: Math.max(...list.map((x) => x.start + x.duration)) });
+        useSession.getState().setLoop({ a: Math.min(...list.map((x) => x.start)), b: Math.max(...list.map((x) => x.start + x.duration)) });
       },
     },
     { separator: true },
@@ -986,14 +987,14 @@ export function bottomSlot(kind: TrackKind): { at: number; level?: number } {
  */
 function layerRows() {
   const S = useStore.getState();
-  const screen = displayRows(S.tracks, S.upperAt);
-  return { screen, layer: S.upperAt === 'top' ? screen : [...screen].reverse() };
+  const screen = displayRows(S.tracks, useSession.getState().upperAt);
+  return { screen, layer: useSession.getState().upperAt === 'top' ? screen : [...screen].reverse() };
 }
 
 /** 新軌道先加在清單最後（原本軌道的編號不變），再插到顯示順序的 screenPos */
 function insertTracksAt(screenPos: number, count: Record<TrackKind, number>, layerOrder: boolean) {
   const S = useStore.getState();
-  const before = displayRows(S.tracks, S.upperAt);
+  const before = displayRows(S.tracks, useSession.getState().upperAt);
   const added: { kind: TrackKind; idx: number }[] = [];
   for (const k of KINDS) {
     for (let i = 0; i < count[k]; i++) {
@@ -1002,7 +1003,7 @@ function insertTracksAt(screenPos: number, count: Record<TrackKind, number>, lay
     }
   }
   // 依圖層順序指定時，畫面上的順序要跟圖層一致（上層在下方 → 反過來）
-  if (layerOrder && S.upperAt === 'bottom') added.reverse();
+  if (layerOrder && useSession.getState().upperAt === 'bottom') added.reverse();
   const order = [...before];
   order.splice(Math.max(0, Math.min(order.length, screenPos)), 0, ...added);
   useStore.getState().reorderTracks(order);
@@ -1011,7 +1012,7 @@ function insertTracksAt(screenPos: number, count: Record<TrackKind, number>, lay
 /** 在某條軌道下方（畫面上）插入新軌道 */
 function insertTracksBelow(kind: TrackKind, idx: number, count: Record<TrackKind, number>) {
   const S = useStore.getState();
-  const before = displayRows(S.tracks, S.upperAt);
+  const before = displayRows(S.tracks, useSession.getState().upperAt);
   const pos = before.findIndex((r) => r.kind === kind && r.idx === idx);
   insertTracksAt(pos < 0 ? before.length : pos + 1, count, false);
 }
@@ -1021,8 +1022,8 @@ function AddTrackPanel({ state, close }: { state: AddTrackState; close: () => vo
   const tracks = useStore((s) => s.tracks);
   const [count, setCount] = useState<Record<TrackKind, number>>({ video: 0, fx: 0, audio: 0, [state.kind]: 1 } as Record<TrackKind, number>);
   // 位置（圖層順序）：預設 = 畫面最下方
-  const n = displayRows(tracks, useStore.getState().upperAt).length;
-  const [layerPos, setLayerPos] = useState(() => (useStore.getState().upperAt === 'top' ? n : 0));
+  const n = displayRows(tracks, useSession.getState().upperAt).length;
+  const [layerPos, setLayerPos] = useState(() => (useSession.getState().upperAt === 'top' ? n : 0));
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: state.x, y: state.y });
 
@@ -1056,7 +1057,7 @@ function AddTrackPanel({ state, close }: { state: AddTrackState; close: () => vo
       if (total) toast($t('已新增 {0} 條軌道', total));
       return close();
     }
-    insertTracksAt(S.upperAt === 'top' ? layerPos : n - layerPos, count, true);
+    insertTracksAt(useSession.getState().upperAt === 'top' ? layerPos : n - layerPos, count, true);
     if (total) toast($t('已新增 {0} 條軌道', total));
     close();
   };
@@ -1395,7 +1396,7 @@ const rowH = (tracks: Tracks, kind: TrackKind, idx: number) => tracks[kind][idx]
 /** 軌道在畫面上往上 / 下移一格（任何種類的軌道都可以互相交錯）；to = 'top' / 'bottom' 直接移到最上 / 最下 */
 function moveRow(kind: TrackKind, idx: number, to: -1 | 1 | 'top' | 'bottom') {
   const S = useStore.getState();
-  const rows = displayRows(S.tracks, S.upperAt);
+  const rows = displayRows(S.tracks, useSession.getState().upperAt);
   const i = rows.findIndex((r) => r.kind === kind && r.idx === idx);
   if (i < 0) return;
   const rest = rows.filter((_, j) => j !== i);
@@ -1471,7 +1472,7 @@ export function Timeline() {
   const labelW = Math.max(labelPx, 140 + Math.max(0, Math.max(...(['video', 'fx', 'audio'] as TrackKind[]).map((k) => String(tracks[k].length).length)) - 2) * 9);
   const media = useStore((s) => s.media);
   const modules = useStore((s) => s.modules);
-  const pps = useStore((s) => s.pps);
+  const pps = useSession((s) => s.pps);
   const sel = useStore((s) => s.selection);
   /** 一起選取的轉場（多選） */
   const trIds = useTrSel((s) => s.ids);
@@ -1481,7 +1482,7 @@ export function Timeline() {
   const upperAt = useLayout((s) => s.upperLayerAt);
   // store 需要知道顯示方向（新增軌道 / 取消連結時判斷「下面」是哪裡）
   useEffect(() => {
-    if (useStore.getState().upperAt !== upperAt) useStore.setState({ upperAt });
+    if (useSession.getState().upperAt !== upperAt) useSession.setState({ upperAt });
   }, [upperAt]);
   const activeTrack = useStore((s) => s.activeTrack);
   const S = useStore.getState();
@@ -1546,7 +1547,7 @@ export function Timeline() {
     const box = scrollRef.current;
     const it = sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim' ? (useStore.getState()[LIST[sel.type]] as AnyItem[]).find((x) => x.id === sel.id) : undefined;
     if (box && it) {
-      const pps = useStore.getState().pps;
+      const pps = useSession.getState().pps;
       const viewW = box.clientWidth - labelW;
       const a = it.start * pps, b = (it.start + it.duration) * pps;
       if (a < box.scrollLeft || a > box.scrollLeft + viewW - 40) box.scrollLeft = Math.max(0, a - Math.min(80, viewW / 4));
@@ -1580,10 +1581,10 @@ export function Timeline() {
       const s = useStore.getState();
       const rect = el.getBoundingClientRect();
       const off = e.clientX - rect.left - labelW;
-      const np = Math.min(PPS_MAX, Math.max(PPS_MIN, s.pps * (action.delta < 0 ? 1.15 : 1 / 1.15)));
-      if (np === s.pps) return;
-      zoomAnchor.current = { t: (el.scrollLeft + off) / s.pps, off }; // 滑鼠底下的時間點不動
-      s.setPps(np);
+      const np = Math.min(PPS_MAX, Math.max(PPS_MIN, useSession.getState().pps * (action.delta < 0 ? 1.15 : 1 / 1.15)));
+      if (np === useSession.getState().pps) return;
+      zoomAnchor.current = { t: (el.scrollLeft + off) / useSession.getState().pps, off }; // 滑鼠底下的時間點不動
+      useSession.getState().setPps(np);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     // 中鍵拖曳：上下左右平移時間軸（先擋掉瀏覽器的中鍵自動捲動）
@@ -1622,7 +1623,7 @@ export function Timeline() {
     const ro = new ResizeObserver(updView);
     ro.observe(el);
     // 其他方式縮放（滑桿、= / - 鍵、選單）：播放頭在畫面內就固定播放頭，否則固定畫面中間
-    const unsub = useStore.subscribe((s, p) => {
+    const unsub = useSession.subscribe((s, p) => {
       if (s.pps === p.pps || zoomAnchor.current) return;
       const viewW = el.clientWidth - labelW;
       const px = s.time * p.pps - el.scrollLeft;
@@ -1632,13 +1633,13 @@ export function Timeline() {
     const fit = () => {
       const dur = Math.max(1, projectDuration(useStore.getState()));
       const np = Math.min(PPS_MAX, Math.max(PPS_MIN, (el.clientWidth - labelW - 40) / dur));
-      if (np !== useStore.getState().pps) zoomAnchor.current = { t: 0, off: 0 }; // 縮放沒變就不會重畫，不能留下錨點
-      useStore.getState().setPps(np);
+      if (np !== useSession.getState().pps) zoomAnchor.current = { t: 0, off: 0 }; // 縮放沒變就不會重畫，不能留下錨點
+      useSession.getState().setPps(np);
       el.scrollLeft = 0;
     };
     window.addEventListener('timeline-fit', fit);
     const reveal = () => {
-      const x = useStore.getState().time * useStore.getState().pps;
+      const x = useSession.getState().time * useSession.getState().pps;
       const viewW = el.clientWidth - labelW;
       if (x > el.scrollLeft + viewW - 40 || x < el.scrollLeft) el.scrollLeft = x - viewW / 2;
     };
@@ -1664,12 +1665,12 @@ export function Timeline() {
     e.stopPropagation();
     stopPreviewFx();
     // 播放頭對齊到 1/60 秒一格
-    S.setTime(nearest(snapFrame(timeAt(e.clientX)), markerSnapPoints(S.markers)).v);
+    useSession.getState().setTime(nearest(snapFrame(timeAt(e.clientX)), markerSnapPoints(S.markers)).v);
     document.body.classList.add('resizing-v');
     listen(
       (ev) => {
         setScrubbing(true); // 真的拖了才播聲音（單擊不出聲）
-        S.setTime(nearest(snapFrame(timeAt(ev.clientX)), markerSnapPoints(useStore.getState().markers)).v);
+        useSession.getState().setTime(nearest(snapFrame(timeAt(ev.clientX)), markerSnapPoints(useStore.getState().markers)).v);
       },
       () => {
         setScrubbing(false);
@@ -1756,7 +1757,7 @@ export function Timeline() {
           // 同一個縫隙只用一種表示：「下一條的上緣」一律換成「上一條的下緣」（上一條在拖曳的軌道裡就不換）
           if (over.edge === 'top') {
             const st = useStore.getState();
-            const rows = displayRows(st.tracks, st.upperAt);
+            const rows = displayRows(st.tracks, useSession.getState().upperAt);
             const prev = rows[rows.findIndex((x) => x.kind === over!.kind && x.idx === over!.idx) - 1];
             if (prev && !moving.includes(rowKey(prev))) over = { kind: prev.kind, idx: prev.idx, edge: 'bottom' };
           }
@@ -1767,7 +1768,7 @@ export function Timeline() {
       () => {
         setTrackDrag(null);
         const st = useStore.getState();
-        const rows = displayRows(st.tracks, st.upperAt);
+        const rows = displayRows(st.tracks, useSession.getState().upperAt);
         if (!moved) {
           return pickTrack(rows, { kind, idx }, mode);
         }
@@ -1778,7 +1779,7 @@ export function Timeline() {
         // 移動後編號會變：用新順序的位置找回移動的軌道，保持選取
         const pos = next.map((r, i) => (moving.includes(rowKey(r)) ? i : -1)).filter((i) => i >= 0);
         st.reorderTracks(next);
-        const after = displayRows(useStore.getState().tracks, useStore.getState().upperAt);
+        const after = displayRows(useStore.getState().tracks, useSession.getState().upperAt);
         const keys = pos.map((i) => rowKey(after[i]));
         useTrackSel.setState({ keys: moving.length > 1 || sel0.includes(me) ? keys : [keys[0]], anchor: keys[0] });
         const a = after[next.findIndex((r) => rowKey(r) === me)];
@@ -1831,7 +1832,7 @@ export function Timeline() {
       { label: $t('貼上到這裡'), shortcut: 'Ctrl+V', action: S.clipboard ? () => pasteTimeline({ time: t, track: idx, kind }, { x: e.clientX, y: e.clientY }) : undefined },
       { label: $t('選取軌道上所有片段'), action: !locked && trackItemKeys(kind, idx).length ? () => selectTrackItems(kind, idx) : undefined },
       { label: $t('選取這裡之後的片段'), action: !locked && trackItemKeys(kind, idx, t).length ? () => selectTrackItems(kind, idx, t) : undefined },
-      ...(useStore.getState().loop ? [{ label: $t('停止循環'), action: () => useStore.getState().setLoop(null) }] : []),
+      ...(useSession.getState().loop ? [{ label: $t('停止循環'), action: () => useSession.getState().setLoop(null) }] : []),
       ...(kind === 'video' ? [{ label: $t('在這裡加入文字'), action: () => S.addText('title', t, idx) }] : []),
       { separator: true },
       addTrackMenu(e, kind, idx),
@@ -1852,7 +1853,7 @@ export function Timeline() {
       { label: $t('恢復預設高度'), action: st.height ? () => S.setTrackHeight(kind, idx, undefined) : undefined },
     ];
     {
-      const rows = displayRows(tracks, useStore.getState().upperAt);
+      const rows = displayRows(tracks, useSession.getState().upperAt);
       const i = rows.findIndex((r) => r.kind === kind && r.idx === idx);
       items.push({ separator: true });
       // 右鍵的軌道在多選裡：整組一起移
@@ -1865,7 +1866,7 @@ export function Timeline() {
         return () => {
           const pos = next.map((r, j) => (group.includes(rowKey(r)) ? j : -1)).filter((j) => j >= 0);
           useStore.getState().reorderTracks(next);
-          const after = displayRows(useStore.getState().tracks, useStore.getState().upperAt);
+          const after = displayRows(useStore.getState().tracks, useSession.getState().upperAt);
           useTrackSel.setState({ keys: pos.map((j) => rowKey(after[j])) });
         };
       };
@@ -2064,7 +2065,7 @@ export function Timeline() {
                     const mode = e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'single';
                     const pick = () => {
                       const S2 = useStore.getState();
-                      pickTrack(displayRows(S2.tracks, S2.upperAt), { kind, idx }, mode);
+                      pickTrack(displayRows(S2.tracks, useSession.getState().upperAt), { kind, idx }, mode);
                     };
                     if (st.locked) return pick();
                     startMarquee(e, pick);
@@ -2137,8 +2138,8 @@ const fromSlider = (v: number) => ZMIN * Math.pow(ZMAX / ZMIN, v / 1000);
 
 function TimelineToolbar() {
   const { canUndo, canRedo } = useHistory();
-  const snap = useStore((s) => s.snap);
-  const pps = useStore((s) => s.pps);
+  const snap = useSession((s) => s.snap);
+  const pps = useSession((s) => s.pps);
   const beatsOn = useLayout((s) => s.beats);
   const S = useStore.getState();
   return (
@@ -2147,7 +2148,7 @@ function TimelineToolbar() {
       <button className="tbtn" disabled={!canRedo} onClick={redo} title={$t('重做 (Ctrl+Shift+Z)')}><Redo2 size={15} /></button>
       <span className="sep" />
       <button className="tbtn" onClick={S.split} title={$t('在播放頭分割 (S)')}><Scissors size={14} /> <span className="tb-lbl">{$t('分割')}</span></button>
-      <button className={`tbtn ${snap ? 'on' : ''}`} onClick={() => S.setSnap(!snap)} title={$t('磁吸對齊 (N)')}><Magnet size={14} /> <span className="tb-lbl">{$t('磁吸')}</span></button>
+      <button className={`tbtn ${snap ? 'on' : ''}`} onClick={() => useSession.getState().setSnap(!snap)} title={$t('磁吸對齊 (N)')}><Magnet size={14} /> <span className="tb-lbl">{$t('磁吸')}</span></button>
       <button
         className={`tbtn ${beatsOn ? 'on' : ''}`}
         title={$t('節拍格線與節拍指令')}
@@ -2171,7 +2172,7 @@ function TimelineToolbar() {
         <Drum size={14} /> <span className="tb-lbl">{$t('節拍')}</span> <ChevronDown size={11} />
       </button>
       <span className="spacer" />
-      <input className="zoom" type="range" min={0} max={1000} value={toSlider(pps)} onChange={(e) => S.setPps(fromSlider(+e.target.value))} title={$t('時間軸縮放（Ctrl+滾輪）')} />
+      <input className="zoom" type="range" min={0} max={1000} value={toSlider(pps)} onChange={(e) => useSession.getState().setPps(fromSlider(+e.target.value))} title={$t('時間軸縮放（Ctrl+滾輪）')} />
       <button className="tbtn" onClick={() => window.dispatchEvent(new Event('timeline-fit'))} title={$t('整個專案符合視窗 (\\)')}><ArrowLeftRight size={14} /> <span className="tb-lbl">{$t('符合')}</span></button>
     </div>
   );
@@ -2240,7 +2241,7 @@ const Ruler = React.memo(function Ruler({ end, pps, onPointerDown }: { end: numb
   const n = Math.round(major * fps());
   const ticks: number[] = [];
   for (let f = 0; f / fps() <= end; f += n) ticks.push(f / fps());
-  const loop = useStore((s) => s.loop);
+  const loop = useSession((s) => s.loop);
   const markers = useStore((s) => s.markers);
   const w = minor * pps;
   const clear = async () => {
@@ -2260,7 +2261,7 @@ const Ruler = React.memo(function Ruler({ end, pps, onPointerDown }: { end: numb
       { label: $t('刪除標記'), danger: true, action: () => useStore.getState().removeMarker(id) },
     ] : [
       { label: $t('在這裡加標記'), action: () => useStore.getState().addMarker(qf(timeAtX(e.clientX))) },
-      { label: $t('在播放頭加標記'), action: () => useStore.getState().addMarker(useStore.getState().time) },
+      { label: $t('在播放頭加標記'), action: () => useStore.getState().addMarker(useSession.getState().time) },
     ];
     items.push({ separator: true }, { label: $t('清除所有標記'), disabled: !markers.length, danger: true, action: () => { void clear(); } });
     openMenu(e.clientX, e.clientY, items);
@@ -2282,7 +2283,7 @@ const Ruler = React.memo(function Ruler({ end, pps, onPointerDown }: { end: numb
           e.stopPropagation(); e.preventDefault();
           const x0 = e.clientX, t0 = marker.t;
           let moved = false;
-          useStore.getState().setTime(t0);
+          useSession.getState().setTime(t0);
           listen((ev) => {
             if (!moved && Math.abs(ev.clientX - x0) < 3) return;
             moved = true;
@@ -2335,7 +2336,7 @@ function MarkerLines({ pps }: { pps: number }) {
 }
 
 function RulerHead({ pps }: { pps: number }) {
-  const t = useStore((s) => s.time);
+  const t = useSession((s) => s.time);
   return <div className="ruler-playhead" style={{ transform: `translateX(${t * pps}px)` }} />;
 }
 
@@ -2346,8 +2347,8 @@ window.addEventListener('pointerup', () => (pointerHeld = false), true);
 window.addEventListener('blur', () => (pointerHeld = false));
 
 function Playhead({ pps, labelW, scrollRef }: { pps: number; labelW: number; scrollRef: React.RefObject<HTMLDivElement> }) {
-  const t = useStore((s) => s.time);
-  const playing = useStore((s) => s.playing);
+  const t = useSession((s) => s.time);
+  const playing = useSession((s) => s.playing);
   const x = t * pps;
   const ppsRef = useRef(pps);
   useEffect(() => {

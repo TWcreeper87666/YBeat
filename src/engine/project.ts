@@ -1,6 +1,7 @@
 import { $t } from '../i18n';
 import { afterRelease, pointerHeld } from './pointerHold';
 import { create } from 'zustand';
+import { useSession } from '../sessionStore';
 import { DEFAULT_FORMAT, DEFAULT_TRACKS, makeAudio, projectModuleIds, makeClip, usedMediaIds, useStore, type Clip, type AnimItem, type Media } from '../store';
 import type { Module } from '../modules/builtin';
 import { historyPath, resetHistory, settleHistory } from './history';
@@ -212,6 +213,7 @@ async function loadProject() {
         audios: (data.audios ?? []).map((a) => makeAudio(a)), anims: projectAnims(data),
         markers: data.markers ?? [], tracks: data.tracks ?? DEFAULT_TRACKS, format: data.format ?? DEFAULT_FORMAT,
       }));
+      resetProjectSession();
       setAutoEditPart(data.autoEdit, media);
     }
   } catch (e) {
@@ -223,12 +225,22 @@ async function loadProject() {
   startAutosave();
 }
 
+export function resetProjectSession() {
+  useSession.setState({ time: 0, playing: false, loop: null });
+}
+
+export function applyImportedProjectState(next: Parameters<typeof useStore.setState>[0]) {
+  useStore.setState(next);
+  resetProjectSession();
+}
+
 export async function newProject() {
   clearDetachedMedia();
   useStore.setState({
     ...emptyDoc(),
-    selection: null, selected: [], time: 0, playing: false, loop: null,
+    selection: null, selected: [],
   });
+  resetProjectSession();
   setAutoEditPart(undefined, []);
   resetHistory();
   await run('media', 'readwrite', (os) => os.clear()).catch(() => {});
@@ -284,7 +296,7 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
       markers: project.markers ?? [], format: project.format ?? DEFAULT_FORMAT }),
     // 專案包附的自訂模組補進 store；同 id 的保留使用者自己的
     ...(project.modules?.length ? { modules: [...useStore.getState().modules, ...project.modules.filter((m) => !m.builtin && !useStore.getState().modules.some((x) => x.id === m.id))] } : {}),
-    selection: null, selected: [], time: 0, playing: false, loop: null,
+    selection: null, selected: [],
   };
   clearTimeout(saveTimer);
   clearDetachedMedia();
@@ -301,7 +313,7 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
   });
   for (const m of media) { const blob = decoded.get(m.id); if (blob) { m.url = URL.createObjectURL(blob); if (m.kind === 'image') m.thumb = m.url; } }
   for (const m of old) if (m.url.startsWith('blob:')) URL.revokeObjectURL(m.url);
-  useStore.setState(next);
+  applyImportedProjectState(next);
   setAutoEditPart(project.autoEdit, media);
   resetHistory();
   await pruneCaches(ids);

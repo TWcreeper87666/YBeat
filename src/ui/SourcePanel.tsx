@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { useMonitor } from '../engine/audio';
 import { create } from 'zustand';
@@ -34,7 +35,7 @@ export function openColor(color: string) {
 
 /** 暫停預覽：時間軸播放、素材試看都停 */
 export function pausePreviews() {
-  if (useStore.getState().playing) useStore.getState().setPlaying(false);
+  if (useSession.getState().playing) useSession.getState().setPlaying(false);
   useSource.setState((s) => ({ pauseN: s.pauseN + 1 }));
 }
 
@@ -45,8 +46,10 @@ export const closeSource = () => useSource.getState().open && useSource.setState
 usePreviewFx.subscribe((s, p) => {
   if ((s.fx && !p.fx) || (s.text && !p.text)) closeSource();
 });
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
   if ((s.playing && !p.playing) || s.time !== p.time) closeSource();
+});
+useStore.subscribe((s, p) => {
   if (s.selection && s.selection !== p.selection && useSource.getState().inspect) useSource.setState({ inspect: false });
 });
 useEditorWindow.subscribe((s, p) => {

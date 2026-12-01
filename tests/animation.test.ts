@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 import { strict as assert } from 'node:assert';
@@ -77,15 +78,15 @@ console.log('PASS project animation round trip');
 
 const reset = () => {
   resetHistory();
-  useStore.setState({ clips: [], effects: [], audios: [], anims: [base], tracks: { video: [{}], fx: [], audio: [] },
-    selected: ['anim:anim-test'], selection: { type: 'anim', id: 'anim-test' }, time: 2, clipboard: null });
+  useStore.setState({ clips: [], effects: [], audios: [], anims: [base], tracks: { video: [{}], fx: [], audio: [] }, selected: ['anim:anim-test'], selection: { type: 'anim', id: 'anim-test' }, clipboard: null });
+  useSession.setState({ time: 2 });
   resetHistory();
 };
 reset();
 setBeatSource(() => [0, 1, 2, 3, 4, 5, 6]);
 useStore.getState().patchItems({ 'anim:anim-test': { start: 0.2 } });
 assert.ok(Math.abs(useStore.getState().anims[0].beatTimes![1] - 0.8) < 1e-8);
-useStore.setState({ time: 2.2 });
+useSession.setState({ time: 2.2 });
 useStore.getState().trim('start');
 assert.equal(useStore.getState().anims[0].start, 2.2);
 assert.ok(Math.abs(useStore.getState().anims[0].beatTimes![1] - 0.8) < 1e-8);

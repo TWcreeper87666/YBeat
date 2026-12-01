@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import React from 'react';
 import { clientToCanvasPoint } from './canvasPoint';
 import { create } from 'zustand';
@@ -54,7 +55,7 @@ interface Target { key: string; label: string; mask: Mask; set(v: Vals): void; a
 /** 依目前選取，收集要顯示的遮罩 */
 function useTargets(): Target[] {
   const sel = useStore((s) => s.selection);
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   const effects = useStore((s) => s.effects);
   const clips = useStore((s) => s.clips);
   const modules = useStore((s) => s.modules);
@@ -209,7 +210,7 @@ export function drawTarget(key: string): DrawTarget | null {
   const s = useStore.getState();
   const lo = layerOf(key, s);
   if (lo) {
-    const local = Math.min(Math.max(0, s.time - lo.a.start), Math.max(0, lo.a.duration - 1e-4));
+    const local = Math.min(Math.max(0, useSession.getState().time - lo.a.start), Math.max(0, lo.a.duration - 1e-4));
     const { a: la, layer: ll } = lo;
     const upd = (st: S, fn: (l: AnimLayer) => AnimLayer | null): S => ({ ...st, anims: st.anims.map((a) => (a.id === la.id
       ? { ...a, layers: a.layers.flatMap((l) => { if (l.id !== ll.id) return [l]; const n = fn(l); return n ? [n] : []; }) } : a)) });
@@ -229,7 +230,7 @@ export function drawTarget(key: string): DrawTarget | null {
   }
   const anim = animOf(key, s);
   if (anim) {
-    const local = Math.min(Math.max(0, s.time - anim.start), Math.max(0, anim.duration - 1e-4));
+    const local = Math.min(Math.max(0, useSession.getState().time - anim.start), Math.max(0, anim.duration - 1e-4));
     return {
       mask: animMaskNow(anim, local),
       cut: true,
@@ -264,7 +265,7 @@ export function drawTarget(key: string): DrawTarget | null {
   const item = o.kind === 'fx' ? o.fx : o.f;
   const start = o.kind === 'fx' ? o.fx.start : o.clip.start;
   const dur = o.kind === 'fx' ? o.fx.duration : o.clip.duration;
-  const local = Math.min(Math.max(0, s.time - start), Math.max(0, dur - 1e-4));
+  const local = Math.min(Math.max(0, useSession.getState().time - start), Math.max(0, dur - 1e-4));
   const cut = o.kind === 'cfx' && o.f.moduleId === CLIP_MASK_ID;
   const noMask = { mask: { ...DEFAULT_MASK, ...item.mask, shape: 'none' } };
   return {
@@ -299,7 +300,7 @@ export function timeInside(key: string): number | null {
     if (!o) return null;
     [a, b] = o.kind === 'fx' ? [o.fx.start, o.fx.start + o.fx.duration] : [o.clip.start, o.clip.start + o.clip.duration];
   }
-  return s.time >= a && s.time < b ? s.time : a;
+  return useSession.getState().time >= a && useSession.getState().time < b ? useSession.getState().time : a;
 }
 
 const HANDLES: { k: string; sx: -1 | 0 | 1; sy: -1 | 0 | 1 }[] = [

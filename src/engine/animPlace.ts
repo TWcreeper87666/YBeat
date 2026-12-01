@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /** 動畫放到時間軸：吸附到拍、從底下的片段填圖片位置、找空的影片軌 */
 import { animById, updateAnimById } from './itemSource';
 import { comboClipFx, mediaUsable, uid, useStore, type Clip, type ClipFx, type Media } from '../store';
@@ -22,7 +23,7 @@ function beatLenAt(t: number): number {
 }
 
 /** 拖曳中的預覽長度（組合動畫照它自己的拍數，其他 4 拍） */
-export const animDropDur = (source?: string) => beatLenAt(useStore.getState().time) * (isCombo(source) ? comboBeats(source) : 4);
+export const animDropDur = (source?: string) => beatLenAt(useSession.getState().time) * (isCombo(source) ? comboBeats(source) : 4);
 
 /** 範本 / 我的動畫要用幾拍 */
 const beatsOf = (item: AnimItem) => Math.max(1, Math.ceil(Math.max(...item.layers.map((l) => l.toBeat), 1) - 1e-6));

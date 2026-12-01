@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { strict as assert } from 'node:assert';
 (globalThis as { requestAnimationFrame?: (f: () => void) => number }).requestAnimationFrame = () => 0;
 import { makeClip, useStore, type Clip } from '../src/store';
@@ -7,11 +8,8 @@ const tr = (moduleId: string, duration = 0.4) => ({ moduleId, params: {}, durati
 // 同一條軌道三個相接的片段：b、c 開頭各有剪接點轉場
 const clip = (id: string, start: number, p: Partial<Clip> = {}) => makeClip({ id, mediaId: 'm', track: 0, start, duration: 2, ...p });
 const reset = () => {
-  useStore.setState({
-    media: [], audios: [], effects: [], selection: null, selected: [], time: 0,
-    tracks: { video: [{}], fx: [], audio: [] },
-    clips: [clip('a', 0), clip('b', 2, { transitionIn: tr('tr-crossfade') }), clip('c', 4, { transitionIn: tr('tr-push', 0.6) })],
-  });
+  useStore.setState({ media: [], audios: [], effects: [], selection: null, selected: [], tracks: { video: [{}], fx: [], audio: [] }, clips: [clip('a', 0), clip('b', 2, { transitionIn: tr('tr-crossfade') }), clip('c', 4, { transitionIn: tr('tr-push', 0.6) })] });
+  useSession.setState({ time: 0 });
   useTrSel.setState({ ids: [] });
 };
 const no = { ctrlKey: false, metaKey: false, shiftKey: false };

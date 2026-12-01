@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { snapFrame } from '../engine/rulerTicks';
 import { snapActive } from './snapKey';
 import { addAnimLayerFx, animDropDur, placeAnim, setAnimSlot } from '../engine/animPlace';
@@ -231,13 +232,13 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   if (!info || !info.accepts(lane)) return null;
 
   // 吸附（跟在時間軸上拖片段一樣）：開頭或結尾吸到播放頭、節拍、標記、所有軌道的片段 / 特效 / 動畫頭尾
-  const pps = s.pps;
+  const pps = useSession.getState().pps;
   // 時間軸最小單位是一格（1/60 秒）
   let time = Math.max(0, snapFrame((x - laneEl.getBoundingClientRect().left) / pps));
   let snapped: number | null = null;
   if (snapActive()) {
     const attached = attachedAudioIds(s);
-    const pts = [0, s.time, ...beatSnapPoints(), ...s.markers.map((m) => m.t)];
+    const pts = [0, useSession.getState().time, ...beatSnapPoints(), ...s.markers.map((m) => m.t)];
     for (const it of [...s.clips, ...s.effects, ...s.anims, ...s.audios.filter((a) => !attached.has(a.id))]) pts.push(it.start, it.start + it.duration);
     const r = snapSpan(time, info.dur, pts, SNAP_PX / pps);
     time = r.start;

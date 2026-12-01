@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { strict as assert } from 'node:assert';
 (globalThis as { requestAnimationFrame?: (f: () => void) => number }).requestAnimationFrame = () => 0;
 import { beatHits, manualHits, fxWindow, normalizeHits, overwriteHits, scatterPoint, setBeatSource, splitTiming, timingIndex, triggerOpts, triggerIndex, triggerMarks, triggerWindow, type FxTiming } from '../src/engine/trigger';
@@ -56,14 +57,16 @@ const block = (p: Partial<FxItem> = {}): FxItem => ({
   stack: [{ id: 's1', moduleId: 'glow', params: {}, keys: { k: [key(1, 0), key(3, 1)] } }],
   ...p,
 });
-useStore.setState({ clips: [], audios: [], tracks: { video: [{}], fx: [{}], audio: [] }, effects: [block()], selected: ['effect:f'], selection: { type: 'effect', id: 'f' }, time: 2 });
+useStore.setState({ clips: [], audios: [], tracks: { video: [{}], fx: [{}], audio: [] }, effects: [block()], selected: ['effect:f'], selection: { type: 'effect', id: 'f' } });
+useSession.setState({ time: 2 });
 useStore.getState().split();
 let fx = useStore.getState().effects.sort((a, b) => a.start - b.start);
 assert.equal(fx.length, 2);
 assert.equal(fx[1].stack?.[0].keys?.k[0].t, 0, '後半段疊加特效的關鍵影格從 0 開始');
 assert.notEqual(fx[1].stack?.[0].id, 's1', '後半段疊加特效換新 id');
 
-useStore.setState({ effects: [block({ trigger: { kind: 'beat', every: 1 } })], selected: ['effect:f'], selection: { type: 'effect', id: 'f' }, time: 2 });
+useStore.setState({ effects: [block({ trigger: { kind: 'beat', every: 1 } })], selected: ['effect:f'], selection: { type: 'effect', id: 'f' } });
+useSession.setState({ time: 2 });
 useStore.getState().split();
 fx = useStore.getState().effects.sort((a, b) => a.start - b.start);
 assert.deepEqual(fx[1].keys, block().keys, '有觸發：關鍵影格照原樣');
@@ -150,7 +153,8 @@ console.log('PASS 轉場方塊');
 
   // 切割片段：片段特效的 timing 分到兩段
   const clip = makeClip({ id: 'c', mediaId: 'm', start: 0, duration: 4, effects: [{ id: 'e', moduleId: 'blur', params: {}, timing: { kind: 'hits', hits: [{ t: 0.5, d: 0.5 }, { t: 3, d: 0.5 }] } }] });
-  useStore.setState({ clips: [clip], effects: [], media: [], selected: ['clip:c'], selection: { type: 'clip', id: 'c' }, time: 2 });
+  useStore.setState({ clips: [clip], effects: [], media: [], selected: ['clip:c'], selection: { type: 'clip', id: 'c' } });
+  useSession.setState({ time: 2 });
   useStore.getState().split();
   const cs = useStore.getState().clips.sort((x, y) => x.start - y.start);
   assert.equal(cs.length, 2);

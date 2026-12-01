@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { useLocalView, useWheelZoom, ZoomBadge } from './zoomView';
 import { listenPointerDrag } from './pointerDrag';
 import { clientToCanvasPoint } from './canvasPoint';
@@ -34,9 +35,9 @@ const useDrawer = create<DrawerState>(() => ({ open: false }));
 export function openShapeDrawer(o: { id?: string; target?: string; onSaved?: (id: string) => void } = {}) {
   if (o.target) {
     const t = timeInside(o.target);
-    if (t !== null && t !== useStore.getState().time) useStore.setState({ time: t, playing: false });
+    if (t !== null && t !== useSession.getState().time) useSession.setState({ time: t, playing: false });
   }
-  useStore.setState({ playing: false });
+  useSession.setState({ playing: false });
   closePicker(); // 從遮罩形狀的挑選視窗打開的：挑選視窗收起來
   useDrawer.setState({ open: true, ...o });
 }
@@ -92,9 +93,9 @@ function copyCanvas(src: HTMLCanvasElement) {
 function captureFrames(t: DrawTarget | null): Frames | null {
   const r = getRenderer();
   const st = useStore.getState();
-  if (!r || st.exporting) return null;
+  if (!r || useSession.getState().exporting) return null;
   const shot = (s: typeof st) => {
-    r.render(makeCtx(s), st.time, 'preview', false);
+    r.render(makeCtx(s), useSession.getState().time, 'preview', false);
     return copyCanvas(r.canvas);
   };
   const off = t ? shot(t.off(st)) : null;

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { useStore, type Clip } from '../store';
 import { textSize, type TextStyle } from './text';
 import { clipTransformAt } from './transform';
@@ -32,7 +33,7 @@ export function anchorShift(c: Clip, prev: TextStyle, next: TextStyle): [number,
   const H = s.format.h, aspect = s.format.w / s.format.h;
   const w0 = textSize(prev, H)[0], w1 = textSize(next, H)[0];
   if (Math.abs(w1 - w0) < 1e-6) return null;
-  const xf = clipTransformAt(c, Math.min(c.duration, Math.max(0, s.time - c.start)));
+  const xf = clipTransformAt(c, Math.min(c.duration, Math.max(0, useSession.getState().time - c.start)));
   // 沿著文字自己的 x 軸移動（畫面高度單位）；靠右 = 往右補、靠左 = 往左補；負的縮放（翻轉）方向相反
   const d = ((next.align === 'right' ? 1 : -1) * (w0 - w1) * xf.scaleX) / 2;
   const r = (xf.rotation * Math.PI) / 180;

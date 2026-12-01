@@ -1,3 +1,4 @@
+import { useSession } from '../../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { blocksOf } from '../../engine/takes';
 import { confirmDialog } from '../uiStore';
@@ -44,10 +45,10 @@ export function AeBoardPanel() {
   const rules = useAutoEdit((s) => s.rules);
   const popOn = useAutoEdit((s) => s.popOn), speedOn = useAutoEdit((s) => s.speedOn);
   const media = useStore((s) => s.media);
-  const magnet = useStore((s) => s.snap);
+  const magnet = useSession((s) => s.snap);
   const modules = useStore((s) => s.modules);
   const run = useAutoEditRun();
-  const mainTime = useStore((s) => s.time), playing = useStore((s) => s.playing);
+  const mainTime = useSession((s) => s.time), playing = useSession((s) => s.playing);
   const scope = useTakeScope();
   useEffect(() => {
     const id = visible && take && takeExists ? take.id : null;
@@ -193,7 +194,7 @@ export function AeBoardPanel() {
         <button className="tbtn" disabled={!canRedo} onClick={redo} title={$t('重做 (Ctrl+Shift+Z)')}><Redo2 size={15} /></button>
         <span className="sep" />
         {/* 跟主時間軸一樣：磁吸開關（N；拖曳中按住 Shift 暫時反過來）；吸尺規上的格子（跟著縮放） */}
-        <button className={`tbtn ${magnet ? 'on' : ''}`} onClick={() => useStore.getState().setSnap(!magnet)} title={$t('磁吸對齊 (N)')}>
+        <button className={`tbtn ${magnet ? 'on' : ''}`} onClick={() => useSession.getState().setSnap(!magnet)} title={$t('磁吸對齊 (N)')}>
           <Magnet size={14} /> <span className="tb-lbl">{$t('磁吸')}</span></button>
 
         <button className="tbtn" onClick={() => reroll('auto')}><Dices size={14} /> <span className="tb-lbl">{$t('重抽')}</span></button>
@@ -251,7 +252,7 @@ export function AeBoardPanel() {
           onPlayheadChange={(beat) => { if (!source) return;
             const next = snapFrame(beatTimelineTime(source, beat, takeStart));
             if (scope.id === take?.id) useTakeScope.getState().setTime(next);
-            else useStore.getState().setTime(next); }}
+            else useSession.getState().setTime(next); }}
           onScrub={setScrubbing}
           onMarquee={({ rowId, a, b, additive }) => {
             if (rowId === 'cuts') { if (Math.abs(b - a) < 3 * span / width) { select(null); return; }

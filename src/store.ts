@@ -3,6 +3,7 @@ import type { AeTake } from './engine/autoEditSettings';
 import { allTakes } from './engine/takes';
 import { $t, displayName } from './i18n';
 import { create } from 'zustand';
+import { useSession } from './sessionStore';
 import { persist } from 'zustand/middleware';
 import { BUILTIN_MODULES, NEW_MODULE_TEMPLATES, type Module, type ModuleKind } from './modules/builtin';
 import { isHitFx, parseDuration, type ParamValues } from './engine/params';
@@ -17,7 +18,6 @@ import { ANIM_PROPS, newKey, scaleKeyList, scaleKeyMap, splitKeys, type Ease, ty
 import { CURVE_ID, curveToKeys, parseCurve } from './engine/remapCurve';
 import { fitStart, groupFits, resolveShift, overwriteParts, insertParts, type Span } from './engine/overlap';
 import { fxCombo, stillDur, transDur, userTextStyle, type FxCombo } from './prefs';
-import { PPS_MAX, PPS_MIN } from './engine/rulerTicks';
 import { DEFAULT_TEXT, TEXT_PRESETS, type TextStyle } from './engine/text';
 import type { Mask } from './engine/mask';
 import type { FollowMap, Subject } from './engine/follow';
@@ -260,7 +260,7 @@ export type TrScope = 'cuts' | 'heads' | 'tails' | 'all';
 export const trSelId = (clipId: string, side: TrSide) => (side === 'out' ? `out:${clipId}` : clipId);
 export const parseTrSel = (id: string): { clipId: string; side: TrSide } => (id.startsWith('out:') ? { clipId: id.slice(4), side: 'out' } : { clipId: id, side: 'in' });
 export type SelectMode = 'replace' | 'toggle' | 'range';
-export type LeftTab = 'media' | 'transition' | 'effect' | 'remap' | 'editor';
+export type { LeftTab } from './sessionStore';
 type Clipboard = { items: { type: ItemType; item: AnyItem }[] } | null;
 
 /** 多選用的 key：`clip:abc` */
@@ -288,16 +288,6 @@ interface State {
   selected: string[];
   clipboard: Clipboard;
   errors: Record<string, string | null>;
-  time: number;
-  playing: boolean;
-  loop: { a: number; b: number } | null;
-  pps: number;
-  snap: boolean;
-  leftTab: LeftTab;
-  /** 匯出中：t = 正在輸出的那一格（播放列跟著跑），a ~ b = 匯出範圍 */
-  /** eta = 預估還要幾秒（剛開始還算不出來 = 沒有） */
-  /** prep = 還在準備（遮罩、去背、混音），還沒開始輸出畫面 */
-  exporting: { progress: number; cancel: boolean; t: number; a: number; b: number; eta?: number; prep?: boolean } | null;
   /** 輸出畫面大小 */
   format: Format;
   setFormat(f: Format): void;
@@ -324,8 +314,6 @@ interface State {
   applyTransitions(track: number, scope: TrScope, tpl: { moduleId: string; params?: ParamValues; duration?: number }): number;
   /** 選中的軌道（插入片段時放在這條軌道） */
   activeTrack: { kind: TrackKind; idx: number } | null;
-  /** 時間軸的上下顯示方式（從設定同步過來，決定「最下方」是哪裡） */
-  upperAt: 'top' | 'bottom';
   setActiveTrack(t: { kind: TrackKind; idx: number } | null): void;
   /** 在播放頭插入：放在選中的軌道；那裡被佔用就在旁邊新增一條軌道 */
   trackForInsert(kind: TrackKind, start: number, duration: number): number;
@@ -395,13 +383,6 @@ interface State {
   /** 刪除自訂模組；內建或還有東西在用 → 不刪、回傳 false */
   removeModule(id: string): boolean;
   setError(id: string, msg: string | null): void;
-  setTime(t: number): void;
-  setPlaying(p: boolean): void;
-  togglePlay(): void;
-  setLoop(l: { a: number; b: number } | null): void;
-  setPps(p: number): void;
-  setSnap(s: boolean): void;
-  setLeftTab(t: LeftTab): void;
 }
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -736,7 +717,7 @@ export const useStore = create<State>()(
 
       /** 分割 / 修剪的對象：選取中且跨過播放頭的；沒有就用播放頭下所有影片與音訊片段 */
       const cutTargets = () => {
-        const t = get().time;
+        const t = useSession.getState().time;
         let list = movable().filter(({ type, id }) => {
           const it = findItem(type, id);
           return type !== 'anim' && it && inside(it, t);
@@ -895,16 +876,8 @@ export const useStore = create<State>()(
         selected: [],
         clipboard: null,
         errors: {},
-        time: 0,
-        playing: false,
-        loop: null,
-        pps: 120,
-        snap: true,
-        leftTab: 'media',
         activeTrack: null,
-        upperAt: 'bottom',
         setActiveTrack: (t) => set({ activeTrack: t }),
-        exporting: null,
         format: DEFAULT_FORMAT,
         setFormat: (f) => set({ format: { w: Math.round(f.w), h: Math.round(f.h) } }),
         addMarker: (t, name) => {
@@ -946,16 +919,17 @@ export const useStore = create<State>()(
             const link = uid();
             clip.link = link;
             const a = makeAudio({ mediaId, track: at, start: clip.start, duration: clip.duration, in: clip.in, link });
+            useSession.setState({ leftTab: 'editor' });
             return set({
               clips: [...s.clips, clip],
               audios: [...s.audios, a],
               tracks,
               selection: { type: 'clip', id: clip.id },
               selected: [keyOf('clip', clip.id), keyOf('audio', a.id)],
-              leftTab: 'editor',
             });
           }
-          set({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [keyOf('clip', clip.id)], leftTab: 'editor' });
+          set({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [keyOf('clip', clip.id)] });
+          useSession.setState({ leftTab: 'editor' });
         },
 
         addAudio: (mediaId, start, trackArg, range) => {
@@ -974,7 +948,8 @@ export const useStore = create<State>()(
             start: start === undefined ? trackEnd(s.audios, track) : fitStart(spansOf(s), laneOf('audio', track), Math.max(0, start), dur),
             duration: dur,
           });
-          set({ audios: [...s.audios, a], selection: { type: 'audio', id: a.id }, selected: [keyOf('audio', a.id)], leftTab: 'editor' });
+          set({ audios: [...s.audios, a], selection: { type: 'audio', id: a.id }, selected: [keyOf('audio', a.id)] });
+          useSession.setState({ leftTab: 'editor' });
         },
 
         updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.track) && !trackLocked(s, 'clip', patch.track ?? c.track) ? { ...c, ...(c.locked ? unGeo(patch) : patch), ...(patch.remap ? { audioWarp: undefined } : {}) } : c)) })),
@@ -1129,7 +1104,7 @@ export const useStore = create<State>()(
           return dropFit(items, s, moving);
         },
 
-        setTransition: (clipId, moduleId, side = 'in') =>
+        setTransition: (clipId, moduleId, side = 'in') => (useSession.setState({ leftTab: 'editor' }),
           set((s) => {
             const f = side === 'out' ? 'transitionOut' : 'transitionIn';
             return {
@@ -1140,9 +1115,8 @@ export const useStore = create<State>()(
               }),
               selection: moduleId ? { type: 'transition', id: trSelId(clipId, side) } : { type: 'clip', id: clipId },
               selected: moduleId ? [] : [keyOf('clip', clipId)],
-              leftTab: 'editor',
             };
-          }),
+          })),
 
         updateTransition: (clipId, patch, side = 'in') =>
           set((s) => {
@@ -1187,7 +1161,7 @@ export const useStore = create<State>()(
             s.addTrack('audio', idx, undefined, s.tracks.audio[at]?.row);
           } else {
             // 影片 / 特效：編號越大越上層；上層顯示在上面（upperAt = top）時，下方 = 同一個編號（原本的往上推）
-            idx = s.upperAt === 'top' ? at : at + 1;
+            idx = useSession.getState().upperAt === 'top' ? at : at + 1;
             s.addTrack(kind, idx, kind === 'fx' ? fxLevel(s.tracks, at) : undefined);
           }
           set({ activeTrack: { kind, idx } });
@@ -1201,18 +1175,17 @@ export const useStore = create<State>()(
           if (media.kind === 'audio' && !media.hasAudio) return;
           const kind: TrackKind = media.kind === 'audio' ? 'audio' : 'video';
           const dur = range?.duration ?? (media.kind === 'image' ? stillDur() : media.duration);
-          const t = s.time;
+          const t = useSession.getState().time;
           const track = s.trackForInsert(kind, t, dur);
           get().addClip(mediaId, t, track, range);
         },
 
-        setRemap: (clipId, moduleId) =>
+        setRemap: (clipId, moduleId) => (useSession.setState({ leftTab: 'editor' }),
           set((s) => ({
             clips: s.clips.map((c) => (c.id === clipId ? { ...c, remap: remapFor(c, moduleId, s.modules, srcAvail(c, s.media)), audioWarp: undefined, ...(moduleId === 'remap-none' ? { rate: 1 } : {}) } : c)),
             selection: { type: 'clip', id: clipId },
             selected: [keyOf('clip', clipId)],
-            leftTab: 'editor',
-          })),
+          }))),
 
         addEffect: (moduleId, start, trackArg) => {
           if (!get().tracks.fx.length) get().addTrack('fx');
@@ -1233,7 +1206,8 @@ export const useStore = create<State>()(
             : isTr
               ? { id: uid(), moduleId, params: {}, start: at, duration, track, trigger: { kind: 'cut' }, trDur: transDur() }
               : { id: uid(), moduleId, params: {}, start: at, duration, track };
-          set({ effects: [...s.effects, fx], selection: { type: 'effect', id: fx.id }, selected: [keyOf('effect', fx.id)], leftTab: 'editor' });
+          set({ effects: [...s.effects, fx], selection: { type: 'effect', id: fx.id }, selected: [keyOf('effect', fx.id)] });
+          useSession.setState({ leftTab: 'editor' });
         },
 
         addText: (presetId, start, track, duration) => {
@@ -1242,14 +1216,15 @@ export const useStore = create<State>()(
           // 預設放在最上面的影片軌
           const tk = Math.max(0, Math.min(track ?? s.tracks.video.length - 1, s.tracks.video.length - 1));
           if (s.tracks.video[tk]?.locked) return;
-          const t0 = Math.max(0, start ?? s.time);
+          const t0 = Math.max(0, start ?? useSession.getState().time);
           const clip = makeTextClip(presetId, s.modules, { track: tk, start: fitStart(spansOf(s), laneOf('clip', tk), t0, dur), duration: dur });
-          set({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [keyOf('clip', clip.id)], leftTab: 'editor' });
+          set({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [keyOf('clip', clip.id)] });
+          useSession.setState({ leftTab: 'editor' });
         },
 
         updateEffect: (id, patch) => set((s) => ({ effects: s.effects.map((e) => (e.id === id ? { ...e, ...patch } : e)) })),
 
-        replaceEffect: (id, moduleId) =>
+        replaceEffect: (id, moduleId) => (useSession.setState({ leftTab: 'editor' }),
           set((s) => ({
             effects: s.effects.map((e) => {
               if (e.id !== id) return e;
@@ -1265,8 +1240,7 @@ export const useStore = create<State>()(
             }),
             selection: { type: 'effect', id },
             selected: [keyOf('effect', id)],
-            leftTab: 'editor',
-          })),
+          }))),
 
         relinkMedia: (oldId, newId) => {
           set((s) => ({
@@ -1305,7 +1279,8 @@ export const useStore = create<State>()(
             audios = [...audios, a];
             selected.push(keyOf('audio', a.id));
           }
-          set({ clips: s.clips.map((x) => (x.id === clipId ? nc : x)), audios, tracks, selection: { type: 'clip', id: clipId }, selected, leftTab: 'editor' });
+          set({ clips: s.clips.map((x) => (x.id === clipId ? nc : x)), audios, tracks, selection: { type: 'clip', id: clipId }, selected });
+          useSession.setState({ leftTab: 'editor' });
           return true;
         },
 
@@ -1383,7 +1358,7 @@ export const useStore = create<State>()(
           if (s.tracks[at.kind][at.idx]?.locked) return false;
           const lane = `${at.kind}:${at.idx}`;
           const spans = spansOf(s).filter((x) => x.lane === lane);
-          const t = s.time;
+          const t = useSession.getState().time;
           if (spans.some((x) => t >= x.start - 1e-6 && t < x.start + x.duration - 1e-6)) return false;
           const prevEnd = Math.max(0, ...spans.filter((x) => x.start + x.duration <= t + 1e-6).map((x) => x.start + x.duration));
           const after = spans.filter((x) => x.start >= t - 1e-6);
@@ -1401,12 +1376,12 @@ export const useStore = create<State>()(
             }
           });
           s.patchItems(patches);
-          s.setTime(prevEnd);
+          useSession.getState().setTime(prevEnd);
           return true;
         },
 
         split: () => {
-          const t = get().time;
+          const t = useSession.getState().time;
           const list = cutTargets();
           if (!list.length) return;
           const s = get();
@@ -1472,7 +1447,7 @@ export const useStore = create<State>()(
         },
 
         trim: (side) => {
-          const t = get().time;
+          const t = useSession.getState().time;
           const selectedAnim = movable().filter((x) => x.type === 'anim').map((x) => findItem('anim', x.id) as AnimItem);
           if (selectedAnim.length) {
             const patches: Record<string, Partial<AnyItem>> = {};
@@ -1529,7 +1504,7 @@ export const useStore = create<State>()(
         paste: (at, mode) => {
           const s = get();
           const target = at ?? (s.activeTrack ? { kind: s.activeTrack.kind, track: s.activeTrack.idx } : undefined);
-          return s.clipboard ? pasteItems(s.clipboard.items, at?.time ?? s.time, target, mode) : null;
+          return s.clipboard ? pasteItems(s.clipboard.items, at?.time ?? useSession.getState().time, target, mode) : null;
         },
 
         duplicate: (mode) => {
@@ -1564,7 +1539,7 @@ export const useStore = create<State>()(
             } else {
               // 新的影片 / 特效軌插進顯示順序後，音訊軌維持在原本的相對位置
               const L0 = visualRows(s.tracks).length;
-              const disp = s.upperAt === 'top' ? visualRows(next) : [...visualRows(next)].reverse();
+              const disp = useSession.getState().upperAt === 'top' ? visualRows(next) : [...visualRows(next)].reverse();
               const q = disp.findIndex((x) => x.kind === kind && x.idx === i);
               next.audio = s.tracks.audio.map((t) => {
                 const r0 = Math.min(L0, t.row ?? L0);
@@ -1601,9 +1576,9 @@ export const useStore = create<State>()(
 
         reorderTracks: (order) =>
           set((s) => {
-            const all = displayRows(s.tracks, s.upperAt);
+            const all = displayRows(s.tracks, useSession.getState().upperAt);
             if (order.length !== all.length) return {};
-            const { tracks, maps } = tracksFromOrder(s.tracks, order, s.upperAt);
+            const { tracks, maps } = tracksFromOrder(s.tracks, order, useSession.getState().upperAt);
             const remap = <T extends AnyItem>(items: T[], kind: TrackKind) => items.map((x) => {
               const n = maps[kind].get(x.track);
               return n === undefined || n === x.track ? x : { ...x, track: n };
@@ -1649,7 +1624,7 @@ export const useStore = create<State>()(
           const tracks = { ...s.tracks, [kind]: s.tracks[kind].filter((_, i) => i !== idx) };
           if (kind !== 'audio') {
             const L0 = visualRows(s.tracks).length;
-            const disp = s.upperAt === 'top' ? visualRows(s.tracks) : [...visualRows(s.tracks)].reverse();
+            const disp = useSession.getState().upperAt === 'top' ? visualRows(s.tracks) : [...visualRows(s.tracks)].reverse();
             const q = disp.findIndex((x) => x.kind === kind && x.idx === idx);
             tracks.audio = s.tracks.audio.map((t) => {
               const r0 = Math.min(L0, t.row ?? L0);
@@ -1694,7 +1669,7 @@ export const useStore = create<State>()(
 
         select: (sel, mode = 'replace') => {
           if (!sel) return set({ selection: null, selected: [] });
-          if (!isItem(sel.type)) return set({ selection: sel, selected: [], leftTab: 'editor' });
+          if (!isItem(sel.type)) { useSession.setState({ leftTab: 'editor' }); return set({ selection: sel, selected: [] }); }
           const s = get();
           const key = keyOf(sel.type, sel.id);
           const item = findItem(sel.type, sel.id);
@@ -1708,7 +1683,8 @@ export const useStore = create<State>()(
               const lastItem = last ? findItem(last.type, last.id) : null;
               return set({ selected: rest, selection: last, activeTrack: lastItem ? { kind: KIND_OF[last!.type], idx: lastItem.track } : activeTrack });
             }
-            return set({ selected: Array.from(new Set([...s.selected, ...family])), selection: sel, activeTrack, leftTab: 'editor' });
+            useSession.setState({ leftTab: 'editor' });
+            return set({ selected: Array.from(new Set([...s.selected, ...family])), selection: sel, activeTrack });
           }
           if (mode === 'range' && s.selection && s.selection.type === sel.type) {
             const anchor = findItem(sel.type, s.selection.id);
@@ -1720,10 +1696,12 @@ export const useStore = create<State>()(
                 .filter((x) => x.track === anchor.track && x.start >= lo - 1e-6 && x.start <= hi + 1e-6)
                 .map((x) => keyOf(sel.type as ItemType, x.id));
               // 保留主選取為 anchor，讓之後 shift 點擊仍以它為起點
-              return set({ selected: expand(keys), activeTrack, leftTab: 'editor' });
+              useSession.setState({ leftTab: 'editor' });
+              return set({ selected: expand(keys), activeTrack });
             }
           }
-          set({ selection: sel, selected: family, activeTrack, leftTab: 'editor' });
+          set({ selection: sel, selected: family, activeTrack });
+          useSession.setState({ leftTab: 'editor' });
         },
 
         selectKeys: (keys, additive = false) => {
@@ -1755,7 +1733,7 @@ export const useStore = create<State>()(
           set({ selected: keys, selection: keys.length ? parseKey(keys[0]) : null });
         },
 
-        addClipFx: (clipId, moduleId) =>
+        addClipFx: (clipId, moduleId) => (useSession.setState({ leftTab: 'editor' }),
           set((s) => ({
             // 我的組合：主特效與疊加的特效依序變成片段特效（觸發不適用）
             clips: s.clips.map((c) => {
@@ -1764,8 +1742,7 @@ export const useStore = create<State>()(
               return { ...c, effects: [...(c.effects ?? []), ...add] };
             }),
             selection: { type: 'clip', id: clipId },
-            leftTab: 'editor',
-          })),
+          }))),
         updateClipFx: (clipId, fxId, patch) =>
           set((s) => ({
             clips: s.clips.map((c) => (c.id === clipId ? { ...c, effects: (c.effects ?? []).map((f) => (f.id === fxId ? { ...f, ...patch } : f)) } : c)),
@@ -1828,7 +1805,7 @@ export const useStore = create<State>()(
             const st = get();
             const a = st.audios.find((x) => x.id === aid);
             if (!a) continue;
-            const rows = displayRows(st.tracks, st.upperAt);
+            const rows = displayRows(st.tracks, useSession.getState().upperAt);
             const p = rows.findIndex((x) => x.kind === 'video' && x.idx === vt);
             const next = rows[p + 1];
             const spans = spansOf(st, new Set([keyOf('audio', a.id)]));
@@ -1983,19 +1960,6 @@ export const useStore = create<State>()(
           set((s) => ({ errors: { ...s.errors, [id]: msg } }));
         },
 
-        setTime: (t) => set({ time: Math.max(0, t) }),
-        setPlaying: (p) => set({ playing: p }),
-        togglePlay: () => {
-          const s = get();
-          if (!s.playing && !s.loop && s.time >= projectDuration(s) - 1e-3) set({ time: 0 });
-          // 循環範圍（編輯視窗的片段）播完停在結尾：再按播放從頭開始
-          if (!s.playing && s.loop && s.time >= s.loop.b - 2 / 60) set({ time: s.loop.a });
-          set({ playing: !s.playing });
-        },
-        setLoop: (l) => set(l ? { loop: l, time: l.a, playing: true } : { loop: null }),
-        setPps: (p) => set({ pps: Math.min(PPS_MAX, Math.max(PPS_MIN, p)) }),
-        setSnap: (snap) => set({ snap }),
-        setLeftTab: (t) => set({ leftTab: t }),
 
         removeClipAudio: (clipId) => {
           const before = get();

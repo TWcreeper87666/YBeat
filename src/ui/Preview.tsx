@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { allTakes } from '../engine/takes';
 import { listenPointerDrag } from './pointerDrag';
 import { clientToCanvasPoint } from './canvasPoint';
@@ -93,12 +94,12 @@ export function Preview() {
       [st, usePreviewFx.getState(), useLayout.getState(), useTrimView.getState(), allTakes(), document.fonts.status, rt, key];
     const loop = (now: number) => {
       const st = useStore.getState();
-      if (!st.exporting) {
+      if (!useSession.getState().exporting) {
         const scope = useTakeScope.getState();
         const take = takeById(scope.id ?? undefined);
         if (scope.id !== lastScopeId) { clock = null; lastSet = NaN; idle = null; stopAudioPreview(); lastScopeId = scope.id; }
-        let t = take ? scope.time : st.time;
-        if (st.playing) {
+        let t = take ? scope.time : useSession.getState().time;
+        if (useSession.getState().playing) {
           // 剛開始播放，或時間被別的地方改了（拖播放頭、Home / End…）→ 重新對準
           if (!clock || Math.abs(t - lastSet) > 1e-9) clock = { t, perf: now };
           t = clock.t + (now - clock.perf) / 1000;
@@ -107,26 +108,26 @@ export function Preview() {
           // （時間軸上自己設的 A-B 循環一律循環）
           const repeat = useLayout.getState().repeat;
           const editorScope = useEditorWindow.getState().open;
-          if (!take && st.loop && t >= st.loop.b) {
+          if (!take && useSession.getState().loop && t >= useSession.getState().loop!.b) {
             if (editorScope && !repeat) {
-              t = Math.max(st.loop.a, st.loop.b - 1 / fps());
-              useStore.setState({ playing: false });
+              t = Math.max(useSession.getState().loop!.a, useSession.getState().loop!.b - 1 / fps());
+              useSession.setState({ playing: false });
             } else {
-              t = st.loop.a;
+              t = useSession.getState().loop!.a;
               clock = { t, perf: now };
             }
-          } else if ((take || !st.loop) && t >= end) {
+          } else if ((take || !useSession.getState().loop) && t >= end) {
             if (repeat && end > 0) {
               t = 0;
               clock = { t, perf: now };
             } else {
               t = end;
-              useStore.setState({ playing: false });
+              useSession.setState({ playing: false });
             }
           }
           lastSet = t;
           if (take) useTakeScope.getState().setTime(t);
-          else useStore.setState({ time: t });
+          else useSession.setState({ time: t });
           stopPreviewFx();
         } else clock = null;
         // 輸出比例 / 預覽畫質
@@ -137,7 +138,7 @@ export function Preview() {
         r.beatScope = take;
         // 文字分頁點選的樣式：疊在目前畫面最上層（多一條暫時的軌道），整段循環播放
         const tx = usePreviewFx.getState().text;
-        if (tx && !st.playing) {
+        if (tx && !useSession.getState().playing) {
           if (trialText?.key !== tx) {
             const dur = stillDur();
             trialText = { key: tx, clip: makeTextClip(tx.preset, st.modules, { id: 'trial-text', duration: dur }) };
@@ -150,18 +151,18 @@ export function Preview() {
         // 動畫分頁點選的範本：示範畫面（Alt+點擊 = 疊在時間軸畫面上）循環播放
         const at = usePreviewFx.getState().anim;
         let animT: number | null = null;
-        if (at && !st.playing) {
+        if (at && !useSession.getState().playing) {
           const tr = animTrialCtx(ctx, at, t, now);
           if (tr) { ctx = tr.ctx; animT = tr.t; }
         }
         // 特效 / 轉場試看：預設換成示範的 A / B 畫面（右鍵「用時間軸畫面試看」才用目前的畫面）；變速一定要用時間軸上的影片
         const fx0 = usePreviewFx.getState().fx;
-        const sample = fx0 && !fx0.timeline && !st.playing && ctx.modules.get(fx0.moduleId)?.kind !== 'remap' ? sampleCtx(ctx, st.format) : null;
+        const sample = fx0 && !fx0.timeline && !useSession.getState().playing && ctx.modules.get(fx0.moduleId)?.kind !== 'remap' ? sampleCtx(ctx, st.format) : null;
         if (sample) ctx = sample.ctx;
         const ft = sample ? sample.mid : t;
         // 特效分頁點選的「我的組合」：放在最上層（多一條暫時的特效軌），整段循環播放
         const fxSel = usePreviewFx.getState().fx;
-        const combo = fxSel && !st.playing ? fxCombo(fxSel.moduleId) : undefined;
+        const combo = fxSel && !useSession.getState().playing ? fxCombo(fxSel.moduleId) : undefined;
         if (combo && fxSel) {
           if (trialCombo?.key !== combo) trialCombo = { key: combo, item: { ...structuredClone(combo.fx), id: 'trial-combo', start: 0, track: 0 } };
           const it = trialCombo.item;
@@ -171,11 +172,11 @@ export function Preview() {
         // 素材庫點選的特效 / 轉場：循環預覽
         let extra;
         // 修剪片段時：預覽暫時顯示邊緣那一格（播放頭不動）
-        const trimT = st.playing || sample || animT !== null ? null : useTrimView.getState().t;
-        let rt = animT ?? trimT ?? ft, rPlaying = st.playing;
+        const trimT = useSession.getState().playing || sample || animT !== null ? null : useTrimView.getState().t;
+        let rt = animT ?? trimT ?? ft, rPlaying = useSession.getState().playing;
         const fx = usePreviewFx.getState().fx;
         const m = fx && ctx.modules.get(fx.moduleId);
-        const trial = !fx || !m || st.playing
+        const trial = !fx || !m || useSession.getState().playing
           ? null
           : m.kind === 'transition'
             ? sample
@@ -212,9 +213,9 @@ export function Preview() {
           const k = still ? r.settledKey() : null;
           idle = k == null ? null : { sig: sigOf(st, rt, k), renders: r.renders };
         }
-        syncAudioPreview(take ? { ...take, media: st.media, modules: st.modules } : st, t, st.playing, useLayout.getState().scrubAudio);
+        syncAudioPreview(take ? { ...take, media: st.media, modules: st.modules } : st, t, useSession.getState().playing, useLayout.getState().scrubAudio);
         // 閒置時預先編譯 shader，播放時第一次遇到特效才不會卡
-        if (!st.playing) r.warmup(ctx.modules, ctx);
+        if (!useSession.getState().playing) r.warmup(ctx.modules, ctx);
       }
       raf = requestAnimationFrame(loop);
     };
@@ -379,7 +380,7 @@ function boxOf(clip: Clip, media: Media | undefined, local: number, W: number, H
  */
 function SubjectOverlay({ W, H }: { W: number; H: number }) {
   const sel = useStore((s) => s.selection);
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   const clips = useStore((s) => s.clips);
   const mediaList = useStore((s) => s.media);
   const tracks = useStore((s) => s.tracks);
@@ -449,9 +450,9 @@ function BoxPickLayer({ W, H }: { W: number; H: number }) {
     const st = useStore.getState();
     const c = st.clips.find((x) => x.id === clipId);
     const m = c && st.media.find((x) => x.id === c.mediaId);
-    if (!c || !m || st.time < c.start || st.time >= c.start + c.duration) return stopBoxPick();
+    if (!c || !m || useSession.getState().time < c.start || useSession.getState().time >= c.start + c.duration) return stopBoxPick();
     const modules = new Map(st.modules.map((x) => [x.id, x]));
-    const local = st.time - c.start;
+    const local = useSession.getState().time - c.start;
     const box = frameRectToBox(c, m, local, frameAspect(), [d.x0, d.y0], [d.x1, d.y1]);
     if (!box) return;
     if (mode === 'lead') {
@@ -642,7 +643,7 @@ function dragAnimLayer(e: React.PointerEvent, item: AnimItem, layerId: string, W
   pickAnimLayer(item.id, layerId);
   const orig = item.layers.find((l) => l.id === layerId);
   if (!orig) return;
-  const beat = animBeatAt(item, Math.max(0, Math.min(item.duration, useStore.getState().time - item.start)));
+  const beat = animBeatAt(item, Math.max(0, Math.min(item.duration, useSession.getState().time - item.start)));
   const x0 = e.clientX, y0 = e.clientY;
   dragWin((ev) => {
     const d = toLayerDelta(item, beat, (ev.clientX - x0) / W, (ev.clientY - y0) / H, W / H);
@@ -662,7 +663,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
   const anim = useStore((s) => (sel?.type === 'anim' ? s.anims.find((a) => a.id === sel.id) : undefined));
   const keyFocus = useKeySel();
   const media = useStore((s) => (clip ? s.media.find((m) => m.id === clip.mediaId) : undefined));
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -717,7 +718,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
     e.preventDefault();
     stopPreviewFx();
     const s = useStore.getState();
-    const l = s.time - c.start;
+    const l = useSession.getState().time - c.start;
     const base = animId ? animTransformAt(useStore.getState().anims.find((a) => a.id === animId)!, animBeatAt(useStore.getState().anims.find((a) => a.id === animId)!, l))
       : clipTransformAt(c, Math.min(c.duration, Math.max(0, l)));
     // 畫面寬度用輸出比例算（canvas 量到的寬高是整數 px，比例會差一點，吸附到邊緣時縮放就變成 99.9%）
@@ -837,17 +838,17 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
       const c = sel?.type === 'clip' ? s.clips.find((x) => x.id === sel.id) : undefined;
       if (!c) return;
       const m = ctx.media.get(c.mediaId);
-      const l = s.time - c.start;
+      const l = useSession.getState().time - c.start;
       if ((m || c.text) && l >= 0 && l < c.duration && hit(boxOf(c, m, l, W, H), p.x, p.y)) begin(e, c, m, 'move');
       return;
     }
     for (let ti = ctx.videoTracks.length - 1; ti >= 0; ti--) {
       if (s.tracks.video[ti]?.hidden) continue;
-      const fr = computeFrame(ctx.videoTracks[ti], s.time);
+      const fr = computeFrame(ctx.videoTracks[ti], useSession.getState().time);
       const c = fr.kind === 'clip' ? fr.clip : fr.kind === 'transition' ? (fr.progress < 0.5 ? fr.A ?? fr.B : fr.B ?? fr.A) : null;
       const m = c ? ctx.media.get(c.mediaId) : undefined;
       if (!c || (!m && !c.text)) continue;
-      const l = Math.min(c.duration - 1e-3, Math.max(0, s.time - c.start));
+      const l = Math.min(c.duration - 1e-3, Math.max(0, useSession.getState().time - c.start));
       if (hit(boxOf(c, m, l, W, H), p.x, p.y)) {
         s.select({ type: 'clip', id: c.id });
         begin(e, c, m, 'move');

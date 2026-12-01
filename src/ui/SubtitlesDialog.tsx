@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { updateText } from '../engine/textAnchor';
 import { Film, MoreHorizontal, Plus, Replace, TriangleAlert } from 'lucide-react';
@@ -49,7 +50,7 @@ type Cat = 'all' | 'warn';
 function AutoSubDialog({ busy, close, start }: { busy: boolean; close: () => void; start: (range: { a: number; b: number }) => void }) {
   const language = usePrefs((s) => s.subtitleLanguage);
   const full = useStore((s) => projectDuration(s));
-  const loop = useStore((s) => s.loop);
+  const loop = useSession((s) => s.loop);
   const [mode, setMode] = useState<'all' | 'loop' | 'custom'>(loop ? 'loop' : 'all');
   const [custom, setCustom] = useState(() => ({ a: loop?.a ?? 0, b: Math.min(loop?.b ?? full, full) }));
   const range = mode === 'loop' && loop ? { a: loop.a, b: Math.min(loop.b, full) } : mode === 'custom' ? custom : { a: 0, b: full };
@@ -82,8 +83,9 @@ export function LyricsPanel() {
   const allClips = useStore((s) => s.clips);
   const tracks = useStore((s) => s.tracks);
   const selId = useStore((s) => (s.selection?.type === 'clip' ? s.selection.id : null));
-  const playing = useStore((s) => s.playing);
-  const activeId = useStore((s) => s.clips.find((c) => isCaptionClip(c) && !s.tracks.video[c.track]?.noCaptions && s.time >= c.start && s.time < c.start + c.duration)?.id ?? null);
+  const playing = useSession((s) => s.playing);
+  const time = useSession((s) => s.time);
+  const activeId = useStore((s) => s.clips.find((c) => isCaptionClip(c) && !s.tracks.video[c.track]?.noCaptions && time >= c.start && time < c.start + c.duration)?.id ?? null);
   const clips = useMemo(() => captionList(allClips, tracks), [allClips, tracks]);
   // 有字幕的影片軌（含不接收的），給使用者勾選要接收哪些
   const capTracks = useMemo(() => {
@@ -143,11 +145,11 @@ export function LyricsPanel() {
   const isLocked = (c: Clip) => !!tracks.video[c.track]?.locked;
   const seek = (c: Clip) => {
     const s = useStore.getState();
-    s.setTime(c.start);
+    useSession.getState().setTime(c.start);
     s.select({ type: 'clip', id: c.id });
   };
   const add = () => {
-    const id = addCue(useStore.getState().time);
+    const id = addCue(useSession.getState().time);
     if (id) {
       setCat('all');
       setQ('');
@@ -155,7 +157,7 @@ export function LyricsPanel() {
     } else toast($t('這裡沒有空間放新字幕'), 'error');
   };
   const split = (c: Clip, caret?: number) => {
-    const id = splitCue(c.id, useStore.getState().time, caret);
+    const id = splitCue(c.id, useSession.getState().time, caret);
     if (id) setFocusId(id);
   };
 
@@ -220,7 +222,7 @@ export function LyricsPanel() {
     e.preventDefault();
     e.stopPropagation();
     const locked = isLocked(c);
-    const t = () => useStore.getState().time;
+    const t = () => useSession.getState().time;
     const items: MenuItem[] = [
       { label: $t('開始設為播放頭'), action: locked ? undefined : () => setCueTime(c, 'start', t()) },
       { label: $t('結束設為播放頭'), action: locked ? undefined : () => setCueTime(c, 'end', t()) },

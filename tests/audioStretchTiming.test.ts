@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 console.warn = () => {};
@@ -129,7 +130,7 @@ const assertSync = (v: Clip, a: AudioClip, msg: string) => {
   setup();
   const before = pair();
   const srcAt = (t: number) => audioSourceTime(before.a, t - before.a.start);
-  useStore.setState({ time: 2.5, selection: { type: 'clip', id: 'lv' }, selected: ['clip:lv', 'audio:la'] });
+  useSession.setState({ time: 2.5, selection: { type: 'clip', id: 'lv' }, selected: ['clip:lv', 'audio:la'] });
   useStore.getState().split();
   const s = useStore.getState();
   assert.equal(s.clips.length, 2);

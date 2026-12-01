@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { EasePresetsMini } from './CurveEdit';
 import { effectById, effectOffset, updateEffectById } from '../engine/itemSource';
 import { snapActive } from './snapKey';
@@ -418,7 +419,7 @@ function copyChannelKeys(owner: string, ch: string): boolean {
 /** 屬性名稱選單：將單一來源屬性貼到指定目標屬性，可跨片段。 */
 function pasteChannelKeys(host: Host, ch: string): boolean {
   if (!keyClipboard.length || keyClipboard.some((k) => k.ch !== keyClipboard[0].ch)) return false;
-  const lc = Math.min(host.duration, Math.max(0, useStore.getState().time - host.start));
+  const lc = Math.min(host.duration, Math.max(0, useSession.getState().time - host.start));
   let list = currentKeys(host.owner, ch);
   const added: KeyRef[] = [];
   for (const k of keyClipboard) {
@@ -436,7 +437,7 @@ function pasteChannelKeys(host: Host, ch: string): boolean {
 export function pasteKeys(): boolean {
   const host = currentHost();
   if (!host || !keyClipboard.length) return false;
-  const lc = Math.min(host.duration, Math.max(0, useStore.getState().time - host.start));
+  const lc = Math.min(host.duration, Math.max(0, useSession.getState().time - host.start));
   const added: KeyRef[] = [];
   for (const ch of new Set(keyClipboard.map((k) => k.ch))) {
     let list = currentKeys(host.owner, ch);
@@ -603,7 +604,7 @@ function flashSection(head: Element) {
 }
 
 export function EffectControls({ host, sections, title, extra, titleMenu }: { host: Host; sections: Section[]; title?: React.ReactNode; extra?: React.ReactNode; /** 表頭（名稱）右鍵選單 */ titleMenu?: () => MenuItem[] }) {
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   // 左欄固定寬度（px）：不管面板多寬、屬性分頁還是編輯視窗都一樣，面板變窄只縮右邊的時間軸
   const leftPx = useLayout((s) => s.ecLeftPx);
   const collapsed = useLayout((s) => s.ecCollapsed);
@@ -655,7 +656,7 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
     bump((n) => n + 1);
   };
 
-  const seek = (l: number) => S.setTime(snapFrame(host.start + Math.min(dur, Math.max(0, l))));
+  const seek = (l: number) => useSession.getState().setTime(snapFrame(host.start + Math.min(dur, Math.max(0, l))));
   /** 片段內時間對齊時間軸格線（關鍵影格、雙擊加入都用） */
   const qt = (l: number) => Math.min(dur, Math.max(0, snapFrame(host.start + l) - host.start));
   const localAt = (clientX: number) => {
@@ -665,7 +666,7 @@ export function EffectControls({ host, sections, title, extra, titleMenu }: { ho
 
 
   // 播放中播放頭跑出可見範圍：整頁往後翻
-  const playing = useStore((s) => s.playing);
+  const playing = useSession((s) => s.playing);
   useEffect(() => {
     if (playing && zoomed && inside && (lc > view.b || lc < view.a)) setView({ a: lc, b: lc + span });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1152,7 +1153,7 @@ function GraphRow({ host, ch, lc, view, selId }: { host: Host; ch: Channel; lc: 
     frozen.current = range;
     const p0 = pt(e);
     // 點曲線上的關鍵影格：播放頭跟過去（拖曳時跟著走）
-    const seekTo = (t: number) => useStore.getState().setTime(host.start + Math.min(host.duration, Math.max(0, t)));
+    const seekTo = (t: number) => useSession.getState().setTime(host.start + Math.min(host.duration, Math.max(0, t)));
     seekTo(k.t);
     listen(
       (ev) => {
@@ -1291,7 +1292,7 @@ export const hitsFocused = () => !!focusedLane();
 
 /** 片段內時間對齊時間軸格線（格線是以時間軸時間算的） */
 const qLocal = (tm: TimingLane, t: number) => Math.max(0, snapFrame(tm.start + t) - tm.start);
-const seekHit = (tm: TimingLane, t: number) => useStore.getState().setTime(snapFrame(tm.start + Math.max(0, t)));
+const seekHit = (tm: TimingLane, t: number) => useSession.getState().setTime(snapFrame(tm.start + Math.max(0, t)));
 
 /** 加進去（重疊就覆蓋，跟時間軸一樣），選取加進去的那幾個 */
 function addHits(tm: TimingLane, base: Hit[], add: Hit[]) {
@@ -1328,7 +1329,7 @@ export const cutHits = () => copyHits() && deleteSelectedHit();
 export function pasteHits(): boolean {
   const f = focusedLane();
   if (!f || !hitClipboard.length) return false;
-  const at = Math.min(f.tm.len, Math.max(0, useStore.getState().time - f.tm.start));
+  const at = Math.min(f.tm.len, Math.max(0, useSession.getState().time - f.tm.start));
   addHits(f.tm, f.hits, hitClipboard.map((h) => ({ t: at + h.t, d: h.d })));
   return true;
 }
@@ -1364,7 +1365,7 @@ export function hitEdge(edge: 'start' | 'end'): boolean {
 export function navHit(dir: -1 | 1, extend: boolean): boolean {
   const f = focusedLane();
   if (!f || f.cur?.kind !== 'hits' || !f.hits.length) return false;
-  const lt = useStore.getState().time - f.tm.start;
+  const lt = useSession.getState().time - f.tm.start;
   let j: number;
   if (f.is.length) j = dir > 0 ? Math.max(...f.is) + 1 : Math.min(...f.is) - 1;
   else j = dir > 0 ? f.hits.findIndex((h) => h.t > lt + 1e-4) : f.hits.map((h) => h.t < lt - 1e-4).lastIndexOf(true);
@@ -1413,7 +1414,7 @@ export function nudgeHits(dt: number): boolean {
 export function splitHit(): boolean {
   const f = focusedLane();
   if (!f || f.cur?.kind !== 'hits') return false;
-  const lt = useStore.getState().time - f.tm.start;
+  const lt = useSession.getState().time - f.tm.start;
   const inside = (h: Hit) => lt > h.t + 1e-4 && lt < h.t + h.d - 1e-4;
   const i = [...f.is, ...f.hits.map((_, j) => j)].find((j) => f.hits[j] && inside(f.hits[j]));
   if (i === undefined) return true;
@@ -1429,7 +1430,7 @@ export function trimHit(side: 'start' | 'end'): boolean {
   const f = focusedLane();
   if (!f || f.cur?.kind !== 'hits' || f.is.length !== 1) return false;
   const i = f.is[0], h = f.hits[i];
-  const lt = useStore.getState().time - f.tm.start;
+  const lt = useSession.getState().time - f.tm.start;
   if (lt <= h.t + 1e-4 || lt >= h.t + h.d - 1e-4) return true;
   const n = side === 'start' ? { t: lt, d: h.t + h.d - lt } : { t: h.t, d: lt - h.t };
   f.tm.set({ kind: 'hits', hits: f.hits.map((x, j) => (j === i ? n : x)) });
@@ -1515,13 +1516,13 @@ function TimingRow({ tm, dur, lc, view, localAt, seek }: { tm: TimingLane; dur: 
     useHitSel.setState({ id: tm.id, is: already ? mine : [i] });
     const hits = cur.hits;
     const h = hits[i];
-    const lt0 = useStore.getState().time - tm.start;
+    const lt0 = useSession.getState().time - tm.start;
     const inside = lt0 >= h.t - 1e-6 && lt0 < h.t + h.d;
     if (mode === 'move' && (already || !inside)) seekHit(tm, h.t);
     const lo = i > 0 ? hits[i - 1].t + hits[i - 1].d : 0;
     const hi = i + 1 < hits.length ? hits[i + 1].t : tm.len;
     // 吸附點（片段內時間）：播放頭、片段頭尾、旁邊的 Hit、節拍
-    const pts = [useStore.getState().time - tm.start, 0, tm.len, lo, hi, ...beatSnapPoints().map((b) => b - tm.start)];
+    const pts = [useSession.getState().time - tm.start, 0, tm.len, lo, hi, ...beatSnapPoints().map((b) => b - tm.start)];
     const snap = (t: number) => {
       const q = qLocal(tm, t);
       if (!snapActive()) return q;

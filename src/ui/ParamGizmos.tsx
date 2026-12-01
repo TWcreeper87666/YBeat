@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import React from 'react';
 import { clientToCanvasPoint } from './canvasPoint';
 import { useStore, parseTrSel, type Clip } from '../store';
@@ -75,7 +76,7 @@ const hasGizmo = (defs: ParamDef[]) => defs.some((d) => d.type === 'point');
 function useTargets(): Target[] {
   useFaces((f) => f.ver); // 臉部偵測有新結果：把手位置要更新
   const sel = useStore((s) => s.selection);
-  const time = useStore((s) => s.time);
+  const time = useSession((s) => s.time);
   const effects = useStore((s) => s.effects);
   const clips = useStore((s) => s.clips);
   const modules = useStore((s) => s.modules);

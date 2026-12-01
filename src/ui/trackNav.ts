@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 用鍵盤在時間軸上換片段 / 多選：
  * - Ctrl+← / →：同一條軌道的上一個 / 下一個項目
@@ -36,7 +37,7 @@ function currentRow(s: S): Row | null {
     if (it) return { kind: KIND_OF[sel.type], idx: it.track };
   }
   if (s.activeTrack) return s.activeTrack;
-  return displayRows(s.tracks, s.upperAt).find((r) => itemsOn(s, r).length) ?? null;
+  return displayRows(s.tracks, useSession.getState().upperAt).find((r) => itemsOn(s, r).length) ?? null;
 }
 
 /** 延伸選取時移動的那一端（另一端 = 主選取） */
@@ -47,7 +48,7 @@ function pickOne(r: Ref) {
   const s = useStore.getState();
   s.select({ type: r.type, id: r.it.id });
   s.setActiveTrack({ kind: KIND_OF[r.type], idx: r.it.track });
-  if (s.time < r.it.start || s.time >= r.it.start + r.it.duration) s.setTime(r.it.start);
+  if (useSession.getState().time < r.it.start || useSession.getState().time >= r.it.start + r.it.duration) useSession.getState().setTime(r.it.start);
   focus = { type: r.type, id: r.it.id };
   revealSelection(false);
 }
@@ -56,7 +57,7 @@ function pickOne(r: Ref) {
 function extendTo(r: Ref) {
   const s = useStore.getState();
   s.select({ type: r.type, id: r.it.id }, 'range');
-  if (s.time < r.it.start || s.time >= r.it.start + r.it.duration) s.setTime(r.it.start);
+  if (useSession.getState().time < r.it.start || useSession.getState().time >= r.it.start + r.it.duration) useSession.getState().setTime(r.it.start);
   focus = { type: r.type, id: r.it.id };
   revealSelection(false, focus);
 }
@@ -79,7 +80,7 @@ export function navItem(dir: -1 | 1, extend: boolean) {
   let j: number;
   if (i < 0) {
     // 還沒選：從播放頭找（往右 = 播放頭上或之後的第一個；往左 = 播放頭之前或包住播放頭的最後一個）
-    j = dir > 0 ? list.findIndex((r) => r.it.start + r.it.duration > s.time + 1e-6) : list.map((r) => r.it.start < s.time - 1e-6).lastIndexOf(true);
+    j = dir > 0 ? list.findIndex((r) => r.it.start + r.it.duration > useSession.getState().time + 1e-6) : list.map((r) => r.it.start < useSession.getState().time - 1e-6).lastIndexOf(true);
     if (j < 0) j = dir > 0 ? list.length - 1 : 0;
     return pickOne(list[j]);
   }
@@ -103,15 +104,15 @@ export function navEdge(edge: 'first' | 'last', extend: boolean) {
 /** Ctrl+↑ / ↓：換軌道（跳過空的軌道） */
 export function navRow(dir: -1 | 1) {
   const s = useStore.getState();
-  const rows = displayRows(s.tracks, s.upperAt);
+  const rows = displayRows(s.tracks, useSession.getState().upperAt);
   const cur = currentRow(s);
   let i = cur ? rows.findIndex((r) => r.kind === cur.kind && r.idx === cur.idx) : -1;
   for (i += dir; i >= 0 && i < rows.length; i += dir) {
     const list = itemsOn(s, rows[i]);
     if (!list.length) continue;
     // 播放頭所在的那個；沒有就選最接近播放頭的
-    const at = list.find((r) => s.time >= r.it.start && s.time < r.it.start + r.it.duration);
-    const dist = (r: Ref) => Math.min(Math.abs(r.it.start - s.time), Math.abs(r.it.start + r.it.duration - s.time));
+    const at = list.find((r) => useSession.getState().time >= r.it.start && useSession.getState().time < r.it.start + r.it.duration);
+    const dist = (r: Ref) => Math.min(Math.abs(r.it.start - useSession.getState().time), Math.abs(r.it.start + r.it.duration - useSession.getState().time));
     return pickOne(at ?? list.reduce((a, b) => (dist(b) < dist(a) ? b : a)));
   }
 }

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 動畫：素材庫分頁（內建範本 + 我的動畫）與屬性面板。
  * 動畫的關鍵影格以「拍」為單位；屬性面板的曲線編輯器用秒，這裡換算。
@@ -61,13 +62,13 @@ export function AnimPanel() {
   const [hover, setHover] = useState<string | null>(null);
   /** 點卡片：在「預覽」循環試看（再點一次從頭播）；timeline = 用時間軸畫面 */
   const trial = (c: Card, timeline = false) => {
-    useStore.getState().setPlaying(false);
+    useSession.getState().setPlaying(false);
     usePreviewFx.setState({ fx: null, text: null, anim: { source: c.id, name: c.name, t0: performance.now(), ...(timeline ? { timeline } : {}) } });
   };
   const atPlayhead = (id: string) => {
     const s = useStore.getState();
     const tr = s.activeTrack?.kind === 'video' ? s.activeTrack.idx : 0;
-    if (!placeAnim(id, tr, s.time)) toast($t('這裡不能放'), 'error');
+    if (!placeAnim(id, tr, useSession.getState().time)) toast($t('這裡不能放'), 'error');
   };
   const itemMenu = (e: React.MouseEvent, c: Card) => {
     e.preventDefault();
@@ -402,7 +403,7 @@ export function AnimInspector({ id }: { id: string }) {
   const inTake = useAutoEdit((s) => main ? undefined : s.takes.find((t) => t.anims.some((x) => x.id === id))?.anims.find((x) => x.id === id));
   useStore((s) => s.clips); // 那一版在主時間軸的位置變了：播放頭換算跟著變
   const a = main ?? inTake;
-  const time = useStore((s) => s.time) - animOffset(id);
+  const time = useSession((s) => s.time) - animOffset(id);
   const modules = useStore((s) => s.modules);
   if (!a) return null;
   const host = animHost(id)!;

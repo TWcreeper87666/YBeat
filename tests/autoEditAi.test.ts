@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -21,7 +22,8 @@ const media: Media[] = [
   { id: 'v', name: 'v.mp4', kind: 'video', url: '', width: 1080, height: 1920, duration: 10, thumb: '', hasAudio: false },
   { id: 'i', name: 'i.jpg', kind: 'image', url: '', width: 1080, height: 1920, duration: 0, thumb: '', hasAudio: false },
 ];
-useStore.setState({ media, clips: [], audios: [], effects: [], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: null, selected: [], loop: null });
+useStore.setState({ media, clips: [], audios: [], effects: [], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: null, selected: [] });
+useSession.setState({ loop: null });
 usePrefs.setState({ fxCombos: [{ id: 'combo:x', name: 'My hit', fx: { moduleId: 'fx-crashzoom', params: {}, duration: 0.4 } }] });
 resetHistory();
 useAutoEdit.getState().reset();

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { create } from 'zustand';
 import { $t } from '../i18n';
 import { displayRows, parseTrSel, trSelId, useStore, type Clip, type TrSide, type TransitionRef } from '../store';
@@ -64,7 +65,7 @@ function setSel(ids: string[], primary: string | null, move = true) {
   s.select({ type: 'transition', id: primary });
   const t = infoOf(primary);
   if (t && move) {
-    s.setTime(t.t0);
+    useSession.getState().setTime(t.t0);
     revealPlayhead();
   }
 }
@@ -125,7 +126,7 @@ function extendOrPick(list: TrInfo[], j: number, extend: boolean) {
     const [lo, hi] = [a, j].sort((x, y) => x - y);
     useTrSel.setState({ ids: list.slice(lo, hi + 1).map((t) => t.id) });
     focus = target.id;
-    useStore.getState().setTime(target.t0);
+    useSession.getState().setTime(target.t0);
     revealPlayhead();
     return;
   }
@@ -140,12 +141,12 @@ export function navTransitionRow(dir: -1 | 1) {
   const cur = sel?.type === 'transition' ? infoOf(sel.id) : undefined;
   if (!cur) return;
   // 照畫面上的軌道順序（跟 Ctrl+↑ / ↓ 換片段一樣），只看影片軌
-  const rows = displayRows(s.tracks, s.upperAt).filter((r) => r.kind === 'video');
+  const rows = displayRows(s.tracks, useSession.getState().upperAt).filter((r) => r.kind === 'video');
   const i = rows.findIndex((r) => r.idx === cur.track);
   for (let k = i + dir; k >= 0 && k < rows.length; k += dir) {
     const list = onTrack(s.clips, rows[k].idx);
     if (!list.length) continue;
-    const best = list.reduce((a, b) => (Math.abs(b.t0 + b.d / 2 - s.time) < Math.abs(a.t0 + a.d / 2 - s.time) ? b : a));
+    const best = list.reduce((a, b) => (Math.abs(b.t0 + b.d / 2 - useSession.getState().time) < Math.abs(a.t0 + a.d / 2 - useSession.getState().time) ? b : a));
     focus = best.id;
     return setSel([best.id], best.id);
   }
