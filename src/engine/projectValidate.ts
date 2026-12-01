@@ -1,13 +1,12 @@
 import { BUILTIN_MODULES } from '../modules/builtin';
-import type { Media, Clip, FxItem, AudioClip, AnimItem, Marker, Tracks, Format } from '../store';
 import type { Module } from '../modules/builtin';
-import type { AeLead, AeSeg, AeSong, AeTake } from './autoEditSettings';
+import type { AeDoc } from './projectDoc';
+import { TIMELINE_KEYS, type ProjectDoc, type Timeline } from './projectDoc';
 
-export interface ValidProject {
-  media: Media[]; clips: Clip[]; effects: FxItem[]; audios: AudioClip[];
-  anims?: AnimItem[]; markers?: Marker[]; tracks: Tracks; format?: Format;
+export interface ValidProject extends Omit<ProjectDoc, 'anims' | 'markers' | 'format'> {
+  anims?: ProjectDoc['anims']; markers?: ProjectDoc['markers']; format?: ProjectDoc['format'];
   modules?: Module[];
-  autoEdit?: { pick: 'all' | 'list'; segs: AeSeg[]; lead?: AeLead | null; song?: AeSong | null; lastTake?: { id: string; sig: string } | null; takes?: AeTake[] };
+  autoEdit?: Pick<AeDoc, 'pick' | 'segs'> & Partial<Omit<AeDoc, 'pick' | 'segs'>>;
 }
 
 /** Throws with the path of the first invalid field. No store or browser state is touched. */
@@ -33,7 +32,9 @@ export function validateProject(input: unknown): ValidProject {
   const moduleIds = unique(modules, 'modules');
   for (const m of BUILTIN_MODULES) moduleIds.add(m.id);
   const timelineIds = new Set<string>();
-  for (const [name, list] of Object.entries({ clips, effects, audios, anims, markers })) {
+  const lists = { clips, effects, audios, anims, markers };
+  for (const name of [...TIMELINE_KEYS.filter((key) => key !== 'tracks'), 'markers'] as (keyof typeof lists)[]) {
+    const list = lists[name];
     for (const key of unique(list, name)) { if (timelineIds.has(key)) fail(`${name}.id`); timelineIds.add(key); }
   }
   const tracks = obj(p.tracks, 'tracks');
@@ -61,7 +62,8 @@ export function validateProject(input: unknown): ValidProject {
       });
     }
   };
-  const timeline = (c: unknown[], e: unknown[], a: unknown[], an: unknown[], base: string, tr: Record<string, unknown> = tracks) => {
+  const timeline = (value: Timeline, base: string) => {
+    const { clips: c, effects: e, audios: a, anims: an, tracks: tr } = value;
     c.forEach((x, i) => { const path = `${base}clips[${i}]`, v = obj(x, path); lane(v, path, 'video', tr); time(v, path, ['in']);
       if (!v.text) ref(v.mediaId, mediaIds, `${path}.mediaId`);
       moduleRef(v.remap, `${path}.remap`);
@@ -79,7 +81,7 @@ export function validateProject(input: unknown): ValidProject {
   };
   media.forEach((x, i) => { const path = `media[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); if (!['image', 'video', 'audio'].includes(String(v.kind))) fail(`${path}.kind`); time(v, path, ['width', 'height', 'duration']); });
   modules.forEach((x, i) => { const path = `modules[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); str(v.code, `${path}.code`); if (!['effect', 'transition', 'remap'].includes(String(v.kind))) fail(`${path}.kind`); });
-  timeline(clips, effects, audios, anims, '');
+  timeline({ clips, effects, audios, anims, tracks } as unknown as Timeline, '');
   markers.forEach((x, i) => { const v = obj(x, `markers[${i}]`); num(v.t, `markers[${i}].t`); str(v.name, `markers[${i}].name`); });
   if (p.format !== undefined) { const f = obj(p.format, 'format'); num(f.w, 'format.w'); num(f.h, 'format.h'); }
   if (p.autoEdit !== undefined) {
@@ -94,7 +96,7 @@ export function validateProject(input: unknown): ValidProject {
       const tt = obj(t.tracks, `${path}.tracks`); for (const kind of ['video', 'fx', 'audio']) arr(tt[kind], `${path}.tracks.${kind}`).forEach((v, j) => obj(v, `${path}.tracks.${kind}[${j}]`));
       const cs = arr(t.clips, `${path}.clips`), es = arr(t.effects, `${path}.effects`), as = arr(t.audios, `${path}.audios`), ans = arr(t.anims, `${path}.anims`);
       for (const [kind, list] of Object.entries({ clips: cs, effects: es, audios: as, anims: ans })) unique(list, `${path}.${kind}`);
-      timeline(cs, es, as, ans, `${path}.`, tt);
+      timeline({ clips: cs, effects: es, audios: as, anims: ans, tracks: tt } as unknown as Timeline, `${path}.`);
       validateSong(t.song, `${path}.song`);
     });
   }

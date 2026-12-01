@@ -1,14 +1,12 @@
 import { create } from 'zustand';
 import { afterRelease, pointerHeld } from './pointerHold';
-import { parseKey, useStore, type AudioClip, type Clip, type FxItem, type AnimItem, type Marker, type Media, type Tracks } from '../store';
-
-/** 輸出尺寸也算專案內容：改比例可以復原 */
-type Format = { w: number; h: number };
+import { parseKey, useStore } from '../store';
+import { docOf as projectDocOf, sameDoc as sameProjectDoc, type ProjectDoc } from './projectDoc';
 
 /** 復原 / 重做：自動記錄時間軸變更；拖曳中的變更等放開才算一步，其他連續操作（400ms 內）合併成一步 */
 /** aux：專案以外、也要一起復原的狀態（例如自動剪輯面板的設定），見 trackHistory */
-interface Doc { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims: AnimItem[]; markers: Marker[]; media: Media[]; tracks: Tracks; format: Format; aux: Record<string, Record<string, unknown>> }
-type Proj = Omit<Doc, 'aux'>;
+type Doc = ProjectDoc & { aux: Record<string, Record<string, unknown>> };
+type Proj = ProjectDoc;
 
 /** pick 回傳要記錄的欄位（每個欄位用參照比較），put 還原 */
 interface Side { key: string; pick: () => Record<string, unknown>; put: (v: Record<string, unknown>) => void }
@@ -51,7 +49,7 @@ export function stepsFrom(saved: number[]): number {
 }
 const sync = () => useHistory.setState({ canUndo: !transaction && (past.length > 0 || !!burstStart), canRedo: !transaction && future.length > 0 });
 
-const docOf = (s: Proj, aux: Doc['aux'] = auxNow()): Doc => ({ clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, media: s.media, tracks: s.tracks, format: s.format, aux });
+const docOf = (s: Proj, aux: Doc['aux'] = auxNow()): Doc => ({ ...projectDocOf(s), aux });
 
 function flush() {
   clearTimeout(timer);
@@ -120,8 +118,8 @@ function apply(d: Doc) {
   });
   const at = s.activeTrack;
   const activeTrack = at && at.idx < d.tracks[at.kind].length ? at : null;
-  const { aux, ...proj } = d;
-  useStore.setState({ ...proj, selection: exists ? sel : null, selected: selected.length === s.selected.length ? s.selected : selected, activeTrack });
+  const { aux } = d;
+  useStore.setState({ ...projectDocOf(d), selection: exists ? sel : null, selected: selected.length === s.selected.length ? s.selected : selected, activeTrack });
   for (const x of sides) if (aux[x.key] && !shallowSame(aux[x.key], x.pick())) x.put(aux[x.key]);
   applying = false;
 }
@@ -162,9 +160,7 @@ export type HistoryDoc = Doc;
 export const snapshotDoc = (): Doc => docOf(useStore.getState());
 /** 跟記下來的狀態比，專案有沒有變更（只看專案；面板設定之類的不算） */
 export const docChanged = (d: Doc) => !sameProj(docOf(useStore.getState()), d);
-function sameProj(a: Proj, b: Proj) {
-  return a.clips === b.clips && a.effects === b.effects && a.audios === b.audios && a.anims === b.anims && a.markers === b.markers && a.media === b.media && a.tracks === b.tracks && a.format === b.format;
-}
+const sameProj = sameProjectDoc;
 const sameDoc = (a: Doc, b: Doc) => sameProj(a, b) && sameAux(a.aux, b.aux);
 
 /** 還原成某個狀態的專案內容（面板設定之類的保持現在的樣子）；還原本身算一步，可以再 Ctrl+Z 拿回來。回傳有沒有變更 */

@@ -5,8 +5,8 @@ import { persist } from 'zustand/middleware';
 import { RECIPES, type BoardOverlay, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
-import { registerAutoEditRelink, uid, type AnimItem, type AudioClip, type Clip, type FxItem, type Media, type useStore } from '../store';
-import type { Tracks } from './tracks';
+import { registerAutoEditRelink, uid, type AudioClip, type Clip, type Media, type useStore } from '../store';
+import type { Timeline } from './projectDoc';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
 import { trackHistory } from './history';
@@ -85,14 +85,13 @@ export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRu
 
 /** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
 /** 一版自動剪輯：自己的一條小時間軸（時間從 0 開始，0 = 歌的開頭） */
-export interface AeTake {
+export type AeTake = Timeline & {
   id: string; name: string; duration: number;
-  clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims: AnimItem[]; tracks: Tracks;
   /** 這一版自己的歌 / 編排（切點、指定、分段）：切回這一版時載回來 */
   song?: AeSong;
   /** 這一版自己的風格設定 */
   style?: TakeStyle;
-}
+};
 
 /** 每一版各自記住的設定（風格、特效層、跳出 / 變速、能量曲線） */
 export const TAKE_STYLE = [

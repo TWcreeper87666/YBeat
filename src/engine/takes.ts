@@ -7,6 +7,7 @@ import type { AnimItem, AudioClip, Clip, FxItem } from '../store';
 import type { AeTake } from './autoEditSettings';
 import { audioShiftIn } from './audioFx';
 import type { Tracks } from './tracks';
+import type { Timeline } from './projectDoc';
 
 // 這個檔案被混音 / 渲染這些底層模組用到：不直接 import useAutoEdit（會造成循環載入），由 autoEditSettings 註冊
 // 放在 globalThis：開發時熱更新會產生新的模組實體，註冊要讓新舊兩邊都看得到同一份
@@ -23,7 +24,7 @@ export const takeById = (id: string | undefined): AeTake | undefined =>
 export const blocksOf = (clips: Clip[], take: string): Clip[] =>
   clips.filter((c) => c.nest === take).sort((a, b) => a.start - b.start);
 
-type Items = { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims: AnimItem[] };
+type Items = Omit<Timeline, 'tracks'>;
 
 /** 產生的東西（片段的 track = 第幾層、特效的 track = 第幾層特效、時間軸絕對時間）→ 一版（時間從 at 起算 = 0） */
 export function buildTake(id: string, name: string, items: Items, at: number): AeTake {
