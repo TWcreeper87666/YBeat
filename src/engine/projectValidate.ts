@@ -2,6 +2,7 @@ import { BUILTIN_MODULES } from '../modules/builtin';
 import type { Module } from '../modules/builtin';
 import type { AeDoc } from './projectDoc';
 import { TIMELINE_KEYS, type ProjectDoc, type Timeline } from './projectDoc';
+import { ITEM_ORDER, ITEM_TYPES, LIST, type ValidationContext } from './itemTypes';
 
 export interface ValidProject extends Omit<ProjectDoc, 'anims' | 'markers' | 'format'> {
   anims?: ProjectDoc['anims']; markers?: ProjectDoc['markers']; format?: ProjectDoc['format'];
@@ -63,21 +64,12 @@ export function validateProject(input: unknown): ValidProject {
     }
   };
   const timeline = (value: Timeline, base: string) => {
-    const { clips: c, effects: e, audios: a, anims: an, tracks: tr } = value;
-    c.forEach((x, i) => { const path = `${base}clips[${i}]`, v = obj(x, path); lane(v, path, 'video', tr); time(v, path, ['in']);
-      if (!v.text) ref(v.mediaId, mediaIds, `${path}.mediaId`);
-      moduleRef(v.remap, `${path}.remap`);
-      for (const key of ['transitionIn', 'transitionOut']) if (v[key]) moduleRef(v[key], `${path}.${key}`);
-      if (v.effects !== undefined) fxList(v.effects, `${path}.effects`);
-    });
-    e.forEach((x, i) => { const path = `${base}effects[${i}]`, v = obj(x, path); lane(v, path, 'fx', tr); moduleRef(v, path); if (v.stack !== undefined) fxList(v.stack, `${path}.stack`); });
-    a.forEach((x, i) => { const path = `${base}audios[${i}]`, v = obj(x, path); lane(v, path, 'audio', tr); time(v, path, ['in']); ref(v.mediaId, mediaIds, `${path}.mediaId`); });
-    an.forEach((x, i) => { const path = `${base}anims[${i}]`, v = obj(x, path); lane(v, path, 'video', tr);
-      const slots = arr(v.slots, `${path}.slots`), slotIds = unique(slots, `${path}.slots`);
-      slots.forEach((x, j) => { const sl = obj(x, `${path}.slots[${j}]`); if (sl.mediaId != null) ref(sl.mediaId, mediaIds, `${path}.slots[${j}].mediaId`); num(sl.sourceTime, `${path}.slots[${j}].sourceTime`); });
-      const layers = arr(v.layers, `${path}.layers`); unique(layers, `${path}.layers`);
-      layers.forEach((x, j) => { const layer = obj(x, `${path}.layers[${j}]`); ref(layer.slotId, slotIds, `${path}.layers[${j}].slotId`); time(layer, `${path}.layers[${j}]`, ['fromBeat', 'toBeat']); obj(layer.keys, `${path}.layers[${j}].keys`); if (layer.effects !== undefined) fxList(layer.effects, `${path}.layers[${j}].effects`); });
-    });
+    const ctx: ValidationContext = { obj, arr, unique, num, ref, mediaIds, moduleIds, tracks: value.tracks,
+      lane: (v, path, kind) => lane(v, path, kind, value.tracks), time, moduleRef, fxList };
+    for (const type of ITEM_ORDER) {
+      const list = value[LIST[type]];
+      list.forEach((item, i) => ITEM_TYPES[type].validate(item, `${base}${LIST[type]}[${i}]`, ctx));
+    }
   };
   media.forEach((x, i) => { const path = `media[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); if (!['image', 'video', 'audio'].includes(String(v.kind))) fail(`${path}.kind`); time(v, path, ['width', 'height', 'duration']); });
   modules.forEach((x, i) => { const path = `modules[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); str(v.code, `${path}.code`); if (!['effect', 'transition', 'remap'].includes(String(v.kind))) fail(`${path}.kind`); });

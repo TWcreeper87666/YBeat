@@ -6,6 +6,7 @@ import { RECIPES, type BoardOverlay, type EditPlan, type FxRule, type PlanOption
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
 import { registerAutoEditRelink, uid, type AudioClip, type Clip, type Media, type useStore } from '../store';
+import { ITEM_TYPES } from './itemTypes';
 import type { Timeline } from './projectDoc';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
@@ -269,9 +270,9 @@ registerAutoEditRelink((oldId, newId) => {
     segs: ae.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g),
     song: relinkSong(ae.song, oldId, newId) ?? null,
     takes: ae.takes.map((t) => ({ ...t,
-      clips: t.clips.map((c) => c.mediaId === oldId ? { ...c, mediaId: newId } : c),
-      audios: t.audios.map((a) => a.mediaId === oldId ? { ...a, mediaId: newId } : a),
-      anims: t.anims.map((a) => ({ ...a, slots: a.slots.map((sl) => sl.mediaId === oldId ? { ...sl, mediaId: newId } : sl) })),
+      clips: t.clips.map((c) => ITEM_TYPES.clip.relinkMedia(c, oldId, newId)),
+      audios: t.audios.map((a) => ITEM_TYPES.audio.relinkMedia(a, oldId, newId)),
+      anims: t.anims.map((a) => ITEM_TYPES.anim.relinkMedia(a, oldId, newId)),
       song: relinkSong(t.song, oldId, newId) ?? undefined,
     })),
   });

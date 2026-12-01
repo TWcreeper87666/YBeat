@@ -3,6 +3,7 @@ import { allTakes } from './takes';
 import { colorBlob } from './colorBlob';
 import { $t } from '../i18n';
 import { uid, usedMediaIds, useStore, type AnimItem, type Media } from '../store';
+import { ITEM_TYPES } from './itemTypes';
 import { PEAKS_PER_SEC, computePeaks, getAudioBuffer } from './audio';
 import { saveMediaBlob } from './project';
 import { detachedMedia, detachedMediaOrder } from './detachedMedia';
@@ -212,8 +213,8 @@ const animMediaIds = (anims: readonly AnimItem[], ids: Set<string>, out: Set<str
 function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
   const ae = useAutoEdit.getState();
   const active = ae.takes.find((t) => t.id === ae.lastTake?.id);
-  const replan = !!active && !(active.song && ids.has(active.song.mediaId)) && (active.clips.some((c) => ids.has(c.mediaId))
-    || active.anims.some((a) => a.slots.some((sl) => !!sl.mediaId && ids.has(sl.mediaId))));
+  const replan = !!active && !(active.song && ids.has(active.song.mediaId)) && (active.clips.some((c) => ITEM_TYPES.clip.mediaRefs(c).some((id) => ids.has(id)))
+    || active.anims.some((a) => ITEM_TYPES.anim.mediaRefs(a).some((id) => ids.has(id))));
   if (ae.takes.some((t) => t.song && ids.has(t.song.mediaId))) toast($t('音樂素材已移除，版本仍保留'));
   const cleanSong = (song: AeSong | null): AeSong | null => song && ({ ...song,
     board: song.board && { ...song.board,
@@ -226,8 +227,8 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
     },
   });
   const takes = ae.takes.map((t) => ({ ...t,
-    clips: t.clips.filter((c) => !ids.has(c.mediaId)),
-    audios: t.audios.filter((a) => !ids.has(a.mediaId)),
+    clips: t.clips.filter((c) => !ITEM_TYPES.clip.mediaRefs(c).some((id) => ids.has(id))),
+    audios: t.audios.filter((a) => !ITEM_TYPES.audio.mediaRefs(a).some((id) => ids.has(id))),
     song: cleanSong(t.song ?? null) ?? undefined,
   }));
   useAutoEdit.getState().set({ takes, segs: ae.segs.filter((g) => !ids.has(g.mediaId)),
@@ -245,12 +246,12 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
 export function removeMediaEverywhere(ids: string[]): boolean {
   const s = useStore.getState();
   const removing = new Set(ids);
-  if (s.clips.some((c) => removing.has(c.mediaId) && s.tracks.video[c.track]?.locked)
-    || s.audios.some((a) => removing.has(a.mediaId) && s.tracks.audio[a.track]?.locked)) return false;
+  if (s.clips.some((c) => ITEM_TYPES.clip.mediaRefs(c).some((id) => removing.has(id)) && s.tracks.video[c.track]?.locked)
+    || s.audios.some((a) => ITEM_TYPES.audio.mediaRefs(a).some((id) => removing.has(id)) && s.tracks.audio[a.track]?.locked)) return false;
   beginHistoryTransaction();
   const done = dropMediaFromTakes(removing);
-  const clips = s.clips.filter((c) => !removing.has(c.mediaId));
-  const audios = s.audios.filter((a) => !removing.has(a.mediaId));
+  const clips = s.clips.filter((c) => !ITEM_TYPES.clip.mediaRefs(c).some((id) => removing.has(id)));
+  const audios = s.audios.filter((a) => !ITEM_TYPES.audio.mediaRefs(a).some((id) => removing.has(id)));
   const inAnim = new Set<string>();
   animMediaIds(s.anims, removing, inAnim);
   for (const t of useAutoEdit.getState().takes) animMediaIds(t.anims, removing, inAnim);

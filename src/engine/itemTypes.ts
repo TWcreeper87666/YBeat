@@ -1,0 +1,85 @@
+import type { AnimItem, AudioClip, Clip, FxItem } from '../store';
+import type { TrackKind } from './tracks';
+import type { Timeline } from './projectDoc';
+
+export type ItemType = 'clip' | 'effect' | 'audio' | 'anim';
+export type AnyItem = Clip | FxItem | AudioClip | AnimItem;
+
+export interface ValidationContext {
+  obj(v: unknown, path: string): Record<string, unknown>;
+  arr(v: unknown, path: string): unknown[];
+  unique(items: unknown[], path: string): Set<string>;
+  num(v: unknown, path: string): number;
+  ref(v: unknown, ids: Set<string>, path: string): void;
+  mediaIds: Set<string>;
+  moduleIds: Set<string>;
+  tracks: Timeline['tracks'];
+  lane(v: Record<string, unknown>, path: string, kind: TrackKind): void;
+  time(v: Record<string, unknown>, path: string, fields: string[]): void;
+  moduleRef(v: unknown, path: string): void;
+  fxList(v: unknown, path: string): void;
+}
+
+export interface ItemDef<T> {
+  list: 'clips' | 'effects' | 'audios' | 'anims';
+  kind: TrackKind;
+  mediaRefs(item: T): string[];
+  moduleRefs(item: T): string[];
+  relinkMedia(item: T, from: string, to: string): T;
+  validate(item: unknown, path: string, ctx: ValidationContext): void;
+}
+
+export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: ItemDef<AudioClip>; anim: ItemDef<AnimItem> } = {
+  clip: {
+    list: 'clips', kind: 'video',
+    mediaRefs: (c) => c.text ? [] : [c.mediaId],
+    moduleRefs: (c) => [c.remap.moduleId, ...(c.transitionIn ? [c.transitionIn.moduleId] : []),
+      ...(c.transitionOut ? [c.transitionOut.moduleId] : []), ...(c.effects ?? []).map((f) => f.moduleId)],
+    relinkMedia: (c, from, to) => c.mediaId === from ? { ...c, mediaId: to } : c,
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'video'); ctx.time(v, path, ['in']);
+      if (!v.text) ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`);
+      ctx.moduleRef(v.remap, `${path}.remap`);
+      for (const key of ['transitionIn', 'transitionOut']) if (v[key]) ctx.moduleRef(v[key], `${path}.${key}`);
+      if (v.effects !== undefined) ctx.fxList(v.effects, `${path}.effects`);
+    },
+  },
+  effect: {
+    list: 'effects', kind: 'fx', mediaRefs: () => [],
+    moduleRefs: (e) => [e.moduleId, ...(e.stack ?? []).map((f) => f.moduleId)],
+    relinkMedia: (e) => e,
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'fx'); ctx.moduleRef(v, path); if (v.stack !== undefined) ctx.fxList(v.stack, `${path}.stack`); },
+  },
+  audio: {
+    list: 'audios', kind: 'audio', mediaRefs: (a) => [a.mediaId], moduleRefs: () => [],
+    relinkMedia: (a, from, to) => a.mediaId === from ? { ...a, mediaId: to } : a,
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'audio'); ctx.time(v, path, ['in']); ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`); },
+  },
+  anim: {
+    list: 'anims', kind: 'video',
+    mediaRefs: (a) => a.slots.flatMap((s) => s.mediaId ? [s.mediaId] : []),
+    moduleRefs: (a) => a.layers.flatMap((l) => (l.effects ?? []).map((f) => f.moduleId)),
+    relinkMedia: (a, from, to) => a.slots.some((s) => s.mediaId === from)
+      ? { ...a, slots: a.slots.map((s) => s.mediaId === from ? { ...s, mediaId: to } : s) } : a,
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'video');
+      const slots = ctx.arr(v.slots, `${path}.slots`), slotIds = ctx.unique(slots, `${path}.slots`);
+      slots.forEach((x, j) => { const sl = ctx.obj(x, `${path}.slots[${j}]`); if (sl.mediaId != null) ctx.ref(sl.mediaId, ctx.mediaIds, `${path}.slots[${j}].mediaId`); ctx.num(sl.sourceTime, `${path}.slots[${j}].sourceTime`); });
+      const layers = ctx.arr(v.layers, `${path}.layers`); ctx.unique(layers, `${path}.layers`);
+      layers.forEach((x, j) => { const layer = ctx.obj(x, `${path}.layers[${j}]`); ctx.ref(layer.slotId, slotIds, `${path}.layers[${j}].slotId`); ctx.time(layer, `${path}.layers[${j}]`, ['fromBeat', 'toBeat']); ctx.obj(layer.keys, `${path}.layers[${j}].keys`); if (layer.effects !== undefined) ctx.fxList(layer.effects, `${path}.layers[${j}].effects`); });
+    },
+  },
+};
+
+export const ITEM_ORDER = Object.keys(ITEM_TYPES) as ItemType[];
+export const LIST = Object.fromEntries(ITEM_ORDER.map((type) => [type, ITEM_TYPES[type].list])) as { [K in ItemType]: typeof ITEM_TYPES[K]['list'] };
+export const KIND_OF = Object.fromEntries(ITEM_ORDER.map((type) => [type, ITEM_TYPES[type].kind])) as Record<ItemType, TrackKind>;
+
+export function forEachItem(t: Timeline, fn: (type: ItemType, item: AnyItem) => void): void {
+  for (const type of ITEM_ORDER) for (const item of t[LIST[type]] as AnyItem[]) fn(type, item);
+}
+
+export function mediaUseCount(t: Partial<Timeline>, id: string): number {
+  let count = 0;
+  for (const type of ITEM_ORDER) for (const item of (t[LIST[type]] ?? []) as AnyItem[])
+    if ((ITEM_TYPES[type].mediaRefs as (item: AnyItem) => string[])(item).includes(id)) count++;
+  return count;
+}

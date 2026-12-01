@@ -13,6 +13,7 @@ import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
 import { attachedAudioIds, keyOf, uid, usedMediaIds, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
 import { allTakes } from '../engine/takes';
+import { mediaUseCount } from '../engine/itemTypes';
 import { fxLevel } from '../engine/tracks';
 import type { Module } from '../modules/builtin';
 import { CATEGORIES, categoryOf } from '../modules/categories';
@@ -97,8 +98,8 @@ export function MediaPanel() {
   // 色板素材不顯示在這裡（在「色板」分頁）
   const library = useMemo(() => media.filter((m) => !m.color), [media]);
   const anims = useStore((s) => s.anims);
-  const uses = (id: string) => clips.filter((c) => c.mediaId === id).length + audios.filter((a) => a.mediaId === id).length + anims.filter((a) => a.slots.some((sl) => sl.mediaId === id)).length
-    + allTakes().reduce((n, t) => n + t.clips.filter((c) => c.mediaId === id).length + t.audios.filter((a) => a.mediaId === id).length + t.anims.filter((a) => a.slots.some((sl) => sl.mediaId === id)).length, 0);
+  const uses = (id: string) => mediaUseCount({ clips, audios, anims }, id)
+    + allTakes().reduce((n, t) => n + mediaUseCount(t, id), 0);
   const list = useMemo(() => {
     const l = library.filter((m) => (filter === 'all' || m.kind === filter) && match(m.name, q));
     if (sort === 'name') l.sort((a, b) => a.name.localeCompare(b.name));
@@ -2188,7 +2189,7 @@ function useMediaProbe(m: Media | undefined) {
 function MediaInspector({ id }: { id: string }) {
   useBeatVersion();
   const m = useStore((s) => s.media.find((x) => x.id === id));
-  const uses = useStore((s) => s.clips.filter((c) => c.mediaId === id).length + s.audios.filter((a) => a.mediaId === id).length);
+  const uses = useStore((s) => mediaUseCount({ clips: s.clips, audios: s.audios }, id));
   const p = useMediaProbe(m);
   if (!m) return null;
   const val = (v: React.ReactNode) => <span className="info-val">{v}</span>;

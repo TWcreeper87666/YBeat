@@ -22,6 +22,9 @@ import { DEFAULT_TEXT, TEXT_PRESETS, type TextStyle } from './engine/text';
 import type { Mask } from './engine/mask';
 import type { FollowMap, Subject } from './engine/follow';
 import { snapAnimBeats, type AnimItem } from './engine/animation';
+import { ITEM_TYPES, ITEM_ORDER, LIST, KIND_OF } from './engine/itemTypes';
+import type { ItemType, AnyItem } from './engine/itemTypes';
+export { LIST, KIND_OF, type ItemType, type AnyItem } from './engine/itemTypes';
 import { triggerBeats } from './engine/trigger';
 export type { AnimItem, AnimLayer, AnimSlot } from './engine/animation';
 
@@ -30,15 +33,10 @@ export type { Module, ModuleKind };
 /** 列舉時間軸及動畫所有模組引用。 */
 export function projectModuleIds(s: Pick<ReturnType<typeof useStore.getState>, 'clips' | 'effects' | 'anims'>, takes: readonly AeTake[] = []): Set<string> {
   const ids = new Set<string>();
-  const fx = (items: readonly ClipFx[] | undefined) => items?.forEach((item) => ids.add(item.moduleId));
-  for (const c of [...s.clips, ...takes.flatMap((t) => t.clips)]) {
-    ids.add(c.remap.moduleId);
-    if (c.transitionIn) ids.add(c.transitionIn.moduleId);
-    if (c.transitionOut) ids.add(c.transitionOut.moduleId);
-    fx(c.effects);
+  for (const timeline of [s, ...takes]) for (const type of ITEM_ORDER) {
+    const items = (timeline as unknown as Record<string, AnyItem[]>)[LIST[type]];
+    for (const item of items ?? []) for (const id of (ITEM_TYPES[type].moduleRefs as (item: AnyItem) => string[])(item)) ids.add(id);
   }
-  for (const e of [...s.effects, ...takes.flatMap((t) => t.effects)]) { ids.add(e.moduleId); fx(e.stack); }
-  for (const a of [...s.anims, ...takes.flatMap((t) => t.anims)]) for (const layer of a.layers) fx(layer.effects);
   return ids;
 }
 
@@ -251,8 +249,6 @@ export const FORMATS: { id: string; label: string; w: number; h: number }[] = [
 export const DEFAULT_FORMAT: Format = { w: 1080, h: 1920 };
 export const formatLabel = (f: Format) => FORMATS.find((x) => x.w === f.w && x.h === f.h)?.label ?? `${f.w}×${f.h}`;
 
-export type ItemType = 'clip' | 'effect' | 'audio' | 'anim';
-export type AnyItem = Clip | FxItem | AudioClip | AnimItem;
 export type Selection = { type: ItemType | 'transition' | 'module'; id: string } | null;
 export type TrSide = 'in' | 'out';
 export type TrScope = 'cuts' | 'heads' | 'tails' | 'all';
@@ -269,9 +265,7 @@ export const parseKey = (k: string) => {
   const i = k.indexOf(':');
   return { type: k.slice(0, i) as ItemType, id: k.slice(i + 1) };
 };
-export const KIND_OF: Record<ItemType, TrackKind> = { clip: 'video', effect: 'fx', audio: 'audio', anim: 'video' };
-export const LIST = { clip: 'clips', effect: 'effects', audio: 'audios', anim: 'anims' } as const;
-const isItem = (t: string | undefined): t is ItemType => t === 'clip' || t === 'effect' || t === 'audio' || t === 'anim';
+const isItem = (t: string | undefined): t is ItemType => !!t && t in ITEM_TYPES;
 
 interface State {
   media: Media[];
@@ -580,13 +574,12 @@ export function itemSpeed(type: ItemType, it: AnyItem): number | null {
 export const mediaUsable = (m: Media | undefined): m is Media => !!m && !m.missing;
 
 /** 專案裡用到的素材：片段、音訊、動畫的圖片位置（色板、遺失素材的自動清理、「未使用」都看這個） */
-export function usedMediaIds(s: { clips: { mediaId: string }[]; audios: { mediaId: string }[]; anims?: AnimItem[] }, takes: AeTake[] = []): Set<string> {
+export function usedMediaIds(s: { clips: Clip[]; audios: AudioClip[]; effects?: FxItem[]; anims?: AnimItem[] }, takes: AeTake[] = []): Set<string> {
   const out = new Set<string>();
   // 自動剪輯每一版裡用到的素材也算（主時間軸上只有一塊片段指向它）
   for (const t of takes) for (const id of usedMediaIds(t)) out.add(id);
-  for (const c of s.clips) out.add(c.mediaId);
-  for (const a of s.audios) out.add(a.mediaId);
-  for (const a of s.anims ?? []) for (const sl of a.slots) if (sl.mediaId) out.add(sl.mediaId);
+  for (const type of ITEM_ORDER) for (const item of (s[LIST[type]] ?? []) as AnyItem[])
+    for (const id of (ITEM_TYPES[type].mediaRefs as (item: AnyItem) => string[])(item)) out.add(id);
   return out;
 }
 
@@ -596,7 +589,7 @@ export const isTextClip = (c: Clip | undefined): c is Clip & { text: TextStyle }
 export function spansOf(s: { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims?: AnimItem[] }, exclude: Set<string> = new Set()): Span[] {
   const out: Span[] = [];
   const attached = attachedAudioIds(s);
-  (['clip', 'effect', 'audio', 'anim'] as ItemType[]).forEach((type) => {
+  ITEM_ORDER.forEach((type) => {
     for (const it of (s[LIST[type]] ?? []) as AnyItem[]) {
       // 連結在影片片段上的音訊跟著影片顯示，不佔音訊軌的位置
       if (type === 'audio' && attached.has(it.id)) continue;
@@ -747,7 +740,7 @@ export const useStore = create<State>()(
         }
         if (!links.size && !groups.size) return keys;
         const out = new Set(keys);
-        (['clip', 'effect', 'audio', 'anim'] as ItemType[]).forEach((type) => {
+        ITEM_ORDER.forEach((type) => {
           for (const it of s[LIST[type]] as AnyItem[]) {
             if ((it.link && links.has(it.link)) || (it.group && groups.has(it.group))) out.add(keyOf(type, it.id));
           }
@@ -781,7 +774,7 @@ export const useStore = create<State>()(
         const attached = attachedAudioIds(s);
         const clipByLink = new Map(s.clips.filter((c) => c.link).map((c) => [c.link, c]));
         let gap = Infinity;
-        for (const otherType of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) {
+        for (const otherType of ITEM_ORDER) {
           for (const other of s[LIST[otherType]] as AnyItem[]) {
             if (exclude.has(keyOf(otherType, other.id))) continue;
             const parent = otherType === 'audio' && attached.has(other.id) ? clipByLink.get(other.link) : undefined;
@@ -826,7 +819,7 @@ export const useStore = create<State>()(
           const byId = new Map(fresh.map((x) => [x.id, x]));
           for (const k of Object.keys(add)) add[k] = add[k].map((x) => byId.get(x.id)!);
         }
-        const prepared = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((type) => add[LIST[type]].map((item) => ({ type, item })));
+        const prepared = ITEM_ORDER.flatMap((type) => add[LIST[type]].map((item) => ({ type, item })));
         const linked = new Set((add.clips as Clip[]).map((c) => c.link).filter(Boolean));
         const visible = prepared.filter(({ type, item }) => type !== 'audio' || !item.link || !linked.has(item.link));
         const preview: PlacementGhost[] = visible.map(({ type, item }) => {
@@ -1018,9 +1011,9 @@ export const useStore = create<State>()(
         resolveTimelineDrop: (keys, mode, insertRange) => {
           const s = get();
           const moving = new Set(keys);
-          if ((['clip', 'effect', 'audio', 'anim'] as ItemType[]).some((type) => (s[LIST[type]] as AnyItem[]).some((it) => moving.has(keyOf(type, it.id)) && itemFixed(s, type, it)))) return;
+          if (ITEM_ORDER.some((type) => (s[LIST[type]] as AnyItem[]).some((it) => moving.has(keyOf(type, it.id)) && itemFixed(s, type, it)))) return;
           if (mode === 'trimFit' || mode === 'speedFit') {
-            const items = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((type) =>
+            const items = ITEM_ORDER.flatMap((type) =>
               (s[LIST[type]] as AnyItem[]).filter((item) => moving.has(keyOf(type, item.id))).map((item) => ({ type, item })));
             const fit = dropFit(items, s, moving);
             if (!fit || (mode === 'speedFit' && !fit.speed)) return;
@@ -1039,7 +1032,7 @@ export const useStore = create<State>()(
             const parent = type === 'audio' && attached.has(it.id) ? clipByLink.get(it.link) : undefined;
             return parent ? laneOf('clip', parent.track) : laneOf(type, it.track);
           };
-          const dragged = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((type) =>
+          const dragged = ITEM_ORDER.flatMap((type) =>
             (s[LIST[type]] as AnyItem[]).filter((it) => moving.has(keyOf(type, it.id)))
               .map((it) => ({ lane: lane(type, it), start: it.start, duration: it.duration })));
           if (!dragged.length) return;
@@ -1048,7 +1041,7 @@ export const useStore = create<State>()(
           const lanes = new Set(dragged.map((x) => x.lane));
           const lists: Record<string, AnyItem[]> = { clips: [], effects: [], audios: [], anims: [] };
           const newBacks: AnyItem[] = [];
-          for (const type of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) {
+          for (const type of ITEM_ORDER) {
             for (const it of s[LIST[type]] as AnyItem[]) {
               if (itemFixed(s, type, it)) { lists[LIST[type]].push(it); continue; }
               if (type === 'anim') {
@@ -1099,7 +1092,7 @@ export const useStore = create<State>()(
         dropFit: (keys) => {
           const s = get();
           const moving = new Set(keys);
-          const items = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((type) =>
+          const items = ITEM_ORDER.flatMap((type) =>
             (s[LIST[type]] as AnyItem[]).filter((item) => moving.has(keyOf(type, item.id))).map((item) => ({ type, item })));
           return dropFit(items, s, moving);
         },
@@ -1244,9 +1237,9 @@ export const useStore = create<State>()(
 
         relinkMedia: (oldId, newId) => {
           set((s) => ({
-            clips: s.clips.map((c) => (c.mediaId === oldId ? { ...c, mediaId: newId } : c)),
-            audios: s.audios.map((a) => (a.mediaId === oldId ? { ...a, mediaId: newId } : a)),
-            anims: s.anims.map((a) => ({ ...a, slots: a.slots.map((slot) => slot.mediaId === oldId ? { ...slot, mediaId: newId } : slot) })),
+            clips: s.clips.map((c) => ITEM_TYPES.clip.relinkMedia(c, oldId, newId)),
+            audios: s.audios.map((a) => ITEM_TYPES.audio.relinkMedia(a, oldId, newId)),
+            anims: s.anims.map((a) => ITEM_TYPES.anim.relinkMedia(a, oldId, newId)),
             media: s.media.filter((m) => !(m.id === oldId && m.missing)),
           }));
           relinkAutoEdit(oldId, newId);
@@ -1304,7 +1297,7 @@ export const useStore = create<State>()(
           const lists: Record<string, AnyItem[]> = { clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims };
           if (ripple === 'all') {
             const gone = new Set(dels.map((d) => keyOf(d.type, d.it.id)));
-            for (const t of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) lists[LIST[t]] = lists[LIST[t]].filter((x) => !gone.has(keyOf(t, x.id)));
+            for (const t of ITEM_ORDER) lists[LIST[t]] = lists[LIST[t]].filter((x) => !gone.has(keyOf(t, x.id)));
             // 刪掉的時間範圍取聯集，從後面往前處理
             const ranges = dels.map((d) => [d.it.start, d.it.start + d.it.duration]).sort((a, b) => a[0] - b[0]);
             const merged: number[][] = [];
@@ -1316,7 +1309,7 @@ export const useStore = create<State>()(
             for (const [a, b] of merged.reverse()) {
               const attached = attachedAudioIds({ clips: lists.clips as Clip[], audios: lists.audios as AudioClip[] });
               const lanes = new Map<string, number>(); // 每條軌最多能往前推多少
-              for (const t of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) {
+              for (const t of ITEM_ORDER) {
                 for (const x of lists[LIST[t]]) {
                   if (t === 'audio' && attached.has(x.id)) continue;
                   if (trackLocked(s, t, x.track)) continue;
@@ -1328,7 +1321,7 @@ export const useStore = create<State>()(
                   if (x.start < b - 1e-3 && x.start + x.duration > a) lanes.set(lane, Math.min(lanes.get(lane)!, Math.max(0, b - (x.start + x.duration))));
                 }
               }
-              for (const t of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) {
+              for (const t of ITEM_ORDER) {
                 lists[LIST[t]] = lists[LIST[t]].map((x) => {
                   if (t === 'audio' && attached.has(x.id)) return x; // 連結音訊跟著影片同步
                   if (itemFixed(s, t, x)) return x;
@@ -1368,7 +1361,7 @@ export const useStore = create<State>()(
           if (gap < 1e-6) return false;
           const attached = attachedAudioIds(s);
           const patches: Record<string, Partial<AnyItem>> = {};
-          (['clip', 'effect', 'audio', 'anim'] as ItemType[]).forEach((type) => {
+          ITEM_ORDER.forEach((type) => {
             if (KIND_OF[type] !== at.kind) return;
             for (const it of s[LIST[type]] as AnyItem[]) {
               if (it.track !== at.idx || it.start < nextStart - 1e-6 || (type === 'audio' && attached.has(it.id))) continue;
@@ -1860,7 +1853,7 @@ export const useStore = create<State>()(
           let merged = 0;
           const out: Record<string, AnyItem[]> = { clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims };
           const EPS = 0.02;
-          (['clip', 'effect', 'audio', 'anim'] as ItemType[]).forEach((type) => {
+          ITEM_ORDER.forEach((type) => {
             const key = LIST[type];
             let list = [...(out[key] as AnyItem[])];
             const picked = list.filter((x) => sel.has(keyOf(type, x.id))).sort((a, b) => a.track - b.track || a.start - b.start);
