@@ -1,4 +1,5 @@
 import { EasePresetsMini } from './CurveEdit';
+import { effectById, effectOffset, updateEffectById } from '../engine/itemSource';
 import { snapActive } from './snapKey';
 import { $t } from '../i18n';
 import { flushSync } from 'react-dom';
@@ -130,14 +131,15 @@ export function curveChannel(c: Clip, media: { duration: number } | undefined, l
 }
 
 export function fxHost(fxId: string): Host | null {
-  const f = useStore.getState().effects.find((x) => x.id === fxId);
+  const f = effectById(fxId);
   if (!f) return null;
   return {
     owner: `effect:${f.id}`,
-    start: f.start,
+    // 自動剪輯那一版裡的特效：換成主時間軸時間（播放頭對得上）
+    start: f.start + effectOffset(fxId),
     duration: f.duration,
     setKeys(ch, list, base) {
-      const cur = useStore.getState().effects.find((x) => x.id === fxId);
+      const cur = effectById(fxId);
       if (!cur) return;
       // 疊加的特效：channel 跟片段特效一樣是 cfx:<id>:<參數>
       const cf = parseCfx(ch);
@@ -156,10 +158,10 @@ export function fxHost(fxId: string): Host | null {
       else delete keys[ch];
       const patch: Partial<FxItem> = { keys };
       if (!list?.length && base !== undefined) Object.assign(patch, fxBasePatch(cur, ch, base));
-      useStore.getState().updateEffect(fxId, patch);
+      updateEffectById(fxId, patch);
     },
     setBase(ch, v) {
-      const cur = useStore.getState().effects.find((x) => x.id === fxId);
+      const cur = effectById(fxId);
       if (!cur) return;
       const cf = parseCfx(ch);
       if (cf) {
@@ -167,7 +169,7 @@ export function fxHost(fxId: string): Host | null {
         if (f) updateStackFx(fxId, f.id, fxBasePatch(f, cf.ch, v));
         return;
       }
-      useStore.getState().updateEffect(fxId, fxBasePatch(cur, ch, v));
+      updateEffectById(fxId, fxBasePatch(cur, ch, v));
     },
   };
 }
@@ -235,7 +237,7 @@ function currentKeys(owner: string, ch: string): Keyframe[] {
     return c?.keys[ch as AnimProp] ?? [];
   }
   if (hostKinds[type]) return hostKinds[type].keys(id, ch);
-  const fx = s.effects.find((f) => f.id === id);
+  const fx = effectById(id);
   const cf = parseCfx(ch);
   if (cf) return fx?.stack?.find((f) => f.id === cf.fxId)?.keys?.[cf.ch] ?? [];
   return fx?.keys?.[ch] ?? [];
@@ -243,8 +245,8 @@ function currentKeys(owner: string, ch: string): Keyframe[] {
 
 /** 改特效方塊裡疊加的某個特效 */
 export function updateStackFx(fxId: string, sid: string, patch: Partial<ClipFx>) {
-  const cur = useStore.getState().effects.find((x) => x.id === fxId);
-  if (cur?.stack) useStore.getState().updateEffect(fxId, { stack: cur.stack.map((f) => (f.id === sid ? { ...f, ...patch } : f)) });
+  const cur = effectById(fxId);
+  if (cur?.stack) updateEffectById(fxId, { stack: cur.stack.map((f) => (f.id === sid ? { ...f, ...patch } : f)) });
 }
 
 /** 片段的動畫屬性 */
@@ -463,7 +465,7 @@ export function selectAllKeys(): boolean {
   } else if (hostKinds[sel.type]) {
     keys.push(...hostKinds[sel.type].all(sel.id));
   } else {
-    const f = s.effects.find((x) => x.id === sel.id);
+    const f = effectById(sel.id);
     for (const [ch, l] of Object.entries(f?.keys ?? {})) for (const k of l) keys.push({ ch, id: k.id });
     for (const x of f?.stack ?? []) for (const [ch, l] of Object.entries(x.keys ?? {})) for (const k of l) keys.push({ ch: cfxCh(x.id, ch), id: k.id });
   }

@@ -1,13 +1,15 @@
 import { create } from 'zustand';
 import { $t } from '../i18n';
 import { useStore } from '../store';
-import type { EditPlan } from './autoEdit';
-import { aeFootage, aeSong, useAutoEdit, type AeBoard, type AeSong, type Footage } from './autoEditSettings';
+import type { EditPlan, OverlayFxEdit } from './autoEdit';
+import { aeFootage, aeSong, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
 import { analyzeSource, cachedPrep, canReplaceLast, placePlan, planBoard, prepareAutoEdit, songSource, type Prep } from './autoEditApply';
 import type { MusicInfo } from './musicAnalysis';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { useBeatAnalysis } from './beatAnalysis';
 import { toast } from '../ui/uiStore';
+import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
+import type { PlanPop } from './subjectPop';
 
 export type BoardSelection =
   | { kind: 'cut' | 'shot' | 'pop' | 'speed' | 'overlay' | 'tr'; beats: number[]; lane?: number }
@@ -153,6 +155,71 @@ export async function applyZones(change: () => void): Promise<void> {
   } finally { endHistoryTransaction(ok); }
 }
 
+/**
+ * 換歌 / 改歌的範圍：存下新的歌，正在編輯的那一版照新的範圍重排（不然那一版裡還是舊範圍的東西，
+ * 時間軸上那一塊、展開出來的都是舊的長度）；一次復原。還沒有任何一版 = 只存歌
+ */
+export async function applySong(song: AeSong): Promise<void> {
+  beginHistoryTransaction();
+  let ok = false;
+  try {
+    useAutoEdit.getState().set({ song });
+    if (canReplaceLast()) {
+      await ensurePrep();
+      const board = useAeBoardEdit.getState().board;
+      if (board) await editBoard(board, {}, { fresh: true });
+    }
+    ok = true;
+  } finally { endHistoryTransaction(ok); }
+}
+
+let settingsTimer: ReturnType<typeof setTimeout> | null = null;
+let settingsRunning = false;
+let settingsMode: 'fresh' | 'tr' | 'fx' = 'tr';
+let settingsNeedsPrep = false;
+let settingsPending = false;
+let settingsWaiters: (() => void)[] = [];
+/** 這一輪合併的設定變更開了復原交易（重排中又改設定不再開一層，結束時只關一次） */
+let settingsTx = false;
+
+/** 快速連續改設定合併成一次編排與復原。準備素材完成後才用最新設定重排。 */
+export function applySettings(p: Partial<AutoEditSettings> = {}, mode?: 'fresh' | 'tr' | 'fx') {
+  if (!settingsTx) { beginHistoryTransaction(); settingsTx = true; }
+  settingsPending = true;
+  useAutoEdit.getState().set(p);
+  if ('segs' in p || 'pick' in p || 'analyze' in p || 'lead' in p || 'order' in p) settingsNeedsPrep = true;
+  const kind = mode ?? (Object.keys(p).every((k) => k === 'trWeights') ? 'tr' : Object.keys(p).every((k) => k === 'rules') ? 'fx' : 'fresh');
+  if (kind === 'fresh' || settingsMode === 'fresh') settingsMode = 'fresh';
+  else if (kind === 'fx' || settingsMode === 'fx') settingsMode = 'fx';
+  if (settingsTimer) clearTimeout(settingsTimer);
+  settingsTimer = setTimeout(() => void flushSettings(), 200);
+  return new Promise<void>((resolve) => { settingsWaiters.push(resolve); });
+}
+
+async function flushSettings() {
+  settingsTimer = null;
+  if (settingsRunning || !settingsPending) return;
+  settingsRunning = true;
+  try {
+    do {
+      settingsPending = false;
+      const prep = settingsNeedsPrep, mode = settingsMode;
+      settingsNeedsPrep = false; settingsMode = 'tr';
+      if (canReplaceLast()) {
+        if (prep) await ensurePrep();
+        const board = useAeBoardEdit.getState().board;
+        if (board) await editBoard(board, mode === 'tr' ? { tr: true } : mode === 'fx' ? { fx: true } : {}, { fresh: mode === 'fresh' });
+      }
+    } while (settingsPending);
+  } finally {
+    settingsRunning = false;
+    if (settingsTx) { settingsTx = false; endHistoryTransaction(true); }
+    const waiters = settingsWaiters;
+    settingsWaiters = [];
+    waiters.forEach((resolve) => resolve());
+  }
+}
+
 /** fresh = 設定變了（開關、風格）：整個照新的設定排，不沿用 */
 export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false }: { fresh?: boolean; zones?: boolean } = {}): Promise<boolean> {
   if (!useAeBoardEdit.getState().prep) await ensurePrep();
@@ -215,3 +282,44 @@ export async function setBoardVisible(change: () => void, hasBlocks: (plan: Edit
     toast($t('編排失敗：{0}', e instanceof Error ? e.message : e), 'error');
   } finally { endHistoryTransaction(ok); }
 }
+
+/**
+ * 屬性面板改了正在編輯的那一版裡的動畫：寫進對應那塊的 PlanPop.edit（跟其他列一樣，改過 = 指定）。
+ * 不重排（畫面已經直接改了那一版），下次重排照改過的內容放
+ */
+onTakeAnimEdit((take, anim) => {
+  const st = useAutoEdit.getState(), song = st.song;
+  if (st.lastTake?.id !== take.id || !song?.board || !song.plan) return;
+  const src = songSource(useStore.getState(), song);
+  if (!src) return;
+  const at = (p: PlanPop) => Math.abs(src.time(p.b0) - anim.start) < 1e-3;
+  const pop = song.plan.pops.find(at);
+  if (!pop) return;
+  const { id: _i, start: _s, duration: _d, track: _t, group: _g, take: _k, beatTimes: _b, ...edit } = anim;
+  const put = (list: PlanPop[]) => list.map((p) => (at(p) ? { ...p, edit } : p));
+  st.set({ song: { ...song, board: { ...song.board, pops: put(song.board.pops ?? song.plan.pops) }, plan: { ...song.plan, pops: put(song.plan.pops) } } });
+});
+
+/** 屬性面板打開的特效方塊對到編排的哪一塊（特效 id → 特效層、開頭拍號）；屬性面板打開時記下 */
+export const fxTargets = new Map<string, { lane: number; b0: number }>();
+
+/**
+ * 屬性面板改了正在編輯的那一版裡的特效：寫進那一層的 edits（跟其他列一樣，改過 = 指定；
+ * 那一層還是自動的就先把現在的範圍固定下來）。不重排，下次重排照改過的內容放
+ */
+onTakeFxEdit((take, fx) => {
+  const st = useAutoEdit.getState(), song = st.song;
+  const target = fxTargets.get(fx.id);
+  const rule = target && st.rules[target.lane];
+  if (st.lastTake?.id !== take.id || !song?.board || !song.plan || !target || !rule) return;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  const { id: _i, start: _s, duration: _d, track: _t, take: _k, group: _g, locked: _l, link: _n, ...edit } = fx as typeof fx & { group?: string; locked?: boolean; link?: string };
+  const fxEdit = edit as OverlayFxEdit;
+  const lane = song.plan.overlays.filter((o) => o.lane === target.lane);
+  const old = song.board.overlays?.find((o) => o.rule === rule.id);
+  const spans = old?.spans ?? lane.map((o): [number, number] => [o.b0, o.b1]);
+  const edits = [...(old?.edits ?? []).filter((e) => !near(e.b0, target.b0)), { b0: target.b0, fx: fxEdit }];
+  const overlays = [...(song.board.overlays ?? []).filter((o) => o.rule !== rule.id), { rule: rule.id, spans, edits }];
+  const plan = { ...song.plan, overlays: song.plan.overlays.map((o) => (o.lane === target.lane && near(o.b0, target.b0) ? { ...o, edit: fxEdit } : o)) };
+  st.set({ song: { ...song, board: { ...song.board, overlays }, plan } });
+});

@@ -515,6 +515,11 @@ ok(rotated.shots.every((s, i) => i === 0 || s.mediaId !== rotated.shots[i - 1].m
   const lane = ed.overlays.filter((o) => o.moduleId === 'fx-shake');
   ok(JSON.stringify(lane.map((o) => [o.b0, o.b1])) === JSON.stringify([[3, 7], [20, 22]]) && lane.every((o) => o.trigger?.kind === 'beat'),
     `改過的特效層只用指定範圍、照樣每拍觸發：${JSON.stringify(lane.map((o) => [o.b0, o.b1]))}`);
+  // 改過內容的方塊（edits 用開頭對應）：重排照樣帶著
+  const fxEdit = { moduleId: 'fx-grain', params: { amount: 0.5 } };
+  const ed2 = planEdit({ ...input, options: options({ accents: [], dropHit: null, rules: [sh] }), board: { overlays: [{ rule: 'sh', spans: [[3, 7], [20, 22]], edits: [{ b0: 20, fx: fxEdit }] }] } });
+  const l2 = ed2.overlays.filter((o) => o.lane === 0);
+  ok(l2.find((o) => o.b0 === 20)?.edit?.moduleId === 'fx-grain' && !l2.find((o) => o.b0 === 3)?.edit, '改過內容的特效方塊重排照樣帶著');
   const pin = { ...popped.pops[0], b0: 36, b1: 40 };
   const pp = planEdit({ ...input, media: popMedia, options: popOptions, board: { pops: [pin] } });
   ok(pp.pops.length === 1 && pp.pops[0].b0 === 36 && pp.pops[0].b1 === 40, '排過的跳出照放、不再自動挑');

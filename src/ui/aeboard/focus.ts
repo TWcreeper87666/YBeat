@@ -9,6 +9,7 @@ import { beatSeconds, beatTimelineTime, timelineTimeBeat } from './beatView';
 import { overlaysForLane } from './trackLayout';
 import { focusedTimeline } from '../tl/focus';
 import { newSeed } from '../../engine/trigger';
+import { useTakeScope } from '../takeScope';
 
 export const aeBoardFocused = () => focusedTimeline() === 'ae-board' && !!useAeBoardEdit.getState().view;
 
@@ -41,6 +42,7 @@ const sameSel = (a: NonNullable<BoardSelection>, b: NonNullable<BoardSelection>)
 
 /** 正在編輯的那一版的 0 秒在主時間軸上的位置 */
 function takeStart(): number {
+  if (useTakeScope.getState().id) return 0;
   const take = useAutoEdit.getState().lastTake;
   const block = take ? blocksOf(useStore.getState().clips, take.id)[0] : undefined;
   return block ? block.start - block.in : 0;
@@ -59,16 +61,29 @@ function beatTime(beat: number): number | null {
 /** 播放頭在第幾拍（吸附） */
 function playheadBeat(): number | null {
   const src = source(), { view, snap } = useAeBoardEdit.getState();
-  return src && view ? snapBeat(timelineTimeBeat(src, useStore.getState().time, takeStart()), view.n, snap || 8) : null;
+  return src && view ? snapBeat(timelineTimeBeat(src, useTakeScope.getState().id ? useTakeScope.getState().time : useStore.getState().time, takeStart()), view.n, snap || 8) : null;
 }
 
 /** 寫入這一層特效的範圍（undefined = 改回自動） */
-export function setLaneSpans(rule: string, spans: [number, number][] | undefined) {
+export function setLaneSpans(rule: string, spans: [number, number][] | undefined, move?: { from: number; to: number }) {
   const { board } = useAeBoardEdit.getState();
   if (!board) return;
   const rest = (board.overlays ?? []).filter((o) => o.rule !== rule);
-  const overlays = spans ? [...rest, { rule, spans: [...spans].sort((a, z) => a[0] - z[0]) }] : rest;
+  // 改過內容的方塊：跟著拖到的位置（用開頭對應）；方塊不在了就丟掉
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+  const edits = (board.overlays?.find((o) => o.rule === rule)?.edits ?? [])
+    .map((e) => (move && near(e.b0, move.from) ? { ...e, b0: move.to } : e))
+    .filter((e) => spans?.some(([a]) => near(a, e.b0)));
+  const overlays = spans ? [...rest, { rule, spans: [...spans].sort((a, z) => a[0] - z[0]), ...(edits.length ? { edits } : {}) }] : rest;
   void editBoard({ ...board, overlays: overlays.length ? overlays : undefined });
+}
+
+/** 拿掉這一塊在屬性面板改過的內容（照特效層的設定重新產生） */
+export function clearOverlayEdit(rule: string, b0: number) {
+  const { board } = useAeBoardEdit.getState();
+  if (!board) return;
+  void editBoard({ ...board, overlays: board.overlays?.map((o) => o.rule !== rule ? o
+    : { ...o, edits: o.edits?.filter((e) => Math.abs(e.b0 - b0) >= 1e-6) }) });
 }
 
 /** 寫入跳出（undefined = 改回自動）；at = 新範圍的邊界加成切點（跳出要在切點上揭露） */
@@ -311,7 +326,7 @@ function navKey(e: KeyboardEvent, mod: boolean): boolean {
     if (!it) return;
     if (mod) { select(it.sel); useAeBoardEdit.setState((s) => ({ reveal: { beat: it.b0, n: (s.reveal?.n ?? 0) + 1 } })); }
     const t = beatTime(it[edge]);
-    if (t !== null) useStore.getState().setTime(t);
+    if (t !== null) (useTakeScope.getState().id ? useTakeScope.getState().setTime(t) : useStore.getState().setTime(t));
   };
   if (!mod && (e.key === 'Home' || e.key === 'End')) { if (i < 0) return false; go(list[i], e.key === 'Home' ? 'b0' : 'b1'); return true; }
   if (mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {

@@ -9,23 +9,23 @@ import { type Recipe, type RecipeId } from '../engine/autoEdit';
 import { STYLE_IDS } from '../engine/autoEditStyles';
 import { deleteMyStyle, myStyleSettings, renameMyStyle, saveMyStyle, styleSettings, type StyleKey } from '../engine/autoEditSettings';
 import { presample } from '../engine/mediaSampler';
-import { aeFootage, aeSong, canReplaceLast, cancelAutoEdit, footage, generateAutoEdit, songSource, useAutoEdit, useAutoEditRun, type AutoEditSettings } from '../engine/autoEditApply';
+import { aeFootage, aeSong, footage, generateAutoEdit, songSource, useAutoEdit, useAutoEditRun, type AutoEditSettings } from '../engine/autoEditApply';
 import { trWeight } from '../engine/autoEditSettings';
-import { useHistory } from '../engine/history';
 import { Check, Seg, Switch } from './Toggle';
 import { useAeView, type AeTab } from './AeZones';
-import { CommitNumber, DragNumber } from './DragNumber';
+import { CommitNumber } from './DragNumber';
 import { AeRangeDialog, SegList, useAeFocus } from './AeSegments';
 import { pausePreviews } from './SourcePanel';
 import { useDrag, usePreviewFx } from './uiStore';
 import { useDock } from './Dock';
+import { applySettings } from '../engine/aeBoardEdit';
 
 /** 面板上改設定：預覽先停（不然一邊播一邊改） */
-const set = (p: Partial<AutoEditSettings>) => { pausePreviews(); useAutoEdit.getState().set(p); };
+const set = (p: Partial<AutoEditSettings>, mode?: 'fresh' | 'tr' | 'fx') => { pausePreviews(); applySettings(p, mode); };
 /** 改特效層 / 轉場權重 = 風格變「自訂」（數字照舊） */
 const setCustom = (p: Partial<AutoEditSettings>) => {
   const st = useAutoEdit.getState();
-  set({ ...p, recipe: 'custom', params: { ...st.params, id: 'custom' } });
+  set({ ...p, recipe: 'custom', params: { ...st.params, id: 'custom' } }, 'trWeights' in p ? 'tr' : 'fx');
 };
 
 /** 加料的一項：標題 + 開關，打開才展開設定 */
@@ -100,7 +100,6 @@ export function AutoEditPanel() {
   const st = useAutoEdit();
   const media = useStore((x) => x.media);
   const modules = useStore((x) => x.modules);
-  useHistory((h) => h.ver); // 「再一版」能不能用
   const feet = useMemo(() => footage({ ...useStore.getState(), media }), [media]);
   // 分頁開著就先在背景分析影片（匯入素材後按「產生」不用再等）
   const analyze = useAutoEdit((x) => x.analyze);
@@ -129,7 +128,8 @@ export function AutoEditPanel() {
   useEffect(() => { if (aeFocus) useAeView.setState({ tab: 'feet' }); }, [aeFocus]);
 
   const p = st.params;
-  const setParam = <K extends keyof Recipe>(k: K, v: Recipe[K]) => set({ recipe: 'custom', params: { ...p, [k]: v, id: 'custom' } });
+  const setParam = <K extends keyof Recipe>(k: K, v: Recipe[K]) => set({ recipe: 'custom', params: { ...p, [k]: v, id: 'custom' } },
+    k === 'transitionRate' || k === 'sectionTransitionRate' || k === 'transitionBeats' ? 'tr' : 'fresh');
   const setLevel = (i: number, v: number) => { const b = [...p.beatsPerShot] as Recipe['beatsPerShot']; b[i] = v; setParam('beatsPerShot', b); };
 
   const trMods = modules.filter((m) => m.kind === 'transition');
@@ -146,10 +146,9 @@ export function AutoEditPanel() {
   const dropOver = useDrag((x) => x.drag?.target?.kind === 'autoEdit');
   const run = useAutoEditRun();
   const canGo = !run.running && !!songSrc && using.length > 0;
-  const replace = canReplaceLast();
   const knob = (label: string, node: React.ReactNode) => <label className="ae-knob"><span>{label}</span>{node}</label>;
-  const pct = (v: number, on: (v: number) => void, max = 100) => <DragNumber value={Math.round(v * 100)} min={0} max={max} step={5} decimals={0} suffix="%" onChange={(x) => on(x / 100)} />;
-  const beatsKnob = (i: number) => <DragNumber value={p.beatsPerShot[i]} min={1} max={32} step={1} decimals={0} suffix={$t(' 拍')} onChange={(v) => setLevel(i, Math.round(v))} />;
+  const pct = (v: number, on: (v: number) => void, max = 100) => <CommitNumber value={Math.round(v * 100)} min={0} max={max} step={5} decimals={0} suffix="%" onCommit={(x) => on(x / 100)} />;
+  const beatsKnob = (i: number) => <CommitNumber value={p.beatsPerShot[i]} min={1} max={32} step={1} decimals={0} suffix={$t(' 拍')} onCommit={(v) => setLevel(i, Math.round(v))} />;
 
   return (
     <div className={`auto-edit-panel ae-segs-drop ${dropOver ? 'drop-here' : ''}`}>
@@ -157,24 +156,6 @@ export function AutoEditPanel() {
       {/* 常用：產生、音樂與能量曲線、智慧挑選、素材、風格 */}
       <div className="ae-bar">
         <button className="btn primary ae-go" disabled={!canGo} onClick={() => void generateAutoEdit(false)}><Wand2 size={15} />{$t('產生')}</button>
-        <button className="btn" disabled={!canGo || !replace} onClick={() => void generateAutoEdit(true)}>{$t('再一版')}</button>
-        {/* 中間：上面文字、下面進度條（跑完 = 結果） */}
-        <div className={`ae-status ${run.running ? 'run' : run.result ? (run.result.ok ? 'ok' : 'err') : ''}`}>
-          {(run.running || run.result) && (
-            <>
-              <div className="ae-status-line">
-                <span className="ae-status-text" title={run.running ? run.label : run.result!.text}>{run.running ? run.label : run.result!.text}</span>
-                {run.running
-                  ? <button className="ec-icon" title={$t('取消')} onClick={cancelAutoEdit}><X size={12} /></button>
-                  : <button className="ec-icon" title={$t('關閉')} onClick={() => useAutoEditRun.setState({ result: null })}><X size={12} /></button>}
-              </div>
-              <div className={`ae-progress-bar ${run.running && run.frac === null ? 'busy' : ''}`}>
-                <i style={run.running ? (run.frac === null ? undefined : { width: `${Math.round(run.frac * 100)}%` }) : { width: '100%' }} />
-              </div>
-            </>
-          )}
-        </div>
-        <button className="ec-icon" title={$t('重設')} onClick={() => useAutoEdit.getState().reset()}><RotateCcw size={14} /></button>
       </div>
 
       {/* 寬的時候左右兩欄：左 = 音樂地圖（曲線、段落、分段）；右 = 分頁 */}
@@ -216,6 +197,7 @@ export function AutoEditPanel() {
               <div className="ae-card-head">
                 <span>{$t('風格')}</span>
                 <span className="ae-head-actions">
+                  <button className="ec-icon" title={$t('風格設回預設')} onClick={() => { applySettings({}, 'fresh'); useAutoEdit.getState().resetStyle(); }}><RotateCcw size={13} /></button>
                   <button className="ec-icon" title={$t('另存風格')} onClick={() => setNaming({ mode: 'save', text: mine?.name ?? '' })}><Save size={13} /></button>
                   {mine && <button className="ec-icon" title={$t('重新命名')} onClick={() => setNaming({ mode: 'rename', text: mine.name })}><Pencil size={13} /></button>}
                   {mine && <button className="ec-icon" title={$t('刪除')} onClick={() => deleteMyStyle(mine.id)}><Trash2 size={13} /></button>}
@@ -253,8 +235,8 @@ export function AutoEditPanel() {
                   {knob($t('低能量鏡頭'), beatsKnob(0))}
                   {knob($t('中能量鏡頭'), beatsKnob(1))}
                   {knob($t('高能量鏡頭'), beatsKnob(2))}
-                  {knob($t('鏡頭最短'), <DragNumber value={p.minShotSec} min={0.1} max={10} step={0.05} decimals={2} suffix="s" onChange={(v) => setParam('minShotSec', Math.min(v, p.maxShotSec))} />)}
-                  {knob($t('鏡頭最長'), <DragNumber value={p.maxShotSec} min={0.5} max={30} step={0.5} decimals={1} suffix="s" onChange={(v) => setParam('maxShotSec', Math.max(v, p.minShotSec))} />)}
+                  {knob($t('鏡頭最短'), <CommitNumber value={p.minShotSec} min={0.1} max={10} step={0.05} decimals={2} suffix="s" onCommit={(v) => setParam('minShotSec', Math.min(v, p.maxShotSec))} />)}
+                  {knob($t('鏡頭最長'), <CommitNumber value={p.maxShotSec} min={0.5} max={30} step={0.5} decimals={1} suffix="s" onCommit={(v) => setParam('maxShotSec', Math.max(v, p.minShotSec))} />)}
                   {knob($t('隨機變化'), pct(p.jitter, (v) => setParam('jitter', v)))}
                 </div>
                 <Check v={st.kenBurns} on={(v) => set({ kenBurns: v })}>{$t('推近 / 拉遠')}</Check>
@@ -264,7 +246,7 @@ export function AutoEditPanel() {
                 <div className="ae-grid3">
                   {knob($t('一般剪接點'), pct(p.transitionRate, (v) => setParam('transitionRate', v)))}
                   {knob($t('段落交界 / drop'), pct(p.sectionTransitionRate, (v) => setParam('sectionTransitionRate', v)))}
-                  {knob($t('轉場長度'), <DragNumber value={p.transitionBeats} min={0.25} max={4} step={0.25} decimals={2} suffix={$t(' 拍')} onChange={(v) => setParam('transitionBeats', v)} />)}
+                  {knob($t('轉場長度'), <CommitNumber value={p.transitionBeats} min={0.25} max={4} step={0.25} decimals={2} suffix={$t(' 拍')} onCommit={(v) => setParam('transitionBeats', v)} />)}
                 </div>
                 <div className="ec plain ae-weights">
                   <WeightList groups={moduleGroups('transition', trMods)} weight={(id) => trWeight(trWeights, id)}

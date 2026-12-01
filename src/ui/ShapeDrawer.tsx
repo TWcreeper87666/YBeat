@@ -1,4 +1,6 @@
 import { useLocalView, useWheelZoom, ZoomBadge } from './zoomView';
+import { listenPointerDrag } from './pointerDrag';
+import { clientToCanvasPoint } from './canvasPoint';
 import { $t } from '../i18n';
 import { dragPan } from './middlePan';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -60,13 +62,7 @@ const shapePen = (s: { pen?: PenPt[]; path?: string } | undefined): PenPt[] | un
   s?.pen?.length ? s.pen : s?.path ? pathToPen(s.path) : undefined;
 
 function listen(onMove: (ev: PointerEvent) => void, onUp?: (ev: PointerEvent) => void) {
-  const up = (ev: PointerEvent) => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', up);
-    onUp?.(ev);
-  };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', up);
+  listenPointerDrag({ onMove, onEnd: onUp });
 }
 
 /** Shift：以 (ox, oy) 為中心把方向鎖在 45° 的倍數 */
@@ -263,7 +259,7 @@ function ShapeDrawer({ id, targetKey, onSaved, close }: { id?: string; targetKey
 
   const at = (e: { clientX: number; clientY: number }, clamp = true): [number, number] => {
     const r = svgRef.current!.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * W, y = ((e.clientY - r.top) / r.height) * H;
+    const { x, y } = clientToCanvasPoint(e.clientX, e.clientY, r, W, H);
     if (!clamp) return [x, y];
     return [Math.min(W, Math.max(0, x)), Math.min(H, Math.max(0, y))];
   };

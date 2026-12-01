@@ -1,5 +1,6 @@
 import type { CutoutEdit } from './engine/cutoutEdit';
 import type { AeTake } from './engine/autoEditSettings';
+import { allTakes } from './engine/takes';
 import { $t, displayName } from './i18n';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -25,6 +26,24 @@ import { triggerBeats } from './engine/trigger';
 export type { AnimItem, AnimLayer, AnimSlot } from './engine/animation';
 
 export type { Module, ModuleKind };
+
+/** 列舉時間軸及動畫所有模組引用。 */
+export function projectModuleIds(s: Pick<ReturnType<typeof useStore.getState>, 'clips' | 'effects' | 'anims'>, takes: readonly AeTake[] = []): Set<string> {
+  const ids = new Set<string>();
+  const fx = (items: readonly ClipFx[] | undefined) => items?.forEach((item) => ids.add(item.moduleId));
+  for (const c of [...s.clips, ...takes.flatMap((t) => t.clips)]) {
+    ids.add(c.remap.moduleId);
+    if (c.transitionIn) ids.add(c.transitionIn.moduleId);
+    if (c.transitionOut) ids.add(c.transitionOut.moduleId);
+    fx(c.effects);
+  }
+  for (const e of [...s.effects, ...takes.flatMap((t) => t.effects)]) { ids.add(e.moduleId); fx(e.stack); }
+  for (const a of [...s.anims, ...takes.flatMap((t) => t.anims)]) for (const layer of a.layers) fx(layer.effects);
+  return ids;
+}
+
+let relinkAutoEdit = (_oldId: string, _newId: string) => {};
+export function registerAutoEditRelink(fn: (oldId: string, newId: string) => void) { relinkAutoEdit = fn; }
 
 export interface Media {
   id: string;
@@ -143,6 +162,13 @@ export interface Clip extends ItemBase {
   matteEdit?: CutoutEdit;
   /** 追蹤的目標（臉部 / 自訂框選）；套在這個片段上（或看這個片段）的特效 / 轉場的中心會跟著它 */
   subject?: Subject;
+  /**
+   * 跟隨鏡頭：片段的位置自動移動，讓追蹤的目標（subject）在畫面中間；片段自己的位置 = 偏移，縮放 / 旋轉照片段的。
+   * edge = 不露邊（素材一定蓋滿畫面，到邊就停）；smooth = 平滑（秒，目標位置前後這段時間平均）；
+   * fill = 跟主體大小縮放：目標的高度固定佔畫面高度的這個比例（0..1，蓋過片段自己的縮放；沒有 = 照片段的縮放）；
+   * push = 推近：結尾的縮放是開頭的幾倍（片段內平均變化；< 1 = 拉遠；沒有 = 不變）。用參數不用關鍵影格，改起來簡單
+   */
+  followCam?: { edge?: boolean; smooth?: number; fill?: number; push?: number };
   /** 舊版欄位，載入時會轉成 keys */
   transformEnd?: Transform | null;
   ease?: EaseName;
@@ -1242,13 +1268,15 @@ export const useStore = create<State>()(
             leftTab: 'editor',
           })),
 
-        relinkMedia: (oldId, newId) =>
+        relinkMedia: (oldId, newId) => {
           set((s) => ({
             clips: s.clips.map((c) => (c.mediaId === oldId ? { ...c, mediaId: newId } : c)),
             audios: s.audios.map((a) => (a.mediaId === oldId ? { ...a, mediaId: newId } : a)),
             anims: s.anims.map((a) => ({ ...a, slots: a.slots.map((slot) => slot.mediaId === oldId ? { ...slot, mediaId: newId } : slot) })),
             media: s.media.filter((m) => !(m.id === oldId && m.missing)),
-          })),
+          }));
+          relinkAutoEdit(oldId, newId);
+        },
 
         replaceClipMedia: (clipId, mediaId) => {
           const s = get();
@@ -1944,8 +1972,7 @@ export const useStore = create<State>()(
         removeModule: (id) => {
           const s = get();
           const m = s.modules.find((x) => x.id === id);
-          const used =
-            s.clips.some((c) => c.remap.moduleId === id || c.transitionIn?.moduleId === id || c.transitionOut?.moduleId === id || !!c.effects?.some((f) => f.moduleId === id)) || s.effects.some((e) => e.moduleId === id);
+          const used = projectModuleIds(s, allTakes()).has(id);
           if (!m || m.builtin || used) return false;
           set({ modules: s.modules.filter((x) => x.id !== id) });
           return true;

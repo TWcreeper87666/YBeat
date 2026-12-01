@@ -83,29 +83,38 @@ export function placeholderFor(item: AnimItem, slotId: string, fmt: Fmt = useSto
   return people[Math.max(0, n) % people.length];
 }
 
-const filled = new WeakMap<AnimItem, AnimItem>();
+type MediaLookup = (id: string) => Media | undefined;
+const storeMedia: MediaLookup = (id) => useStore.getState().media.find((m) => m.id === id);
+/** 還沒放圖或素材遺失的位置：預覽畫示範圖 */
+const needsSample = (s: AnimItem['slots'][number], media: MediaLookup) => {
+  if (s.role === 'other') return false;
+  if (!s.mediaId) return true;
+  const m = media(s.mediaId);
+  return !m || !!m.missing;
+};
+const filled = new WeakMap<AnimItem, { key: unknown; f: AnimItem }>();
 
-/** 一個動畫：還沒放圖的位置換成示範圖（預覽、預覽上的物件框用） */
-export function withPlaceholderSlots(a: AnimItem, fmt: Fmt = useStore.getState().format): AnimItem {
-  if (!a.slots.some((s) => !s.mediaId && s.role !== 'other')) return a;
-  let f = filled.get(a);
-  if (!f) {
-    f = { ...a, slots: a.slots.map((s) => (s.mediaId || s.role === 'other' ? s : { ...s, mediaId: placeholderFor(a, s.id, fmt)!.id, sourceTime: 0, crop: undefined })) };
-    filled.set(a, f);
-  }
+/** 一個動畫：還沒放圖 / 素材遺失的位置換成示範圖（預覽、預覽上的物件框用） */
+export function withPlaceholderSlots(a: AnimItem, fmt: Fmt = useStore.getState().format, media: MediaLookup = storeMedia, key: unknown = useStore.getState().media): AnimItem {
+  if (!a.slots.some((s) => needsSample(s, media))) return a;
+  const hit = filled.get(a);
+  if (hit && hit.key === key) return hit.f;
+  const f = { ...a, slots: a.slots.map((s) => (needsSample(s, media) ? { ...s, mediaId: placeholderFor(a, s.id, fmt)!.id, sourceTime: 0, crop: undefined } : s)) };
+  filled.set(a, { key, f });
   return f;
 }
 const filledCtx = new WeakMap<RenderCtx, RenderCtx>();
 
 /**
- * 預覽用：還沒放圖的位置（待補）畫成示範圖，放上去就看得到動作；只影響預覽，存檔和匯出不變（匯出時待補的位置照樣不畫）。
+ * 預覽用：還沒放圖（待補）或素材遺失的位置畫成示範圖；只影響預覽，存檔和匯出不變（匯出時這些位置照樣不畫）。
  */
 export function withAnimPlaceholders(ctx: RenderCtx, fmt: Fmt): RenderCtx {
   const hit = filledCtx.get(ctx);
   if (hit) return hit;
-  if (!ctx.anims.some((a) => a.slots.some((s) => !s.mediaId && s.role !== 'other'))) return ctx;
+  const media: MediaLookup = (id) => ctx.media.get(id);
+  if (!ctx.anims.some((a) => a.slots.some((s) => needsSample(s, media)))) return ctx;
   const sample = animSampleMedia(fmt.w, fmt.h);
-  const anims = ctx.anims.map((a) => withPlaceholderSlots(a, fmt));
+  const anims = ctx.anims.map((a) => withPlaceholderSlots(a, fmt, media, ctx.media));
   const out = { ...ctx, anims, media: new Map([...ctx.media, ...[sample.scene, ...sample.people, sample.reveal].map((m) => [m.id, m] as const)]) };
   filledCtx.set(ctx, out);
   return out;

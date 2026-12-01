@@ -1,4 +1,5 @@
 /** 動畫放到時間軸：吸附到拍、從底下的片段填圖片位置、找空的影片軌 */
+import { animById, updateAnimById } from './itemSource';
 import { comboClipFx, mediaUsable, uid, useStore, type Clip, type ClipFx, type Media } from '../store';
 import { matteAt, MATTE_SIZE } from './matte';
 import { popFraming, scoreMatte } from './subjectPop';
@@ -187,7 +188,7 @@ export const slotClipboardCount = () => slotClipboard?.slots.length ?? 0;
 
 /** 複製一個動畫的圖片列表（只有 slotId = 只複製那一列） */
 export function copyAnimImages(animId: string, slotId?: string): boolean {
-  const a = useStore.getState().anims.find((x) => x.id === animId);
+  const a = animById(animId);
   if (!a) return false;
   const clip = copySlots(usedImageSlots(a).filter((s) => !slotId || s.id === slotId));
   if (!clip.slots.length) return false;
@@ -230,22 +231,22 @@ export function pasteAnimImages(animIds: string[], slotId?: string): number {
 
 /** 改某個圖片位置；「全用同一張」時素材、那一格、裁切套到所有圖片位置 */
 export function patchAnimSlot(animId: string, slotId: string, p: Partial<AnimSlot>) {
-  const a = useStore.getState().anims.find((x) => x.id === animId);
+  const a = animById(animId);
   if (!a) return;
   const shared: Partial<AnimSlot> = {};
   for (const k of ['mediaId', 'sourceTime', 'crop'] as const) if (k in p) (shared as Record<string, unknown>)[k] = p[k];
   const all = a.sameMedia && Object.keys(shared).length > 0;
-  useStore.getState().updateAnim(animId, { slots: a.slots.map((s) => (s.id === slotId ? { ...s, ...p }
+  updateAnimById(animId, { slots: a.slots.map((s) => (s.id === slotId ? { ...s, ...p }
     : all && s.role !== 'other' ? { ...s, ...shared } : s)) });
 }
 
 /** 打開「全用同一張」：其他圖片位置都換成 from 這一格（沒指定 = 第一個有素材的） */
 export function setAnimSameMedia(animId: string, on: boolean, fromSlotId?: string) {
-  const a = useStore.getState().anims.find((x) => x.id === animId);
+  const a = animById(animId);
   if (!a) return;
-  if (!on) return useStore.getState().updateAnim(animId, { sameMedia: undefined });
+  if (!on) return updateAnimById(animId, { sameMedia: undefined });
   const src = (fromSlotId ? a.slots.find((s) => s.id === fromSlotId) : undefined) ?? imageSlots(a).find((s) => s.mediaId) ?? imageSlots(a)[0];
-  useStore.getState().updateAnim(animId, { sameMedia: true, slots: src ? a.slots.map((s) => (s.role === 'other' ? s
+  updateAnimById(animId, { sameMedia: true, slots: src ? a.slots.map((s) => (s.role === 'other' ? s
     : { ...s, mediaId: src.mediaId, sourceTime: src.sourceTime, crop: src.crop })) : a.slots });
 }
 
@@ -257,8 +258,8 @@ export function setAnimSlot(animId: string, slotId: string, mediaId: string | nu
 
 /** 圖層加特效（我的組合 = 主特效 + 疊加的特效依序加上） */
 export function addAnimLayerFx(animId: string, layerId: string, moduleId: string) {
-  const a = useStore.getState().anims.find((x) => x.id === animId);
+  const a = animById(animId);
   if (!a?.layers.some((l) => l.id === layerId)) return;
   const add = comboClipFx(moduleId).map((f: ClipFx) => ({ ...f, id: uid() }));
-  useStore.getState().updateAnim(animId, { layers: a.layers.map((l) => (l.id === layerId ? { ...l, effects: [...(l.effects ?? []), ...add] } : l)) });
+  updateAnimById(animId, { layers: a.layers.map((l) => (l.id === layerId ? { ...l, effects: [...(l.effects ?? []), ...add] } : l)) });
 }

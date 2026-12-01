@@ -1,4 +1,5 @@
 import React from 'react';
+import { clientToCanvasPoint } from './canvasPoint';
 import { create } from 'zustand';
 import { useStore } from '../store';
 import { $t, displayName } from '../i18n';
@@ -337,7 +338,7 @@ function MaskBox({ t, W, H, setGuides }: { t: Target; W: number; H: number; setG
     const el = (e.currentTarget as HTMLElement).closest('.gizmo-layer')!;
     const P = (ev: { clientX: number; clientY: number }) => {
       const r = el.getBoundingClientRect();
-      return { x: ((ev.clientX - r.left) / (r.width || 1)) * W, y: ((ev.clientY - r.top) / (r.height || 1)) * H };
+      return clientToCanvasPoint(ev.clientX, ev.clientY, r, W, H);
     };
     const m0 = { ...m };
     const th = (m0.rotation * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);

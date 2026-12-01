@@ -1,4 +1,5 @@
 import React from 'react';
+import { clientToCanvasPoint } from './canvasPoint';
 import { useStore, parseTrSel, type Clip } from '../store';
 import { $t, displayName } from '../i18n';
 import { paramAt, parseParams, pointCh, resolveParams, type ParamDef, type ParamValues } from '../engine/params';
@@ -191,7 +192,7 @@ function drag(e: React.PointerEvent, move: (p: { x: number; y: number }, ev: Poi
   // 每次重新量圖層、換成開始拖時的像素尺度：拖曳中縮放 / 平移檢視不會跳
   const mv = (ev: PointerEvent) => {
     const r = el.getBoundingClientRect();
-    move({ x: ((ev.clientX - r.left) / (r.width || 1)) * r0.width, y: ((ev.clientY - r.top) / (r.height || 1)) * r0.height }, ev);
+    move(clientToCanvasPoint(ev.clientX, ev.clientY, r, r0.width, r0.height), ev);
   };
   const up = () => {
     done();

@@ -6,6 +6,7 @@ import { animTemplate, type AnimItem } from './animation';
 import { attachedAudioIds, makeClip, projectDuration, uid, useStore, type AudioClip, type Clip, type ClipFx, type FxItem, type Media } from '../store';
 import { beatSource, mediaBeats, type Beat } from './beats';
 import { getAudioBuffer } from './audio';
+import { mixToMono } from './audioSamples';
 import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './musicAnalysis';
 import { DEFAULT_OPTIONS, planEdit, popSlots, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
@@ -17,7 +18,7 @@ import { sampleAll, type Sampled } from './mediaSampler';
 import { shapeMusic } from './energyShape';
 import { keepFace, LOOSE_MAX, LOOSE_MIN, popFraming, scoreMatte, traceMatte, type PopVariant } from './subjectPop';
 import { DEFAULT_MASK } from './mask';
-import { CLIP_MASK_ID, FOLLOW_PUSH_ID } from '../modules/extra';
+import { CLIP_MASK_ID } from '../modules/extra';
 import { beatTimeF } from './speedRamp';
 import { ensureMatte, matteAt, MATTE_SIZE } from './matte';
 import { directMedia, directorShots } from '../ai/director';
@@ -37,7 +38,7 @@ import type { Module } from '../modules/builtin';
 import { snapFrame } from './rulerTicks';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { beatLead } from '../ui/beatGrid';
-import { hasChance, type FxTrigger } from './trigger';
+import type { FxTrigger } from './trigger';
 
 type S = ReturnType<typeof useStore.getState>;
 
@@ -81,12 +82,7 @@ async function bandsOf(m: Media): Promise<Bands | undefined> {
   if (!buf) return undefined;
   let b = bandCache.get(buf);
   if (!b) {
-    const n = buf.length;
-    const mono = new Float32Array(n);
-    for (let c = 0; c < buf.numberOfChannels; c++) {
-      const d = buf.getChannelData(c);
-      for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels;
-    }
+    const mono = mixToMono(buf);
     b = bandEnvelopes(mono, buf.sampleRate);
     bandCache.set(buf, b);
   }
@@ -271,12 +267,13 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     if (anchor) c.subject = { kind: 'box', anchors: [{ t: +(anchor.t + (m.kind === 'video' ? m.from ?? 0 : 0)).toFixed(4), box: padBox(anchor) }] };
     if (sh.face && sh.push) {
       const dims = m.crop ? cropDims(m, m.crop) : m, aspect = s.format.w / s.format.h;
-      // 有追蹤目標：用跟著目標的推近特效（重新追蹤後畫面跟著變）；揭露拍要跟主體跳出對齊，照舊寫成關鍵影格
+      // 有追蹤目標：跟隨鏡頭（片段的位置跟著目標走，比例不同時被切掉的部分也跟得過去）+ 縮放從寬推近；
+      // 揭露拍要跟主體跳出對齊，照舊寫成關鍵影格
+      // 都用參數（開頭縮放 + 推近倍數），不寫關鍵影格，之後要改只改一個數字
       if (c.subject && !reveal.has(sh.b0)) {
-        // 比例不同：片段先平移到主體（裁切過的素材整個放進畫面，不用；有推近 / 拉遠的關鍵影格就照它們）
-        const pan = !m.crop && !sh.motion ? subjectPan(sh.face, dims, aspect) : [0, 0] as [number, number];
-        if (pan[0] || pan[1]) c.transform = { ...c.transform, x: pan[0], y: pan[1] };
-        c.effects = [...(c.effects ?? []), followPushFx(sh.face, dims, aspect, duration, pan)];
+        const [z0, z1] = pushZoom(sh.face, fitSize(true, (dims.width || 1) / (dims.height || 1), aspect)[1]);
+        c.transform = { ...c.transform, scaleX: z0, scaleY: z0 };
+        c.followCam = { edge: true, smooth: 0.3, push: +(z1 / z0).toFixed(3) };
       } else c.keys = facePush(sh.face, dims, aspect, duration);
     }
     if (sp) {
@@ -338,25 +335,35 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     const group = uid();
     const t0 = T(p.b0), t1 = T(p.b1);
     for (const c of clips) if (!c.group && c.start < t1 + 1e-6 && c.start + c.duration > t0 + 1e-6) c.group = group;
+    const beats = p.b1 - p.b0;
+    const beatTimes = Array.from({ length: Math.floor(beats) + 1 }, (_, i) => T(p.b0 + i) - t0);
+    // 屬性面板改過：照改過的內容放（關鍵影格是拍，拖長度照樣對得上）
+    if (p.edit) {
+      anims.push({ ...structuredClone(p.edit), id: uid(), start: t0, duration: t1 - t0, track: 1, group, beatTimes });
+      continue;
+    }
     const subj = real(p.mediaId), rev = real(p.revealMediaId);
     if (!subj) continue;
-    const beats = p.b1 - p.b0;
     const a = animTemplate(p.variant, { id: uid(), start: t0, duration: t1 - t0, track: 1, subject: subj.mediaId, reveal: rev?.mediaId ?? null,
       cx: p.cx, cy: p.cy, side: p.side, text: p.text, outline: p.path, beats });
     anims.push({
       ...a, group,
-      beatTimes: Array.from({ length: beats + 1 }, (_, i) => T(p.b0 + i) - t0),
+      beatTimes,
       slots: a.slots.map((sl) => (sl.role === 'reveal' ? (rev ? { ...sl, sourceTime: rev.sourceTime } : sl) : sl.mediaId ? { ...sl, sourceTime: subj.sourceTime } : sl)),
     });
   }
   const effects: FxItem[] = [];
-  // 特效軌：舊的點綴一層、特效層每層一條（層號小的先套用）
-  const lanes = [...new Set(plan.overlays.map((o) => o.lane ?? -1))].sort((a, b) => a - b);
+  // 特效軌：舊的點綴一層、特效層每層一條（層號小的先套用）；不合併（編排的每一塊對到一個特效，屬性面板才改得到）
   for (const o of plan.overlays) {
     if (o.lane !== undefined && hide.lanes?.has(o.lane)) continue;
     const start = T(o.b0);
     let duration = T(o.b1) - start;
-    const track = lanes.indexOf(o.lane ?? -1);
+    const track = overlayTrack(plan, o.lane, hide);
+    // 屬性面板改過：照改過的內容放（時間照方塊）
+    if (o.edit) {
+      if (duration >= 1 / 60) effects.push({ ...structuredClone(o.edit), id: uid(), start, duration, track });
+      continue;
+    }
     const trigger: FxTrigger | undefined = o.trigger
       ? { ...o.trigger }
       : o.everyBeat ? { kind: 'beat', every: 1 } : undefined;
@@ -382,48 +389,13 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
       : { ...d, ...(src.audio && !d.from ? { from: { audio: [src.audio.track] } } : {}) }])) : undefined;
     effects.push({ id: uid(), moduleId: o.moduleId, params: { ...(o.params ?? {}) }, start, duration, track, ...(trigger ? { trigger } : {}), ...(audio ? { audio } : {}) });
   }
-  return { clips, effects: mergeStacked(effects, s.modules), anims };
+  return { clips, effects, anims };
 }
 
-/**
- * 範圍、觸發完全一樣的特效方塊合併成一個（後面的變成疊加的特效），空出來的特效軌收掉。
- * 觸發沒設機率時 seed 不算（不影響結果）；有觸發時衝擊長度（主特效的 @duration）要一樣。
- * 中間軌道上跟它重疊的特效會變成在合併的這組之後套用（自動剪輯的層順序本來就是隨意的）。
- */
-export function mergeStacked(effects: FxItem[], modules: Module[]): FxItem[] {
-  const hitLen = (id: string) => {
-    const m = modules.find((x) => x.id === id);
-    return m && isHitFx(m) ? parseDuration(m.code, 0.5) : 0;
-  };
-  const r4 = (x: number) => Math.round(x * 1e4);
-  const trigKey = (t: FxItem['trigger']) => {
-    if (!t) return null;
-    const { seed, ...rest } = t;
-    return hasChance(t) ? t : rest;
-  };
-  const keyOf = (f: FxItem) => `${r4(f.start)}|${r4(f.duration)}|${JSON.stringify(trigKey(f.trigger))}`;
-  const alive = effects.map((f) => ({ ...f }));
-  const gone = new Set<FxItem>();
-  const groups = new Map<string, FxItem[]>();
-  for (const f of alive) if (!f.mask && f.subjectFrom === undefined) groups.set(keyOf(f), [...(groups.get(keyOf(f)) ?? []), f]);
-  for (const list of groups.values()) {
-    if (list.length < 2) continue;
-    list.sort((a, b) => a.track - b.track);
-    let head = list[0];
-    for (const f of list.slice(1)) {
-      if (f.track === head.track || (head.trigger && hitLen(head.moduleId) !== hitLen(f.moduleId))) {
-        head = f;
-        continue;
-      }
-      const main: ClipFx = { id: uid(), moduleId: f.moduleId, params: f.params, ...(f.keys ? { keys: f.keys } : {}), ...(f.audio ? { audio: f.audio } : {}), ...(f.follow !== undefined ? { follow: f.follow } : {}) };
-      head.stack = [...(head.stack ?? []), main, ...(f.stack ?? [])];
-      delete head.name; // 合併後不再是單一組合
-      gone.add(f);
-    }
-  }
-  const out = alive.filter((f) => !gone.has(f));
-  const used = [...new Set(out.map((f) => f.track))].sort((a, b) => a - b);
-  return out.map((f) => ({ ...f, track: used.indexOf(f.track) }));
+/** 特效層（lane）在那一版裡是第幾條特效軌：看得到的層照層號排（planItems 和屬性面板用同一個算法對應方塊） */
+export function overlayTrack(plan: EditPlan, lane: number | undefined, hide: PlanHide = {}): number {
+  const lanes = [...new Set(plan.overlays.map((o) => o.lane ?? -1))].filter((l) => !hide.lanes?.has(l)).sort((a, b) => a - b);
+  return lanes.indexOf(lane ?? -1);
 }
 
 /**
@@ -458,27 +430,7 @@ function pushZoom(f: { h: number }, sh: number) {
   return [1 + (end - 1) * 0.35, end] as const;
 }
 
-/** 推近到臉（跟著追蹤的目標）：跟隨推近特效，縮放打關鍵影格；沒有追蹤結果時停在臉原本的位置 */
-/**
- * 素材比例跟輸出不同（例如 16:9 放進 1:1，cover）時畫面只看得到中間一塊：片段先平移，讓主體盡量到畫面中間（不露邊）。
- * 跟隨推近是對已經放進畫面的片段做的，只能在看得到的範圍裡推，主體在範圍外 / 邊上就推不到它
- */
-export function subjectPan(f: { x: number; y: number }, m: { width: number; height: number }, aspect: number): [number, number] {
-  const [sw, sh] = fitSize(true, (m.width || 1) / (m.height || 1), aspect);
-  const mx = Math.max(0, (sw / aspect - 1) / 2), my = Math.max(0, (sh - 1) / 2);
-  const clamp = (v: number, lim: number) => Math.max(-lim, Math.min(lim, v));
-  return [clamp(-(f.x - 0.5) * sw / aspect, mx), clamp(-(f.y - 0.5) * sh, my)];
-}
-
-/** pan = 片段的平移（subjectPan）：還沒追蹤到之前的中心也要算進去 */
-export function followPushFx(f: { x: number; y: number; h: number }, m: { width: number; height: number }, aspect: number, duration: number, pan: [number, number] = [0, 0]): ClipFx {
-  const [sw, sh] = fitSize(true, (m.width || 1) / (m.height || 1), aspect);
-  const [z0, z1] = pushZoom(f, sh);
-  const lin = [0, 0, 1, 1] as [number, number, number, number];
-  const center = [0.5 + (f.x - 0.5) * sw / aspect + pan[0], 0.5 + (f.y - 0.5) * sh + pan[1]];
-  return { id: uid(), moduleId: FOLLOW_PUSH_ID, params: { center, zoom: z1, edge: true }, keys: { zoom: [newKey(0, z0, lin), newKey(duration, z1, lin)] } };
-}
-
+/** 推近到臉（沒有追蹤目標、或揭露拍）：縮放和位置直接寫成片段的關鍵影格 */
 export function facePush(f: { x: number; y: number; h: number }, m: { width: number; height: number }, aspect: number, duration: number): Clip['keys'] {
   const [sw, sh] = fitSize(true, (m.width || 1) / (m.height || 1), aspect);
   const at = (k: number) => {

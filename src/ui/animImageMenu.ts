@@ -1,5 +1,5 @@
 import { $t } from '../i18n';
-import { useStore } from '../store';
+import { animById } from '../engine/itemSource';
 import { copyAnimImages, pasteAnimImages, slotClipboardCount, usedImageSlots } from '../engine/animPlace';
 import { toast, type MenuItem } from './uiStore';
 
@@ -8,7 +8,7 @@ import { toast, type MenuItem } from './uiStore';
  * 整個圖片列表一起複製 / 貼上；在某一列上另外有只複製這張 / 只換這張
  */
 export function imageMenu(animIds: string[], slotId?: string): MenuItem[] {
-  const one = animIds.length === 1 ? useStore.getState().anims.find((x) => x.id === animIds[0]) : undefined;
+  const one = animIds.length === 1 ? animById(animIds[0]) : undefined;
   const filled = one ? usedImageSlots(one).filter((s) => s.mediaId) : [];
   const n = slotClipboardCount();
   const paste = (only?: string) => () => { if (!pasteAnimImages(animIds, only)) toast($t('沒有可以貼上的圖片'), 'error'); };

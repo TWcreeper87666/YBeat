@@ -1,4 +1,6 @@
 import { $t, keyLabel, LANGS, lang, saveLang, type Lang } from './i18n';
+import { useTakeScope } from './ui/takeScope';
+import { useAutoEdit } from './engine/autoEditSettings';
 import { Check, CircleDot, CircleHelp, LoaderCircle } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -884,6 +886,15 @@ function onKey(e: KeyboardEvent) {
   if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
     return s.nudge((e.key === 'ArrowLeft' ? -1 : 1) * frame * (e.shiftKey ? 10 : 1));
+  }
+  const scoped = useTakeScope.getState();
+  if (scoped.id && (e.key === 'Home' || e.key === 'End' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault();
+    const take = useAutoEdit.getState().takes.find((t) => t.id === scoped.id);
+    if (e.key === 'Home') scoped.setTime(0);
+    else if (e.key === 'End') scoped.setTime(Math.max(0, (take?.duration ?? 0) - frame));
+    else scoped.setTime(Math.max(0, Math.min(take?.duration ?? 0, scoped.time + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : frame))));
+    return;
   }
   switch (e.key) {
     case ' ': e.preventDefault(); s.togglePlay(); break;

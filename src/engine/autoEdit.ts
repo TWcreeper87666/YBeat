@@ -4,7 +4,8 @@ import type { SectionKind } from './musicAnalysis';
 import type { PlanPop, PopVariant } from './subjectPop';
 import { boostSpeed, speedCurve, speedFocus, type PlanSpeed, type SpeedVariant } from './speedRamp';
 import type { BeatEvery } from './trigger';
-import type { AudioDrive } from '../store';
+import type { AudioDrive, FxItem } from '../store';
+import { extrapolateBeatTime } from './beats';
 
 export interface Recipe {
   id: string;
@@ -165,6 +166,11 @@ export interface PlanShot {
   /** 鏡頭中間附近實際偵測到的最大的臉（裁切過的片段沒有主角時，從這裡開始追） */
   faceAnchor?: { t: number; x: number; y: number; w?: number; h: number };
 }
+/** 屬性面板改過的特效方塊（時間、軌道之外的全部：特效、參數、關鍵影格、遮罩、觸發、疊加…） */
+export type OverlayFxEdit = Omit<FxItem, 'id' | 'start' | 'duration' | 'track' | 'take' | 'group' | 'locked' | 'link'>;
+/** 改過的特效層：那一層只用這些範圍；edits = 改過內容的方塊（用開頭的拍號對應） */
+export type BoardOverlay = { rule: string; spans: [number, number][]; edits?: { b0: number; fx: OverlayFxEdit }[] };
+
 export interface PlanOverlay {
   b0: number; b1: number; moduleId: string; params?: Record<string, number | boolean>; everyBeat?: boolean;
   /** 特效層產生的：觸發方式 */
@@ -173,6 +179,8 @@ export interface PlanOverlay {
   drive?: Record<string, AudioDrive>;
   /** 特效層產生的：第幾層（options.rules 的索引；套用時每層一條特效軌）；沒有 = 舊的點綴 */
   lane?: number;
+  /** 屬性面板改過：照這個放 */
+  edit?: OverlayFxEdit;
 }
 /** speedSkip：變速沒套上的影片鏡頭，各原因幾個（產生結果裡顯示，方便調整） */
 export type SpeedSkip = 'spacing' | 'kind' | 'short' | 'cut' | 'motion' | 'ban';
@@ -192,7 +200,7 @@ export interface PlanInput {
     /** 指定的跳出（有 = 只用這些，不再自動挑） */
     pops?: PlanPop[];
     /** 改過的特效層（rule = 特效層 id）：那一層只用這些範圍 */
-    overlays?: { rule: string; spans: [number, number][] }[];
+    overlays?: BoardOverlay[];
     /** 轉場區塊：落在 [b0, b1) 的切點用這裡的轉場清單（空 = 硬切）、頻率、長度（蓋過分段和風格） */
     trSpans?: TrSpan[] };
 }
@@ -230,10 +238,7 @@ export function beatTime(beats: { t: number }[], i: number): number {
     if (lo === i) return beats[lo].t;
     if (lo + 1 < beats.length) return beats[lo].t + (beats[lo + 1].t - beats[lo].t) * (i - lo);
   }
-  const n = beats.length;
-  if (!n) return i * 0.5;
-  const period = n >= 2 ? (beats[n - 1].t - beats[Math.max(0, n - 9)].t) / Math.min(8, n - 1) : 0.5;
-  return beats[n - 1].t + (i - n + 1) * period;
+  return extrapolateBeatTime(beats, i);
 }
 
 function createContext(input: PlanInput) {
@@ -946,6 +951,7 @@ function fx(ctx: Context) {
     }
     // 改過的特效層：那一層只用使用者排的範圍（照放，自動的再避開）
     const edited = new Map((ctx.board?.overlays ?? []).map((o) => [o.rule, o.spans]));
+    const edits = new Map((ctx.board?.overlays ?? []).map((o) => [o.rule, o.edits ?? []]));
     const pinned = proposals.filter(({ rule }) => edited.has(rule.id));
     const auto = proposals.filter(({ rule }) => !edited.has(rule.id));
     proposals.length = 0;
@@ -966,8 +972,9 @@ function fx(ctx: Context) {
       for (const [b0, b1] of spans) {
         if (b1 <= start || b0 >= end) continue;
         const a = Math.max(start, b0), z = Math.min(end, b1);
+        const fx = edits.get(rule.id)?.find((e) => Math.abs(e.b0 - b0) < 1e-6)?.fx;
         plan.overlays.push({ b0: a, b1: z, moduleId: rule.moduleId, ...(rule.params ? { params: rule.params } : {}),
-          ...(rule.drive ? { drive: rule.drive } : {}), ...(trigger ? { trigger } : {}), lane });
+          ...(rule.drive ? { drive: rule.drive } : {}), ...(trigger ? { trigger } : {}), lane, ...(fx ? { edit: fx } : {}) });
         if (rule.group !== 'ambient') for (let b = Math.floor(a); b < z; b++) { groupBeats.add(b); counts.set(b, (counts.get(b) ?? 0) + 1); }
       }
       occupied.set(key, groupBeats);

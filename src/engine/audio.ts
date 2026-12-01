@@ -1,4 +1,4 @@
-import { create } from 'zustand';
+import { create } from 'zustand';import { mixToMono } from './audioSamples';
 import { withNestedAudios } from './takes';
 import type { AudioClip, Clip, Media, Tracks } from '../store';
 import type { Module } from '../modules/builtin';
@@ -186,12 +186,7 @@ export function pitchAnalysis(url: string, a: number, b: number): Promise<PitchA
       const first = Math.max(0, Math.floor(a * src.sampleRate));
       const last = Math.min(src.length, Math.ceil(b * src.sampleRate));
       if (last <= first) return null;
-      const mono = new Float32Array(last - first);
-      for (let ch = 0; ch < src.numberOfChannels; ch++) {
-        const data = src.getChannelData(ch);
-        for (let i = 0; i < mono.length; i++) mono[i] += data[first + i] / src.numberOfChannels;
-      }
-      const result = await analyze(mono, src.sampleRate);
+      const mono = mixToMono(src, first, last);      const result = await analyze(mono, src.sampleRate);
       return result ? { f0: result.f0, hop: result.hop, marks: result.marks, notes: result.notes, sr: src.sampleRate } : null;
     }).catch(() => null).then((result) => {
       usePitchAnalysis.setState((s) => ({ version: s.version + 1 }));

@@ -19,7 +19,7 @@ import { MATTE_SIZE, matteAt, requestMatte } from './matte';
 import { clipTransformAt, DEFAULT_TRANSFORM } from './transform';
 import { cropView, fitSize } from './transform';
 import { evalKeys, type Keyframe } from './keyframes';
-import { fitOf, followOf, requestSubject, subjectRectInFrame, tracking, withOffset, type Follow, type FollowMap } from './follow';
+import { fitOf, followOf, placedTransform, requestSubject, subjectAt, subjectRectInFrame, tracking, withOffset, type Follow, type FollowMap } from './follow';
 import { animFrameAt, animImage, animImageReady } from './animImage';
 import { chanceWindow, cutPoints, cutTracks, fxWindow, hasChance, hitWindow, scatterPoint, timingIndex, triggerBeats, triggerIndex, triggerWindow, type BeatScope, type FxTrigger } from './trigger';
 
@@ -643,6 +643,8 @@ export class Renderer {
   private trig = 0;
   /** 影片 / 圖片貼圖換過幾次（暫停時預覽用來判斷畫面有沒有變） */
   private changes = 0;
+  /** 這次 render 的模組（跟隨鏡頭換算素材時間用） */
+  private ctxModules?: Map<string, Module>;
   /** render 過幾次（別的地方借用預覽的渲染器畫過 = 畫布上已經不是預覽的畫面） */
   renders = 0;
   /** 上一次 render 時還有東西沒準備好（影片 seek 中、還沒解碼、圖片還沒載完） */
@@ -719,7 +721,7 @@ export class Renderer {
       const media = ctx.media.get(s.clip.mediaId);
       const r = subjectRectInFrame(s.clip, media, s.local, ctx.modules, this.w / this.h);
       // 還沒追蹤：排進背景追（例如自動剪輯某一版裡的片段，沒有在任何時間軸上畫出來）
-      if (!r) { requestSubject(s.clip, media, ctx.modules); continue; }
+      if (!r) { requestSubject(s.clip, media, ctx.modules); if (tracking(s.clip)) this.waiting = true; continue; }
       (out ??= {})[d.name] = withOffset(r.c, f);
       // 跟著這個點的範圍參數（@fit）= 目標大小（倍率在 setParams 乘）
       for (const z of g.defs) if (z.fit?.of === d.name && fitOf(z, g.defs, map)) out[z.name] = [...r.s];
@@ -1236,7 +1238,10 @@ export class Renderer {
   }
 
   private drawTex(target: Target, clip: Clip, local: number, tex: WebGLTexture, media: Media, blend: Blend, native?: [number, number], matte?: WebGLTexture | null) {
-    const xf = clipTransformAt(clip, Math.min(local, clip.duration));
+    // 跟隨鏡頭：位置跟著追蹤的目標（文字 / 巢狀那一版這種沒有素材尺寸的照片段自己的）
+    const xf = native ? clipTransformAt(clip, Math.min(local, clip.duration)) : placedTransform(clip, media, local, this.w / this.h, this.ctxModules);
+    // 追蹤結果還在背景算：暫停時預覽要繼續畫，算好才跟上
+    if (!native && clip.followCam && tracking(clip) && this.ctxModules && !subjectAt(clip, media, Math.min(local, clip.duration), this.ctxModules)) this.waiting = true;
     const fit = native ? 3 : clip.fit === 'cover' ? 0 : clip.fit === 'contain' ? 1 : 2;
     this.pass(
       target,
@@ -1463,6 +1468,7 @@ export class Renderer {
 
   render(ctx: RenderCtx, t: number, mode: 'preview' | 'export', playing = false, extra?: { module: Module; progress: number; duration: number }) {
     this.updateChains(ctx);
+    this.ctxModules = ctx.modules;
     this.waiting = false;
     this.renders++;
     const [TA, TB, P0, P1] = this.targets;

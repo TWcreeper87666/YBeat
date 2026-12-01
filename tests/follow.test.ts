@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 import { canFollow, fitScale, isHitFx, parseParams } from '../src/engine/params';
-import { fitOf, frameRectToBox, frameToMedia, followOf, mediaToFrame, putAnchor, subjectInFrame, withOffset } from '../src/engine/follow';
+import { fitOf, frameRectToBox, frameToMedia, followOf, mediaToFrame, placedTransform, putAnchor, subjectInFrame, withOffset } from '../src/engine/follow';
 import { segments, trackKey } from '../src/engine/boxTrack';
 import { makeClip } from '../src/store';
 import { BUILTIN_MODULES } from '../src/modules/builtin';
@@ -106,3 +106,29 @@ assert.ok(canFollow(BUILTIN_MODULES.find((m) => m.id === 'tr-scaleout')!), '縮�
 assert.ok(!canFollow(BUILTIN_MODULES.find((m) => m.id === 'fx-flash')!), '閃白不行');
 assert.ok(!BUILTIN_MODULES.filter((m) => m.kind === 'remap').some(canFollow), '變速模組不算');
 console.log('PASS 可以跟隨目標的模組');
+
+// ── 跟隨鏡頭：片段的位置讓目標在畫面中間（16:9 放進 1:1，目標在左邊被切掉的地方也跟得過去） ──
+{
+  const img = { id: 'wide', kind: 'image', width: 1920, height: 1080, url: '', name: '', duration: 0 } as unknown as Parameters<typeof placedTransform>[1];
+  const base = makeClip({ mediaId: 'wide', duration: 2 });
+  const c = { ...base, subject: { kind: 'box' as const, anchors: [{ t: 0, box: [0.2, 0.5, 0.1, 0.2] as [number, number, number, number] }] }, followCam: {} };
+  const mods = new Map();
+  near(mediaToFrame(c, img!, 0, 1, 0.2, 0.5), [0.5, 0.5], '跟隨：目標在畫面中間');
+  near(frameToMedia(c, img!, 0, 1, 0.5, 0.5), [0.2, 0.5], '反過來換算也對得上');
+  const off = { ...c, transform: { ...c.transform, x: 0.1 } };
+  near(mediaToFrame(off, img!, 0, 1, 0.2, 0.5), [0.6, 0.5], '片段自己的位置 = 偏移');
+  const edge = { ...c, followCam: { edge: true } };
+  const xe = placedTransform(edge, img, 0, 1, mods).x;
+  assert.ok(Math.abs(xe - (16 / 9 / 2 - 0.5)) < 1e-9, `不露邊：停在素材左邊緣對齊畫面左邊（${xe}）`);
+  // 跟主體大小：目標高度 0.2（素材）→ 佔畫面 40%：縮放 = 0.4 / (0.2 × 素材在畫面上的高度 1)
+  const fill = placedTransform({ ...c, followCam: { fill: 0.4 } }, img, 0, 1, mods);
+  assert.ok(Math.abs(fill.scaleX - 2) < 1e-9 && Math.abs(fill.scaleY - 2) < 1e-9, `主體大小：縮放 = 2（${fill.scaleX}）`);
+  near(mediaToFrame({ ...c, followCam: { fill: 0.4 } }, img!, 0, 1, 0.2, 0.5), [0.5, 0.5], '主體大小：目標照樣在中間');
+  // 推近：結尾是開頭的 push 倍、中間平均變化
+  const pc = { ...c, followCam: { push: 1.44 } };
+  assert.ok(Math.abs(placedTransform(pc, img, 0, 1, mods).scaleX - 1) < 1e-9 && Math.abs(placedTransform(pc, img, 2, 1, mods).scaleX - 1.44) < 1e-9
+    && Math.abs(placedTransform(pc, img, 1, 1, mods).scaleX - 1.2) < 1e-9, '推近：1 → 1.2 → 1.44');
+  const raw = { ...c, followCam: undefined };
+  assert.equal(placedTransform(raw, img, 0, 1, mods).x, 0, '沒開跟隨：照片段自己的位置');
+}
+console.log('PASS 跟隨鏡頭');

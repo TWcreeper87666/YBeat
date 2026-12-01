@@ -1,4 +1,6 @@
 import { $t, displayName } from '../i18n';
+import { useAutoEdit } from '../engine/autoEditSettings';
+import { effectById, effectInTake, effectOffset, updateEffectById } from '../engine/itemSource';
 import { useAeBoardEdit } from '../engine/aeBoardEdit';
 import { AeInspector } from './aeboard/AeProps';
 import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors } from 'lucide-react';
@@ -8,7 +10,8 @@ import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
-import { attachedAudioIds, keyOf, uid, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { attachedAudioIds, keyOf, uid, usedMediaIds, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { allTakes } from '../engine/takes';
 import { fxLevel } from '../engine/tracks';
 import type { Module } from '../modules/builtin';
 import { CATEGORIES, categoryOf } from '../modules/categories';
@@ -28,7 +31,7 @@ import { isNumeric, canFollow, isHitFx, paramAt, parseDuration, parseParams, par
 import { CurveEdit } from './CurveEdit';
 import { updateText } from '../engine/textAnchor';
 import { computeFrame, transitionWindow, sortClips, makeCtx } from '../engine/renderer';
-import { DEFAULT_TRANSFORM, FITS, type Fit } from '../engine/transform';
+import { DEFAULT_TRANSFORM, FITS, clipTransformAt, setPropsAt, type Fit } from '../engine/transform';
 import { plainSpeed } from '../engine/remap';
 import { BUILTIN_COMBOS } from '../modules/combos';
 import { COMBO_PREFIX, fxCombo, stillDur, usePrefs, type FxCombo, type UserTextStyle } from '../prefs';
@@ -93,7 +96,8 @@ export function MediaPanel() {
   // 色板素材不顯示在這裡（在「色板」分頁）
   const library = useMemo(() => media.filter((m) => !m.color), [media]);
   const anims = useStore((s) => s.anims);
-  const uses = (id: string) => clips.filter((c) => c.mediaId === id).length + audios.filter((a) => a.mediaId === id).length + anims.filter((a) => a.slots.some((sl) => sl.mediaId === id)).length;
+  const uses = (id: string) => clips.filter((c) => c.mediaId === id).length + audios.filter((a) => a.mediaId === id).length + anims.filter((a) => a.slots.some((sl) => sl.mediaId === id)).length
+    + allTakes().reduce((n, t) => n + t.clips.filter((c) => c.mediaId === id).length + t.audios.filter((a) => a.mediaId === id).length + t.anims.filter((a) => a.slots.some((sl) => sl.mediaId === id)).length, 0);
   const list = useMemo(() => {
     const l = library.filter((m) => (filter === 'all' || m.kind === filter) && match(m.name, q));
     if (sort === 'name') l.sort((a, b) => a.name.localeCompare(b.name));
@@ -237,7 +241,8 @@ export function MediaPanel() {
   const bgMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const L = useLayout.getState();
-    const unused = library.filter((m) => !uses(m.id));
+    const used = usedMediaIds(useStore.getState(), allTakes());
+    const unused = library.filter((m) => !used.has(m.id));
     const items: MenuItem[] = [
       { label: $t('匯入媒體…'), shortcut: 'Ctrl+O', action: async () => importFiles(await pickFiles()) },
       { separator: true },
@@ -1225,8 +1230,28 @@ function ClipInspector({ id }: { id: string }) {
         },
         ...(clip.subject?.kind === 'box' ? [{ label: $t('目標'), node: <BoxTargetRow clip={clip} /> }] : []),
         ...(tracking(clip) ? [{ label: $t('狀態'), node: <TrackStatus clip={clip} media={media} /> }] : []),
+        // 跟隨鏡頭：片段的位置跟著目標（縮放照片段自己的，可以打關鍵影格）
+        ...(tracking(clip) ? [{ label: $t('跟隨鏡頭'), node: <Switch v={!!clip.followCam}
+          on={(v) => updateClip(clip.id, { followCam: v ? { edge: true, smooth: 0.3 } : undefined })} /> }] : []),
+        ...(tracking(clip) && clip.followCam ? [
+          // 縮放：固定（= 片段自己的縮放，可以打關鍵影格）或跟主體大小（人走近走遠都一樣大）
+          { label: $t('縮放'), node: <Seg value={clip.followCam.fill ? 'fill' : 'fixed'}
+            on={(v) => updateClip(clip.id, { followCam: { ...clip.followCam, fill: v === 'fill' ? 0.4 : undefined } })}
+            opts={[{ v: 'fixed', label: $t('固定') }, { v: 'fill', label: $t('主體大小') }]} /> },
+          clip.followCam.fill
+            ? { label: $t('主體大小'), node: <DragNumber value={Math.round(clip.followCam.fill * 100)} min={5} max={100} step={1} suffix="%" def={40}
+              onChange={(v) => updateClip(clip.id, { followCam: { ...clip.followCam, fill: v / 100 } })} /> }
+            : { label: $t('縮放'), node: <DragNumber value={Math.round(Math.abs(clipTransformAt(clip, local).scaleX) * 100)} min={10} max={1000} step={1} suffix="%" def={100}
+              onChange={(v) => { const cur = clipTransformAt(clip, local), k = v / 100;
+                updateClip(clip.id, setPropsAt(clip, { scaleX: Math.sign(cur.scaleX || 1) * k, scaleY: Math.sign(cur.scaleY || 1) * k }, local)); }} /> },
+          { label: $t('推近'), node: <DragNumber value={Math.round((clip.followCam.push ?? 1) * 100)} min={50} max={300} step={1} suffix="%" def={100}
+            onChange={(v) => updateClip(clip.id, { followCam: { ...clip.followCam, push: v === 100 ? undefined : v / 100 } })} /> },
+          { label: $t('不露邊'), node: <Switch v={!!clip.followCam.edge} on={(v) => updateClip(clip.id, { followCam: { ...clip.followCam, edge: v || undefined } })} /> },
+          { label: $t('平滑'), node: <DragNumber value={clip.followCam.smooth ?? 0} min={0} max={2} step={0.05} decimals={2} suffix="s" def={0.3}
+            onChange={(v) => updateClip(clip.id, { followCam: { ...clip.followCam, smooth: v || undefined } })} /> },
+        ] : []),
       ],
-      onReset: () => (updateClip(clip.id, { subject: undefined }), stopBoxPick()),
+      onReset: () => (updateClip(clip.id, { subject: undefined, followCam: undefined }), stopBoxPick()),
     });
   }
 
@@ -1648,7 +1673,7 @@ function AddClipFx({ clipId }: { clipId: string }) {
 
 /** 把特效方塊（主特效 + 疊加 + 觸發 + 遮罩、長度）存成「我的組合」 */
 async function saveFxCombo(fxId: string) {
-  const f = useStore.getState().effects.find((e) => e.id === fxId);
+  const f = effectById(fxId);
   if (!f) return;
   const name = await promptDialog({ title: $t('存成組合'), value: itemName('effect', f, [], useStore.getState().modules) });
   if (!name?.trim()) return;
@@ -1661,8 +1686,8 @@ async function saveFxCombo(fxId: string) {
 /** 特效方塊裡疊加的特效（跟片段特效一樣：開關、上下移、移除） */
 function stackSections(fx: FxItem, modules: Module[], local: number): Section[] {
   const list = fx.stack ?? [];
-  const setList = (l: ClipFx[]) => useStore.getState().updateEffect(fx.id, { stack: l.length ? l : undefined });
-  const cur = () => useStore.getState().effects.find((e) => e.id === fx.id)?.stack ?? [];
+  const setList = (l: ClipFx[]) => updateEffectById(fx.id, { stack: l.length ? l : undefined });
+  const cur = () => effectById(fx.id)?.stack ?? [];
   const move = (sid: string, dir: -1 | 1) => {
     const l = [...cur()];
     const i = l.findIndex((x) => x.id === sid);
@@ -1700,8 +1725,8 @@ function stackSections(fx: FxItem, modules: Module[], local: number): Section[] 
 /** 特效方塊：「加入特效…」疊加到這個方塊上 */
 function AddStackFx({ fxId }: { fxId: string }) {
   const add = (moduleId: string) => {
-    const f = useStore.getState().effects.find((e) => e.id === fxId);
-    if (f) useStore.getState().updateEffect(fxId, { stack: [...(f.stack ?? []), { id: uid(), moduleId, params: {} }] });
+    const f = effectById(fxId);
+    if (f) updateEffectById(fxId, { stack: [...(f.stack ?? []), { id: uid(), moduleId, params: {} }] });
   };
   return (
     <div className="ec-row add-cfx-row">
@@ -1738,7 +1763,7 @@ function subjectFromRows(fx: FxItem): { label: string; node: React.ReactNode }[]
   if (!blockFollowable(fx)) return [];
   const s = useStore.getState();
   const lv = fxLevel(s.tracks, fx.track);
-  const set = (v: string) => useStore.getState().updateEffect(fx.id, { subjectFrom: v === '' ? undefined : Number(v) });
+  const set = (v: string) => updateEffectById(fx.id, { subjectFrom: v === '' ? undefined : Number(v) });
   return [{
     label: $t('追蹤軌道'),
     node: (
@@ -1756,7 +1781,7 @@ function CutTrackPick({ fx }: { fx: FxItem }) {
   const on = cutTracks(fx, tracks);
   const toggle = (i: number) => {
     const next = on.includes(i) ? on.filter((x) => x !== i) : [...on, i].sort((a, b) => a - b);
-    useStore.getState().updateEffect(fx.id, { trigger: { kind: 'cut', tracks: next } });
+    updateEffectById(fx.id, { trigger: { kind: 'cut', tracks: next } });
   };
   return (
     <SegToggles className="cut-tracks" items={tracks.video.map((_, i) => ({ key: String(i), v: on.includes(i), on: () => toggle(i), label: i + 1, title: $t('影片 {0}', i + 1) }))} />
@@ -1808,14 +1833,20 @@ function toManualTrigger(fx: FxItem, mod: Module | undefined): FxTrigger {
   return { kind: 'hits', hits: manualHits(tr, pts, fx.start, fx.duration, hitLen), ...opts };
 }
 
-function EffectInspector({ id }: { id: string }) {
-  const fx = useStore((s) => s.effects.find((e) => e.id === id));
+export function EffectInspector({ id }: { id: string }) {
+  // 主時間軸的特效，或自動剪輯那一版裡的（編排的特效方塊）
+  const main = useStore((s) => s.effects.find((e) => e.id === id));
+  const inTake = useAutoEdit((s) => main ? undefined : s.takes.find((t) => t.effects.some((x) => x.id === id))?.effects.find((x) => x.id === id));
+  useStore((s) => s.clips); // 那一版在主時間軸的位置變了：播放頭換算跟著變
+  const fx = main ?? inTake;
   const mod = useStore((s) => s.modules.find((m) => m.id === fx?.moduleId));
   const modules = useStore((s) => s.modules);
-  const time = useStore((s) => s.time);
+  const time = useStore((s) => s.time) - effectOffset(id);
   if (!fx) return null;
   if (mod?.kind === 'transition') return <TransitionBlockInspector fx={fx} />;
-  const { updateEffect } = useStore.getState();
+  const updateEffect = updateEffectById;
+  // 那一版裡的特效是巢狀畫的，預覽上的座標對不上：不提供在預覽中畫遮罩 / 拖控制點
+  const nested = effectInTake(id);
   const host = fxHost(fx.id)!;
   const local = Math.min(fx.duration, Math.max(0, time - fx.start));
   const owner: FxOwner = { kind: 'fx', id };
@@ -1877,11 +1908,11 @@ function EffectInspector({ id }: { id: string }) {
         id: `fx:${fx.id}`,
         fixed: true,
         get: () => {
-          const tr = useStore.getState().effects.find((e) => e.id === id)?.trigger;
+          const tr = effectById(id)?.trigger;
           return tr?.kind === 'hits' ? { kind: 'hits', hits: tr.hits } : undefined;
         },
         set: (v) => {
-          const tr = useStore.getState().effects.find((e) => e.id === id)?.trigger;
+          const tr = effectById(id)?.trigger;
           if (tr?.kind === 'hits' && v?.kind === 'hits') updateEffect(id, { trigger: { ...tr, hits: v.hits } });
         },
         start: fx.start,
@@ -1889,7 +1920,7 @@ function EffectInspector({ id }: { id: string }) {
         len: fx.duration,
       } : undefined,
     },
-    ...effectSections(fx, mod, local, (p) => updateEffect(id, p as Partial<FxItem>), { idBase: 'fx', drawKey: `fx:${fx.id}`, fresh: () => useStore.getState().effects.find((e) => e.id === id), owner, tracking: true, topRows: subjectFromRows(fx) }),
+    ...effectSections(fx, mod, local, (p) => updateEffect(id, p as Partial<FxItem>), { idBase: 'fx', drawKey: nested ? undefined : `fx:${fx.id}`, fresh: () => effectById(id), owner, tracking: !nested, topRows: subjectFromRows(fx) }),
     ...stackSections(fx, modules, local),
   ];
   return (

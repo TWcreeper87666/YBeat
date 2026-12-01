@@ -7,12 +7,14 @@ import { projectDuration, useStore } from '../store';
 import { useEditorScope } from './EditorWindow';
 import { Preview } from './Preview';
 import { toast, useLayout } from './uiStore';
-import { getRenderer, makeCtx } from '../engine/renderer';
+import { getRenderer, makeCtx, takeCtx } from '../engine/renderer';
 import { addMediaBlob } from '../engine/media';
 import { GridButton } from './GridOverlay';
 import { setScrubbing } from '../engine/audio';
 import { fps, snapFrame, tc } from '../engine/rulerTicks';
 import { SourceOverlay, useSource } from './SourcePanel';
+import { useTakeScope } from './takeScope';
+import { takeById } from '../engine/takes';
 
 const fmt = (t: number) => tc(t);
 
@@ -42,34 +44,38 @@ function Transport() {
   const [hover, setHover] = useState<number | null>(null);
   // 編輯視窗開著：播放列只看那個片段（時間從片段開頭算）；否則是整個專案
   const scope = useEditorScope();
-  const t0 = scope?.a ?? 0;
-  const total = Math.max(scope ? scope.b - scope.a : dur, 0.001);
+  const takeScope = useTakeScope();
+  const take = takeById(takeScope.id ?? undefined);
+  const t0 = take ? 0 : scope?.a ?? 0;
+  const total = Math.max(take ? take.duration : scope ? scope.b - scope.a : dur, 0.001);
   // 匯出中：播放列跟著正在輸出的那一格跑
-  const local = Math.min(total, Math.max(0, (ex ? ex.t : time) - t0));
+  const local = Math.min(total, Math.max(0, (take ? takeScope.time : ex ? ex.t : time) - t0));
 
   const cuts = useMemo(() => {
     const set = new Set<number>();
-    for (const c of clips) {
+    for (const c of take ? take.clips : clips) {
       set.add(+(c.start - t0).toFixed(3));
       set.add(+(c.start + c.duration - t0).toFixed(3));
     }
     return [...set].filter((t) => t > 0 && t < total);
-  }, [clips, total, t0]);
+  }, [clips, take, total, t0]);
 
   /** 播放列上的位置 → 片段內 / 專案時間（回傳的是播放列上的時間，0 ~ total） */
   const tAt = (x: number) => {
     const r = barRef.current!.getBoundingClientRect();
-    return Math.min(total - (scope ? 1 / fps() : 0), Math.max(0, ((x - r.left) / r.width) * total));
+    return Math.min(total - (scope || take ? 1 / fps() : 0), Math.max(0, ((x - r.left) / r.width) * total));
   };
+
+  const seek = (t: number) => take ? useTakeScope.getState().setTime(t) : S.setTime(t);
 
   const scrub = (e: React.PointerEvent) => {
     e.preventDefault();
     const wasPlaying = S.playing;
     S.setPlaying(false);
-    S.setTime(snapFrame(t0 + tAt(e.clientX)));
+    seek(snapFrame(t0 + tAt(e.clientX)));
     const mv = (ev: PointerEvent) => {
       setScrubbing(true);
-      S.setTime(snapFrame(t0 + tAt(ev.clientX)));
+      seek(snapFrame(t0 + tAt(ev.clientX)));
     };
     const up = () => {
       setScrubbing(false);
@@ -81,7 +87,8 @@ function Transport() {
     window.addEventListener('pointerup', up);
   };
 
-  const step = (d: number) => () => S.setTime(scope ? Math.min(scope.b - 1 / fps(), Math.max(scope.a, S.time + d)) : Math.max(0, S.time + d));
+  const step = (d: number) => () => seek(take ? Math.min(total - 1 / fps(), Math.max(0, useTakeScope.getState().time + d))
+    : scope ? Math.min(scope.b - 1 / fps(), Math.max(scope.a, S.time + d)) : Math.max(0, S.time + d));
 
   return (
     <div className={`transport ${ex ? 'exporting' : ''}`}>
@@ -93,7 +100,7 @@ function Transport() {
         onPointerLeave={() => setHover(null)}
       >
         <div className="scrub-track">
-          {loop && !scope && <div className="scrub-loop" style={{ left: `${(loop.a / total) * 100}%`, width: `${((loop.b - loop.a) / total) * 100}%` }} />}
+          {loop && !scope && !take && <div className="scrub-loop" style={{ left: `${(loop.a / total) * 100}%`, width: `${((loop.b - loop.a) / total) * 100}%` }} />}
           <div className="scrub-fill" style={{ width: `${(local / total) * 100}%` }} />
           {cuts.map((c) => <div key={c} className="scrub-cut" style={{ left: `${(c / total) * 100}%` }} />)}
         </div>
@@ -101,12 +108,12 @@ function Transport() {
         {hover !== null && <div className="scrub-tip" style={{ left: `${(hover / total) * 100}%` }}>{fmt(hover)}</div>}
       </div>
       <div className="transport-row">
-        <button className="tp skip" title={$t('回到開頭 (Home)')} onClick={() => S.setTime(t0)}><SkipBack size={15} /></button>
+        <button className="tp skip" title={$t('回到開頭 (Home)')} onClick={() => seek(t0)}><SkipBack size={15} /></button>
         <button className="tp step" title={$t('上一格 (←)')} onClick={step(-1 / fps())}><StepBack size={15} /></button>
         <button className="tp play" title={$t('播放 / 暫停 (Space)')} onClick={S.togglePlay}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</button>
         <button className="tp step" title={$t('下一格 (→)')} onClick={step(1 / fps())}><StepForward size={15} /></button>
-        <button className="tp skip" title={$t('到結尾 (End)')} onClick={() => S.setTime(scope ? scope.b - 1 / fps() : dur)}><SkipForward size={15} /></button>
-        <span className="tp-time">{fmt(scope ? local : ex ? ex.t : time)} <span className="muted tp-total">/ {fmt(total)}</span></span>
+        <button className="tp skip" title={$t('到結尾 (End)')} onClick={() => seek(take ? total - 1 / fps() : scope ? scope.b - 1 / fps() : dur)}><SkipForward size={15} /></button>
+        <span className="tp-time">{fmt(take || scope ? local : ex ? ex.t : time)} <span className="muted tp-total">/ {fmt(total)}</span></span>
         <span className="spacer" />
         {loop && !scope && <button className="tp on" title={$t('停止循環 (Esc)')} onClick={() => S.setLoop(null)}><Repeat1 size={15} /></button>}
         <MonitorVolume />
@@ -168,13 +175,16 @@ async function captureFrame() {
   const r = getRenderer();
   if (!r) return;
   const st = useStore.getState();
+  const scoped = useTakeScope.getState();
+  const take = takeById(scoped.id ?? undefined);
+  const time = take ? scoped.time : st.time;
   if (st.playing) st.setPlaying(false);
   // 預覽每一格都會重設大小，這裡改成輸出解析度只影響這一次
   r.setSize(st.format.w, st.format.h, st.format.h);
-  r.render(makeCtx(st), st.time, 'preview', false);
+  r.render(take ? takeCtx(take, makeCtx(st)) : makeCtx(st), time, 'preview', false);
   const blob = await new Promise<Blob | null>((res) => r.canvas.toBlob(res, 'image/png'));
   if (!blob) return toast($t('截圖失敗'), 'error');
-  const m = await addMediaBlob(blob, `${$t('截圖')} ${tc(st.time).replace(/:/g, '-')}.png`);
+  const m = await addMediaBlob(blob, `${$t('截圖')} ${tc(time).replace(/:/g, '-')}.png`);
   toast(m ? $t('已加到素材') : $t('截圖失敗'), m ? undefined : 'error');
 }
 

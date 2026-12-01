@@ -2,6 +2,8 @@
  * 修正去背的視窗（片段 / 動畫的圖片位置共用）：在 AI 遮罩上補上 / 擦掉（筆刷、套索）。
  * 去背掉的部分用紅色蓋著；修正存成素材 0~1 座標，影片 / 動態圖片每一格都套用。
  */
+import { animById } from '../engine/itemSource';
+import { useAutoEdit } from '../engine/autoEditSettings';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Brush, Lasso, Redo2, Undo2, X } from 'lucide-react';
 import { $t } from '../i18n';
@@ -25,11 +27,13 @@ const round = (v: number) => Math.round(v * 10000) / 10000;
 
 /** 動畫的圖片位置 */
 export function SlotCutoutEditor({ animId, slotId, onClose }: { animId: string; slotId: string; onClose: () => void }) {
-  const slot = useStore((s) => s.anims.find((a) => a.id === animId)?.slots.find((x) => x.id === slotId));
+  useStore((s) => s.anims);
+  useAutoEdit((s) => s.takes);
+  const slot = animById(animId)?.slots.find((x) => x.id === slotId);
   const media = useStore((s) => s.media.find((m) => m.id === slot?.mediaId));
   if (!slot || !media) return null;
   const commit = (fix: CutoutFix[]) => {
-    const cur = useStore.getState().anims.find((a) => a.id === animId)?.slots.find((x) => x.id === slotId);
+    const cur = animById(animId)?.slots.find((x) => x.id === slotId);
     if (cur) patchAnimSlot(animId, slotId, { cutout: { ...cur.cutout, mode: 'auto', edit: fix.length ? { mediaId: media.id, fix } : undefined } });
   };
   return <CutoutEditor media={media} time={media.kind === 'image' ? 0 : +slot.sourceTime.toFixed(4)}

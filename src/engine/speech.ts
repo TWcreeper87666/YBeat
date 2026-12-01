@@ -4,6 +4,7 @@ import { ensureModel, ModelDeclined, modelDef } from './models';
 import type { Cue } from './subtitles';
 import { speechWindows, type SpeechSpan } from './vad';
 import type { SpeechRes } from './speechWorker';
+import { resampleMono } from './audioSamples';
 
 export const useSpeechJob = create<{ stage: string | null; done: number; total: number; cancel: (() => void) | null }>(() => ({ stage: null, done: 0, total: 1, cancel: null }));
 const abortError = () => new DOMException('Aborted', 'AbortError');
@@ -39,16 +40,7 @@ function workerRun(req: WorkerInput, onProgress?: (done: number, total: number) 
 /** 工作結束：放掉 worker 和裡面的模型 */
 export function releaseSpeech() { worker?.terminate(); worker = null; }
 
-export async function mono16k(buffer: AudioBuffer): Promise<Float32Array> {
-  const context = new OfflineAudioContext(1, Math.max(1, Math.ceil(buffer.duration * 16000)), 16000);
-  const mono = context.createBuffer(1, buffer.length, buffer.sampleRate), out = mono.getChannelData(0);
-  for (let c = 0; c < buffer.numberOfChannels; c++) {
-    const channel = buffer.getChannelData(c);
-    for (let i = 0; i < out.length; i++) out[i] += channel[i] / buffer.numberOfChannels;
-  }
-  const source = context.createBufferSource(); source.buffer = mono; source.connect(context.destination); source.start();
-  return new Float32Array((await context.startRendering()).getChannelData(0));
-}
+export const mono16k = (buffer: AudioBuffer): Promise<Float32Array> => resampleMono(buffer, 16000);
 
 /** 16 kHz 單聲道輸入；回傳秒數區間。 */
 export async function detectSpeech(samples16k: Float32Array, onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<SpeechSpan[]> {

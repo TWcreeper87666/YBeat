@@ -7,6 +7,7 @@ import { usePrefs } from '../prefs';
 import { toast } from '../ui/uiStore';
 import { $t } from '../i18n';
 import type { BeatReq, BeatRes } from './beatWorker';
+import { resampleMono } from './audioSamples';
 
 export interface BeatResult { v: 1; beats: number[]; downbeats: number[] }
 export const useBeatAnalysis = create<{ ver: number; jobs: Record<string, { done: number; total: number }> }>(() => ({ ver: 0, jobs: {} }));
@@ -74,15 +75,7 @@ function infer(wav: Float32Array, mediaId: string, model: ArrayBuffer, mel: Arra
   });
 }
 async function mono22050(buf: AudioBuffer) {
-  const context = new OfflineAudioContext(1, Math.ceil(buf.duration * 22050), 22050);
-  const mono = context.createBuffer(1, buf.length, buf.sampleRate);
-  const out = mono.getChannelData(0);
-  for (let c = 0; c < buf.numberOfChannels; c++) {
-    const ch = buf.getChannelData(c);
-    for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
-  }
-  const source = context.createBufferSource(); source.buffer = mono; source.connect(context.destination); source.start();
-  return new Float32Array((await context.startRendering()).getChannelData(0));
+  return resampleMono(buf, 22050);
 }
 export function requestBeats(m: Media): Promise<void> {
   if (!usePrefs.getState().aiBeats || m.kind !== 'audio' || !m.peaks || m.missing) return Promise.resolve();

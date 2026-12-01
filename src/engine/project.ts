@@ -1,7 +1,7 @@
 import { $t } from '../i18n';
 import { afterRelease, pointerHeld } from './pointerHold';
 import { create } from 'zustand';
-import { DEFAULT_FORMAT, DEFAULT_TRACKS, type Format, makeAudio, mergeModules, makeClip, usedMediaIds, useStore, type AudioClip, type Clip, type FxItem, type AnimItem, type Marker, type Media, type Tracks } from '../store';
+import { DEFAULT_FORMAT, DEFAULT_TRACKS, type Format, makeAudio, projectModuleIds, makeClip, usedMediaIds, useStore, type AudioClip, type Clip, type FxItem, type AnimItem, type Marker, type Media, type Tracks } from '../store';
 import type { Module } from '../modules/builtin';
 import { historyPath, resetHistory, settleHistory } from './history';
 import { clearDetachedMedia } from './detachedMedia';
@@ -11,6 +11,7 @@ import { PackError, readPack, writePack, type PackProgress } from './ybeatPack';
 import { pruneCaches } from './storageUsage';
 import { useAutoEdit, type AeLead, type AeSeg, type AeSong, type AeTake, type AutoEditSettings } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
+import { validateProject } from './projectValidate';
 
 /** 專案自動存檔：素材檔案（Blob）與時間軸存在 IndexedDB，重新整理不會遺失 */
 
@@ -95,12 +96,12 @@ let started = false;
 
 /** 上次存檔時的專案內容（物件參照）：復原回這個狀態 = 跟存檔一樣，不用再存 */
 type StoreRefs = Pick<ReturnType<typeof useStore.getState>, 'media' | 'clips' | 'effects' | 'audios' | 'anims' | 'markers' | 'tracks' | 'format'>;
-type SavedRefs = StoreRefs & { aeSegs: AeSeg[]; aePick: string; aeSong: AeSong | null; aeTake: unknown; aeTakes: unknown };
+type SavedRefs = StoreRefs & { aeSegs: AeSeg[]; aePick: string; aeLead: AeLead | null; aeSong: AeSong | null; aeTake: unknown; aeTakes: unknown };
 let savedRefs: SavedRefs | null = null;
-const refsOf = (s: StoreRefs): SavedRefs => ({ media: s.media, clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format, aeSegs: useAutoEdit.getState().segs, aePick: useAutoEdit.getState().pick, aeSong: useAutoEdit.getState().song, aeTake: useAutoEdit.getState().lastTake, aeTakes: useAutoEdit.getState().takes });
+export const refsOf = (s: StoreRefs): SavedRefs => ({ media: s.media, clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format, aeSegs: useAutoEdit.getState().segs, aePick: useAutoEdit.getState().pick, aeLead: useAutoEdit.getState().lead, aeSong: useAutoEdit.getState().song, aeTake: useAutoEdit.getState().lastTake, aeTakes: useAutoEdit.getState().takes });
 const sameStore = (a: StoreRefs, b: StoreRefs) =>
   a.media === b.media && a.clips === b.clips && a.effects === b.effects && a.audios === b.audios && a.anims === b.anims && a.markers === b.markers && a.tracks === b.tracks && a.format.w === b.format.w && a.format.h === b.format.h; // 比例每次都是新物件，比數值
-const sameRefs = (a: SavedRefs, b: SavedRefs) => sameStore(a, b) && a.aeSegs === b.aeSegs && a.aePick === b.aePick && a.aeSong === b.aeSong && a.aeTake === b.aeTake && a.aeTakes === b.aeTakes;
+export const sameRefs = (a: SavedRefs, b: SavedRefs) => sameStore(a, b) && a.aeSegs === b.aeSegs && a.aePick === b.aePick && a.aeLead === b.aeLead && a.aeSong === b.aeSong && a.aeTake === b.aeTake && a.aeTakes === b.aeTakes;
 
 async function save() {
   useSaveState.setState({ state: 'saving' });
@@ -118,7 +119,6 @@ async function save() {
     markers: s.markers,
     tracks: s.tracks,
     format: s.format,
-    modules: s.modules,
     autoEdit: autoEditPart(),
   };
   try {
@@ -159,7 +159,7 @@ function startAutosave() {
   };
   useStore.subscribe((s, p) => { if (!sameStore(s, p)) changed(); });
   // 自動剪輯的素材清單、歌、上一版也存在專案裡
-  useAutoEdit.subscribe((s, p) => { if (s.segs !== p.segs || s.pick !== p.pick || s.song !== p.song || s.lastTake !== p.lastTake || s.takes !== p.takes) changed(); });
+  useAutoEdit.subscribe((s, p) => { if (s.segs !== p.segs || s.pick !== p.pick || s.lead !== p.lead || s.song !== p.song || s.lastTake !== p.lastTake || s.takes !== p.takes) changed(); });
   // 重新打開自動儲存：有沒存的變更就馬上存
   usePrefs.subscribe((s, p) => {
     if (s.autosave && !p.autosave && useSaveState.getState().state === 'dirty') saveSoon();
@@ -224,7 +224,6 @@ async function loadProject() {
         markers: data.markers ?? [],
         tracks: data.tracks ?? DEFAULT_TRACKS,
         format: data.format ?? DEFAULT_FORMAT,
-        ...(data.modules ? { modules: mergeModules(data.modules) } : {}),
       });
       setAutoEditPart(data.autoEdit, media);
     }
@@ -251,11 +250,16 @@ export async function newProject() {
   await saveNow();
 }
 
-export const packProject = (s: ReturnType<typeof useStore.getState>): Saved => ({
-  media: s.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb })),
-  clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format, modules: s.modules,
-  autoEdit: autoEditPart(),
-});
+/** 模組存在 store（跨專案共用）；專案包只附上用到的自訂模組，讓別台電腦打得開 */
+export const packProject = (s: ReturnType<typeof useStore.getState>): Saved => {
+  const used = projectModuleIds(s, useAutoEdit.getState().takes);
+  return {
+    media: s.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb })),
+    clips: s.clips, effects: s.effects, audios: s.audios, anims: s.anims, markers: s.markers, tracks: s.tracks, format: s.format,
+    modules: s.modules.filter((m) => !m.builtin && used.has(m.id)),
+    autoEdit: autoEditPart(),
+  };
+};
 
 /** 可攜專案包：時間軸、模組及所有可用素材放進同一個檔案（格式見 ybeatPack.ts）。 */
 export async function exportProjectPack(onProgress?: PackProgress): Promise<Blob> {
@@ -271,10 +275,6 @@ export async function exportProjectPack(onProgress?: PackProgress): Promise<Blob
   return writePack(project, media, (done) => { if (done) onProgress?.(s.media.length + done, s.media.length * 2); });
 }
 
-const isSaved = (p: Record<string, unknown>): p is Record<string, unknown> & Saved =>
-  Array.isArray(p.media) && Array.isArray(p.clips) && Array.isArray(p.effects) && Array.isArray(p.audios) && (p.anims === undefined || Array.isArray(p.anims)) && !!p.tracks && typeof p.tracks === 'object'
-  && p.media.every((m) => !!m && typeof m === 'object' && typeof (m as Media).id === 'string');
-
 /** 先驗證整包（含素材雜湊），再取代目前專案；失敗時目前專案不動。 */
 export async function importProjectPack(file: Blob, onProgress?: PackProgress): Promise<void> {
   let pack: Awaited<ReturnType<typeof readPack>>;
@@ -284,12 +284,22 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
     if (e instanceof PackError) { console.warn('ybeat pack:', e.message); throw new Error($t('無效的專案包')); }
     throw e;
   }
-  const project = pack.manifest.project as Record<string, unknown>;
-  if (!isSaved(project)) throw new Error($t('無效的專案包'));
+  let project: Saved;
+  try { project = validateProject(pack.manifest.project); }
+  catch (e) { throw new Error($t('專案欄位錯誤：{0}', e instanceof Error ? e.message : 'project')); }
   const ids = new Set(project.media.map((m) => m.id));
   if ([...pack.blobs.keys()].some((id) => !ids.has(id))) throw new Error($t('無效的專案包'));
   const decoded = pack.blobs;
-  const media: Media[] = [];
+  const media: Media[] = project.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: !decoded.has(m.id) }));
+  const next = {
+    media, clips: project.clips.map(makeClip), effects: project.effects,
+    audios: project.audios.map(makeAudio), tracks: project.tracks,
+    anims: projectAnims(project), markers: project.markers ?? [],
+    format: project.format ?? DEFAULT_FORMAT,
+    // 專案包附的自訂模組補進 store；同 id 的保留使用者自己的
+    ...(project.modules?.length ? { modules: [...useStore.getState().modules, ...project.modules.filter((m) => !m.builtin && !useStore.getState().modules.some((x) => x.id === m.id))] } : {}),
+    selection: null, selected: [], time: 0, playing: false, loop: null,
+  };
   clearTimeout(saveTimer);
   clearDetachedMedia();
   const old = useStore.getState().media;
@@ -303,21 +313,9 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
-  for (const m of project.media) {
-    const blob = decoded.get(m.id);
-    const url = blob ? URL.createObjectURL(blob) : '';
-    media.push({ ...m, url, thumb: m.kind === 'image' ? url : m.thumb, missing: !blob });
-  }
+  for (const m of media) { const blob = decoded.get(m.id); if (blob) { m.url = URL.createObjectURL(blob); if (m.kind === 'image') m.thumb = m.url; } }
   for (const m of old) if (m.url.startsWith('blob:')) URL.revokeObjectURL(m.url);
-  useStore.setState({
-    media, clips: project.clips.map(makeClip), effects: project.effects,
-    audios: project.audios.map(makeAudio), tracks: project.tracks,
-    anims: projectAnims(project),
-    markers: project.markers ?? [],
-    format: project.format ?? DEFAULT_FORMAT,
-    ...(project.modules ? { modules: mergeModules(project.modules) } : {}),
-    selection: null, selected: [], time: 0, playing: false, loop: null,
-  });
+  useStore.setState(next);
   setAutoEditPart(project.autoEdit, media);
   resetHistory();
   await pruneCaches(ids);

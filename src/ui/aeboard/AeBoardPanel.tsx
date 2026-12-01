@@ -9,7 +9,7 @@ import { setScrubbing } from '../../engine/audio';
 import { songSource, useAutoEditRun, zoneTime } from '../../engine/autoEditApply';
 import { snapActive } from '../snapKey';
 import { openTake, useAutoEdit } from '../../engine/autoEditSettings';
-import { applyZones, editBoard, ensurePrep, loadBoardMusic, setBoardVisible, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, editBoard, ensurePrep, loadBoardMusic, setBoardVisible, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { redo, undo, useHistory } from '../../engine/history';
 import { groupsIn } from '../dockTree';
 import { useDock } from '../Dock';
@@ -20,6 +20,7 @@ import { TimelineFrame } from '../tl/TimelineFrame';
 import { addZone } from '../AeZones';
 import { currentZones } from '../../engine/autoEditApply';
 import { readRowHeights, rowDefaults, ROW_KEY } from './trackLayout';
+import { useTakeScope } from '../takeScope';
 
 type Label = { id: string; name: string; icon: React.ReactNode; roll?: 'cuts' | 'shots' | 'fx' | 'tr' };
 const I = 13;
@@ -29,7 +30,7 @@ const fixedLabels: Label[] = [
   { id: 'cuts', name: '切點', icon: <Scissors size={I} />, roll: 'cuts' },
   { id: 'tr', name: '轉場', icon: <ArrowRightLeft size={I} />, roll: 'tr' },
   { id: 'shots', name: '鏡頭', icon: <Film size={I} />, roll: 'shots' },
-  { id: 'pops', name: '跳出', icon: <Sparkles size={I} /> }, { id: 'speed', name: '變速', icon: <Gauge size={I} /> },
+  { id: 'pops', name: '動畫', icon: <Sparkles size={I} /> }, { id: 'speed', name: '變速', icon: <Gauge size={I} /> },
 ];
 
 /** 編排：自動剪輯分頁左邊的時間軸（選取的東西在「屬性」分頁顯示） */
@@ -38,6 +39,7 @@ export function AeBoardPanel() {
   const { view: data, board, plan, snap, selection, select, setSnap, preparing, error } = useAeBoardEdit();
   const { canUndo, canRedo } = useHistory();
   const take = useAutoEdit((s) => s.lastTake);
+  const takeExists = useAutoEdit((s) => s.takes.some((t) => t.id === s.lastTake?.id));
   const song = useAutoEdit((s) => s.song);
   const rules = useAutoEdit((s) => s.rules);
   const popOn = useAutoEdit((s) => s.popOn), speedOn = useAutoEdit((s) => s.speedOn);
@@ -45,7 +47,14 @@ export function AeBoardPanel() {
   const magnet = useStore((s) => s.snap);
   const modules = useStore((s) => s.modules);
   const run = useAutoEditRun();
-  const time = useStore((s) => s.time), playing = useStore((s) => s.playing);
+  const mainTime = useStore((s) => s.time), playing = useStore((s) => s.playing);
+  const scope = useTakeScope();
+  useEffect(() => {
+    const id = visible && take && takeExists ? take.id : null;
+    useTakeScope.setState((s) => ({ id, time: id !== s.id ? 0 : s.time }));
+    return () => useTakeScope.setState({ id: null });
+  }, [visible, take?.id, takeExists]);
+  const time = scope.id === take?.id ? scope.time : mainTime;
   const clips = useStore((s) => s.clips);
   const [view, setView] = useState<[number, number]>([0, 32]);
   const [width, setWidth] = useState(1);
@@ -61,7 +70,7 @@ export function AeBoardPanel() {
   const source = data ? songSource(useStore.getState(), data.song) : null;
   // 那一版的 0 秒在主時間軸上的位置（指向它的第一塊；沒有就當 0）
   const block = take ? blocksOf(clips, take.id)[0] : undefined;
-  const takeStart = block ? block.start - block.in : 0;
+  const takeStart = scope.id === take?.id ? 0 : block ? block.start - block.in : 0;
   const head = source ? timelineTimeBeat(source, time, takeStart) : 0;
   const changeView = (next: [number, number]) => {
     setView(next);
@@ -122,7 +131,7 @@ export function AeBoardPanel() {
     const st = useAutoEdit.getState();
     const rule = { id: uid(), moduleId: 'fx-shake', on: true, when: 'beat' as const,
       every: 1 as const, levels: [2 as const], chance: 1 };
-    st.set({ rules: [...st.rules, rule], recipe: 'custom', params: { ...st.params, id: 'custom' } });
+    applySettings({ rules: [...st.rules, rule], recipe: 'custom', params: { ...st.params, id: 'custom' } }, 'fx');
     select({ kind: 'track', id: rule.id });
   };
   const setHeight = (id: string, value: number | undefined) => {
@@ -222,8 +231,8 @@ export function AeBoardPanel() {
               onContextMenu={(e) => { if (!rules.some((r) => r.id === row.id)) return; e.preventDefault();
                 openMenu(e.clientX, e.clientY, [{ label: $t('刪除'), action: () => {
                   const st = useAutoEdit.getState();
-                  st.set({ rules: st.rules.filter((r) => r.id !== row.id), recipe: 'custom',
-                    params: { ...st.params, id: 'custom' } }); select(null);
+                  applySettings({ rules: st.rules.filter((r) => r.id !== row.id), recipe: 'custom',
+                    params: { ...st.params, id: 'custom' } }, 'fx'); select(null);
                 } }]); }}>
             <span className="tl-name" title={$t(row.name)}>{row.icon} <span className="aeb-label-name">{$t(row.name)}</span></span>
             {(on !== undefined || row.roll) && <span className="track-btns" onClick={(e) => e.stopPropagation()}>
@@ -240,7 +249,9 @@ export function AeBoardPanel() {
           wheelScroll={useLayout.getState().wheelScroll} playhead={head}
           // 跟主時間軸一樣：播放中點 / 拖尺規照樣繼續播，播放頭對齊到一格；拖曳時播聲音
           onPlayheadChange={(beat) => { if (!source) return;
-            useStore.getState().setTime(snapFrame(beatTimelineTime(source, beat, takeStart))); }}
+            const next = snapFrame(beatTimelineTime(source, beat, takeStart));
+            if (scope.id === take?.id) useTakeScope.getState().setTime(next);
+            else useStore.getState().setTime(next); }}
           onScrub={setScrubbing}
           onMarquee={({ rowId, a, b, additive }) => {
             if (rowId === 'cuts') { if (Math.abs(b - a) < 3 * span / width) { select(null); return; }

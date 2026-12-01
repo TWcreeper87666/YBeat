@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { listenPointerDrag } from '../pointerDrag';
 import { takeById, takeClipAt, toggleTakeLock } from '../../engine/takes';
 import { Lock, Pin } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
@@ -15,11 +16,16 @@ import { lockZone, zoneLocked, zoneSummary } from '../AeZones';
 import { dropSong, openSongRange, revealInAutoEdit } from '../AeSegments';
 import { revealMedia, useDock } from '../Dock';
 import { overlaysForLane } from './trackLayout';
-import { applyZones, editBoard, moveBoardCut, snapBeat, type BoardSelection, type BoardView } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, editBoard, moveBoardCut, snapBeat, type BoardSelection, type BoardView } from '../../engine/aeBoardEdit';
+import { beginHistoryTransaction, endHistoryTransaction } from '../../engine/history';
 import { openMenu, useDrag, useLayout } from '../uiStore';
 import { beatSeconds, beatTimelineTime, pixelBeat, secondsBeat, timelineTimeBeat } from './beatView';
 import { ClipBars } from '../clipBars';
-import { carve, newTrSpan, placeTrBlock, rerollTrBlock, setBoardPops, setLaneSpans, setTrSpans, trBlocks } from './focus';
+import { carve, clearOverlayEdit, newTrSpan, placeTrBlock, rerollTrBlock, setBoardPops, setLaneSpans, setTrSpans, trBlocks } from './focus';
+import { useTakeScope } from '../takeScope';
+
+const boardTime = () => useTakeScope.getState().id ? useTakeScope.getState().time : useStore.getState().time;
+const setBoardTime = (time: number) => useTakeScope.getState().id ? useTakeScope.getState().setTime(time) : useStore.getState().setTime(time);
 
 export interface RowProps {
   data: BoardView; board: AeBoard; plan: EditPlan; view: [number, number]; width: number; snap: number;
@@ -101,8 +107,8 @@ export function BoardRows(p: RowProps) {
   /** 跟主時間軸一樣：選到的東西不含播放頭、或點的是已經選取的 → 播放頭移到它的開頭 */
   const seek = (b0: number, b1: number, already: boolean) => {
     if (!source) return;
-    const st = useStore.getState(), head = timelineTimeBeat(source, st.time, p.takeStart);
-    if (already || head < b0 - 1e-6 || head >= b1) st.setTime(snapFrame(beatTimelineTime(source, b0, p.takeStart)));
+    const head = timelineTimeBeat(source, boardTime(), p.takeStart);
+    if (already || head < b0 - 1e-6 || head >= b1) setBoardTime(snapFrame(beatTimelineTime(source, b0, p.takeStart)));
   };
   const isSel = (kind: string, b0: number, lane?: number) => selection?.kind === kind && 'beats' in selection &&
     selection.beats[0] === b0 && (lane === undefined || selection.lane === lane);
@@ -163,13 +169,12 @@ export function BoardRows(p: RowProps) {
     };
     const move = (ev: PointerEvent) => { last.current = { clientX: ev.clientX, clientY: ev.clientY, altKey: ev.altKey }; run(last.current); };
     const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
       dragging.current = null; last.current = null;
       setSnapAt(null);
       onUp(ev, beatAt(ev.clientX), moved);
     };
     dragging.current = run;
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    listenPointerDrag({ onMove: move, onEnd: up });
     return beatAt(e.clientX);
   };
   /**
@@ -180,7 +185,7 @@ export function BoardRows(p: RowProps) {
     if (!snapActive()) return 0;
     const g = p.snap || 1, { view: v, width: w } = live.current;
     const tol = 8 * (v[1] - v[0]) / Math.max(1, w);
-    const head = source ? timelineTimeBeat(source, useStore.getState().time, p.takeStart) : null;
+    const head = source ? timelineTimeBeat(source, boardTime(), p.takeStart) : null;
     const pts = [0, n, ...board.cuts.map((c) => c.b).filter((b) => b !== self), ...edges, ...(head === null || !useHead ? [] : [head])];
     let best: number | null = null, dist = tol, hit: number | null = null;
     for (const b of vals) for (const q of pts) {
@@ -253,10 +258,10 @@ export function BoardRows(p: RowProps) {
       const [a, z] = calc(ev, beat);
       if (Math.abs(a - b0) <= 1e-6 && Math.abs(z - b1) <= 1e-6) return;
       // 跟主時間軸一樣：播放頭在拖的方塊裡面 → 跟著一起移
-      const head = source ? timelineTimeBeat(source, useStore.getState().time, p.takeStart) : null;
+      const head = source ? timelineTimeBeat(source, boardTime(), p.takeStart) : null;
       commit(a, z);
       if (mode === 'move' && source && head !== null && head >= b0 && head < b1) {
-        useStore.getState().setTime(snapFrame(beatTimelineTime(source, head + a - b0, p.takeStart)));
+        setBoardTime(snapFrame(beatTimelineTime(source, head + a - b0, p.takeStart)));
       }
     }) - (mode === 'r' ? b1 : b0);
   };
@@ -265,6 +270,7 @@ export function BoardRows(p: RowProps) {
   const trList = trBlocks();
   /** 拖能量曲線的點：上下 = 強弱，左右 = 位置（頭尾兩個點只能上下） */
   const dragPoint = (i: number, start: typeof shape.points, startY: number, left: number) => {
+    beginHistoryTransaction();
     const original = start.map((v) => ({ ...v }));
     const run = (ev: Pt) => {
       const points = original.map((v) => ({ ...v }));
@@ -275,11 +281,11 @@ export function BoardRows(p: RowProps) {
     };
     const move = (ev: PointerEvent) => { last.current = { clientX: ev.clientX, clientY: ev.clientY, altKey: ev.altKey }; run(last.current); };
     const up = () => {
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
       dragging.current = null; last.current = null;
+      void applySettings({}, 'fresh').then(() => endHistoryTransaction(true));
     };
     dragging.current = run;
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    listenPointerDrag({ onMove: move, onEnd: up });
   };
   const contents = <>
     <div />
@@ -311,8 +317,8 @@ export function BoardRows(p: RowProps) {
         e.preventDefault();
         const fraction = Math.max(.01, Math.min(.99, at(e.clientX, e.currentTarget) / n));
         const points = [...shape.points, { x: fraction, y: 0 }].sort((a, b) => a.x - b.x);
-        useAutoEdit.getState().set({ shape: { ...shape, points } });
         dragPoint(points.findIndex((v) => v.x === fraction), points, e.clientY, e.currentTarget.getBoundingClientRect().left);
+        useAutoEdit.getState().set({ shape: { ...shape, points } });
       }} onContextMenu={(e) => e.preventDefault()}>
       <svg viewBox={`0 0 ${width} 100`} preserveAspectRatio="none">
         <path className="base" d={(data.music?.energy ?? []).map((v, i) => `${i ? 'L' : 'M'}${x(i + .5)},${(1 - v) * 100}`).join('')} />
@@ -325,7 +331,7 @@ export function BoardRows(p: RowProps) {
           onPointerDown={(e) => {
             if (e.button === 2 && i > 0 && i < shape.points.length - 1) {
               e.preventDefault(); e.stopPropagation();
-              useAutoEdit.getState().set({ shape: { ...shape, points: shape.points.filter((_, j) => j !== i) } });
+              applySettings({ shape: { ...shape, points: shape.points.filter((_, j) => j !== i) } }, 'fresh');
               return;
             }
             if (e.button !== 0) return;
@@ -411,6 +417,7 @@ export function BoardRows(p: RowProps) {
           ]); }}>
           {cuts.map((v) => <i key={v.b0} className="fx-trig" style={{ left: x(v.b0) - x(s0) }} />)}
           <span className="aeb-edge" onPointerDown={(e) => dragBlock(e, key, t.b0, t.b1, 'l', lo, hi, commit, edges)} />
+          {!t.auto && <Pin size={10} className="link-ico" />}
           <span>{label}{t.ids.length && (t.rate ?? 1) < 1 ? ` · ${Math.round((t.rate ?? 1) * 100)}%` : ''}</span>
           <span className="aeb-edge end" onPointerDown={(e) => dragBlock(e, key, t.b0, t.b1, 'r', lo, hi, commit, edges)} /></div>;
       })}
@@ -479,8 +486,10 @@ export function BoardRows(p: RowProps) {
               const variant = pool[Math.floor(Math.random() * pool.length)];
               // 長度照種類（飛入 2 拍、其他 4 拍），揭露點（結尾）不動
               const b0 = Math.max(0, pop.b1 - (variant === 'fly' ? 2 : 4));
-              setPops(plan.pops.map((x) => x === pop ? { ...x, variant, b0, ...(variant === 'fly' ? { side: x.side ?? 1 } : {}) } : x), [b0]);
+              setPops(plan.pops.map((x) => x === pop ? { ...x, variant, b0, edit: undefined, ...(variant === 'fly' ? { side: x.side ?? 1 } : {}) } : x), [b0]);
             } },
+            // 屬性面板改過的內容拿掉，照範本重新產生
+            { label: $t('重設'), disabled: !pop.edit, action: () => setPops(plan.pops.map((x) => x === pop ? { ...x, edit: undefined } : x)) },
             { label: $t('刪除'), action: () => setPops(plan.pops.filter((x) => x !== pop)) },
             { label: $t('改回自動'), disabled: !board.pops, action: () => setPops(undefined) },
           ]); }}>
@@ -515,7 +524,7 @@ export function BoardRows(p: RowProps) {
           const lo = 0, hi = n, edges = list.filter((o) => o !== overlay).flatMap((o) => [o.b0, o.b1]);
           // 蓋到同一層的其他方塊：切掉 / 拿掉（跟主時間軸的覆蓋一樣）
           const commit = (b0: number, b1: number) => {
-            setSpans(rule.id, [...carve(list.filter((o) => o !== overlay).map((o): [number, number] => [o.b0, o.b1]), b0, b1), [b0, b1]]);
+            setSpans(rule.id, [...carve(list.filter((o) => o !== overlay).map((o): [number, number] => [o.b0, o.b1]), b0, b1), [b0, b1]], { from: overlay.b0, to: b0 });
             p.select({ kind: 'overlay', beats: [b0], lane });
           };
           const look = dragLook(key, `ov:${lane}:`, d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1);
@@ -524,13 +533,15 @@ export function BoardRows(p: RowProps) {
             style={{ ...box(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1), ...look.style }} data-narrow={narrow(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1) || undefined}
             onPointerDown={(e) => { grab(e, { kind: 'overlay', beats: [overlay.b0], lane }, overlay.b0, overlay.b1); dragBlock(e, key, overlay.b0, overlay.b1, 'move', lo, hi, commit, edges); }}
             onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'overlay', beats: [overlay.b0], lane }); openMenu(e.clientX, e.clientY, [
+              { label: $t('重設'), disabled: !overlay.edit, action: () => clearOverlayEdit(rule.id, overlay.b0) },
               { label: $t('刪除'), action: () => setSpans(rule.id, list.filter((o) => o !== overlay).map((o): [number, number] => [o.b0, o.b1])) },
               { label: $t('改回自動'), disabled: !edited, action: () => setSpans(rule.id, undefined) },
             ]); }}>
             {/* 拖曳中線不跟著動：照拖到的範圍重算觸發點 */}
-            {overlayMarks({ ...overlay, b0: d?.b0 ?? overlay.b0, b1: d?.b1 ?? overlay.b1 }).map((b) => <i key={b} className="fx-trig" style={{ left: x(b) - x(d?.b0 ?? overlay.b0) }} />)}
+            {overlayMarks({ ...overlay, ...(overlay.edit ? { trigger: overlay.edit.trigger as PlanOverlay['trigger'], everyBeat: undefined } : {}),
+              b0: d?.b0 ?? overlay.b0, b1: d?.b1 ?? overlay.b1 }).map((b) => <i key={b} className="fx-trig" style={{ left: x(b) - x(d?.b0 ?? overlay.b0) }} />)}
             <span className="aeb-edge" onPointerDown={(e) => dragBlock(e, key, overlay.b0, overlay.b1, 'l', lo, hi, commit, edges)} />
-            <span>{displayName(nameOf(overlay.moduleId))}</span>
+            <span>{displayName(overlay.edit?.name ?? nameOf(overlay.edit?.moduleId ?? overlay.moduleId))}</span>
             <span className="aeb-edge end" onPointerDown={(e) => dragBlock(e, key, overlay.b0, overlay.b1, 'r', lo, hi, commit, edges)} /></div>;
         })}
       </div>;

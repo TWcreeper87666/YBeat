@@ -2,6 +2,7 @@
  * 選範圍的視窗（共用）：自動剪輯加入影片片段、選歌的範圍（音訊：範圍條畫波形）、錄製分頁後挑要留的段落。
  */
 import React, { useEffect, useRef, useState } from 'react';
+import { listenPointerDrag } from './pointerDrag';
 import { Pause, Play } from 'lucide-react';
 import { $t } from '../i18n';
 import { useStore, type Media } from '../store';
@@ -296,8 +297,6 @@ export function RangePicker({ m, init, others = [], editing, outsideClose = true
     };
     const up = () => {
       scrubbing.current = false;
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       if (onHead && !moved) {
         const r = cur.current, x = t;
         const next = Math.abs(x - r.a) <= Math.abs(x - r.b) ? clampIn(x, r) : clampOut(x, r);
@@ -308,8 +307,7 @@ export function RangePicker({ m, init, others = [], editing, outsideClose = true
       // 拖之前在播：放開接著播
       if (wasPlaying) toggle();
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    listenPointerDrag({ onMove: move, onEnd: up });
   };
   /** 時間點 → 範圍條上的位置；pw = 長度 → 寬度（跟著縮放） */
   const pc = (x: number) => `${((x - view[0]) / span) * 100}%`;
@@ -461,12 +459,9 @@ function CropBox({ crop, set, k, onStart, onClick }: { crop: Crop; set: (c: Crop
       set(k ? lockRatio(c0, l, r, t, b, edge, k) : { x: l, y: t, w: r - l, h: b - t });
     };
     const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
       if (!moved && !edge) onClick();
     };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    listenPointerDrag({ onMove: move, onEnd: up });
   };
   const pc = (v: number) => `${v * 100}%`;
   const rect = { left: pc(crop.x), top: pc(crop.y), width: pc(crop.w), height: pc(crop.h) };

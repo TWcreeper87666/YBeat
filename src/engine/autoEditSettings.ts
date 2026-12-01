@@ -2,10 +2,10 @@
 import { registerTakes } from './takes';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { RECIPES, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
+import { RECIPES, type BoardOverlay, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
-import { uid, type AnimItem, type AudioClip, type Clip, type FxItem, type Media, type useStore } from '../store';
+import { registerAutoEditRelink, uid, type AnimItem, type AudioClip, type Clip, type FxItem, type Media, type useStore } from '../store';
 import type { Tracks } from './tracks';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
@@ -115,7 +115,7 @@ export interface AeBoard {
   /** 排過的跳出（有 = 只用這些；「重抽」保留，「全部重抽」清掉） */
   pops?: PlanPop[];
   /** 改過的特效層（rule = 特效層 id；spans = 拍號範圍）：那一層只用這些 */
-  overlays?: { rule: string; spans: [number, number][] }[];
+  overlays?: BoardOverlay[];
   /** 轉場區塊（拍號範圍、用哪些轉場、頻率、長度；「重抽」保留） */
   trSpans?: TrSpan[];
 }
@@ -226,8 +226,9 @@ const PERSISTED = [
   'popOn', 'popVariants', 'popsPer32', 'popText', 'speedOn', 'speedVariants', 'speedsPer32', 'speedIntensity', 'speedEvery', 'speedBoost',
   'analyze', 'director', 'directorNote', 'myStyles',
 ] as const satisfies readonly (keyof AutoEditSettings)[];
+const STYLE_DEFAULT_KEYS = PERSISTED.filter((k) => k !== 'myStyles' && k !== 'analyze' && k !== 'director' && k !== 'directorNote');
 
-export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSettings>): void; reset(): void }>()(
+export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSettings>): void; reset(): void; resetStyle(): void }>()(
   persist(
     (set) => ({
       ...DEFAULTS(),
@@ -239,6 +240,7 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
         return { ...p, song: { ...p.song, board: undefined, plan: undefined } };
       }),
       reset: () => set(DEFAULTS()),
+      resetStyle: () => set(Object.fromEntries(STYLE_DEFAULT_KEYS.map((k) => [k, DEFAULTS()[k]])) as Partial<AutoEditSettings>),
     }),
     {
       name: 'ybeat-autoedit',
@@ -249,6 +251,32 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
 
 
 registerTakes(() => useAutoEdit.getState().takes, (takes) => useAutoEdit.setState({ takes }));
+
+const relinkFootageId = (id: string, oldId: string, newId: string) => id === oldId ? newId : id.startsWith(`${oldId}@`) ? `${newId}${id.slice(oldId.length)}` : id;
+const relinkSong = (song: AeSong | null | undefined, oldId: string, newId: string): AeSong | null | undefined => song && ({ ...song,
+  mediaId: song.mediaId === oldId ? newId : song.mediaId,
+  board: song.board && { ...song.board,
+    shots: song.board.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),
+    pops: song.board.pops?.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId), revealMediaId: x.revealMediaId ? relinkFootageId(x.revealMediaId, oldId, newId) : x.revealMediaId })),
+  },
+  plan: song.plan && { ...song.plan,
+    shots: song.plan.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),
+    pops: song.plan.pops.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId), revealMediaId: x.revealMediaId ? relinkFootageId(x.revealMediaId, oldId, newId) : x.revealMediaId })),
+  },
+});
+registerAutoEditRelink((oldId, newId) => {
+  const ae = useAutoEdit.getState();
+  useAutoEdit.setState({
+    segs: ae.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g),
+    song: relinkSong(ae.song, oldId, newId) ?? null,
+    takes: ae.takes.map((t) => ({ ...t,
+      clips: t.clips.map((c) => c.mediaId === oldId ? { ...c, mediaId: newId } : c),
+      audios: t.audios.map((a) => a.mediaId === oldId ? { ...a, mediaId: newId } : a),
+      anims: t.anims.map((a) => ({ ...a, slots: a.slots.map((sl) => sl.mediaId === oldId ? { ...sl, mediaId: newId } : sl) })),
+      song: relinkSong(t.song, oldId, newId) ?? undefined,
+    })),
+  });
+});
 
 // 正在編輯的那一版：歌 / 編排 / 風格改了就記到那一版（切到別版、載入專案時不算）
 useAutoEdit.subscribe((s, p) => {
@@ -274,7 +302,7 @@ export function openTake(id: string) {
 trackHistory(
   'autoEdit',
   useAutoEdit,
-  ({ analysis: _a, direction: _d, director: _dr, set: _s, reset: _r, ...rest }) => rest as Record<string, unknown>,
+  ({ analysis: _a, direction: _d, director: _dr, set: _s, reset: _r, resetStyle: _rs, ...rest }) => rest as Record<string, unknown>,
   (v) => useAutoEdit.setState(v as Partial<AutoEditSettings>),
 );
 

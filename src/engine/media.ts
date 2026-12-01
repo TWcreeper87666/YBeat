@@ -1,16 +1,12 @@
-import { dropMatte } from './matte';
-import { dropFaces } from './face';
-import { dropMediaAnalysis } from './analysisStore';
-import { useAutoEdit } from './autoEditSettings';
+import { useAutoEdit, type AeSong } from './autoEditSettings';
 import { allTakes } from './takes';
-import { dropBoxTracks } from './boxTrack';
-import { dropBeats } from './beatAnalysis';
 import { colorBlob } from './colorBlob';
 import { $t } from '../i18n';
-import { uid, usedMediaIds, useStore, type Media } from '../store';
+import { uid, usedMediaIds, useStore, type AnimItem, type Media } from '../store';
 import { PEAKS_PER_SEC, computePeaks, getAudioBuffer } from './audio';
-import { deleteMediaBlob, saveMediaBlob } from './project';
+import { saveMediaBlob } from './project';
 import { detachedMedia, detachedMediaOrder } from './detachedMedia';
+import { beginHistoryTransaction, endHistoryTransaction, isApplyingHistory } from './history';
 import { setBusy, toast } from '../ui/uiStore';
 
 function once(el: HTMLElement, ev: string) {
@@ -31,23 +27,28 @@ async function audioInfo(url: string, size: number) {
 
 export async function importFile(file: Blob, name: string): Promise<Media | null> {
   const url = URL.createObjectURL(file);
+  let video: HTMLVideoElement | null = null;
+  let keepUrl = false;
+  try {
   const type = file.type;
   if (type.startsWith('image/')) {
     const img = new Image();
     img.src = url;
     await img.decode();
+    keepUrl = true;
     return { id: uid(), name, kind: 'image', url, width: img.naturalWidth, height: img.naturalHeight, duration: 3600, thumb: url, hasAudio: false };
   }
   if (type.startsWith('audio/')) {
-    const info = await audioInfo(url, 0);
+    const info = await audioInfo(url, file.size);
     if (!info.hasAudio || !info.duration) {
-      URL.revokeObjectURL(url);
       throw new Error($t('無法解碼音訊'));
     }
+    keepUrl = true;
     return { id: uid(), name, kind: 'audio', url, width: 0, height: 0, duration: info.duration, thumb: '', hasAudio: true, peaks: info.peaks, peaksPerSec: info.peaksPerSec };
   }
   if (type.startsWith('video/')) {
     const v = document.createElement('video');
+    video = v;
     v.muted = true;
     v.preload = 'auto';
     v.src = url;
@@ -87,6 +88,7 @@ export async function importFile(file: Blob, name: string): Promise<Media | null
       await grab(best.t);
     }
     const info = await audioInfo(url, file.size);
+    keepUrl = true;
     return {
       id: uid(), name, kind: 'video', url,
       width: v.videoWidth, height: v.videoHeight, duration: v.duration,
@@ -94,8 +96,11 @@ export async function importFile(file: Blob, name: string): Promise<Media | null
       hasAudio: info.hasAudio, peaks: info.peaks, peaksPerSec: info.peaksPerSec,
     };
   }
-  URL.revokeObjectURL(url);
   return null;
+  } finally {
+    if (video) { video.removeAttribute('src'); video.load(); }
+    if (!keepUrl) URL.revokeObjectURL(url);
+  }
 }
 
 /** 匯入並存進專案（IndexedDB） */
@@ -187,28 +192,53 @@ export async function colorMedia(hex: string): Promise<Media | null> {
   return out;
 }
 
-/** 從素材庫移除：沒被使用就直接刪；被使用就變成「遺失」狀態，片段保留 */
+/** 從素材庫移除：各版本的引用一定清掉（用到的鏡頭重排）；主時間軸還在用就變成「遺失」，片段保留 */
 export function removeMedia(id: string, quiet = false) {
   const s = useStore.getState();
   const m = s.media.find((x) => x.id === id);
   if (!m) return;
-  const used = usedMediaIds(s, allTakes()).has(id);
-  if (m.url) URL.revokeObjectURL(m.url);
-  deleteMediaBlob(id);
-  dropMatte(id);
-  dropFaces(id);
-  dropMediaAnalysis(id);
-  // 自動剪輯清單裡這個素材的片段一起拿掉
+  if (!usedMediaIds(s).has(id)) { removeMediaEverywhere([id]); return; }
+  beginHistoryTransaction();
+  const done = dropMediaFromTakes(new Set([id]));
+  useStore.setState({ media: useStore.getState().media.map((x) => (x.id === id ? { ...x, url: '', thumb: x.kind === 'image' ? '' : x.thumb, missing: true } : x)) });
+  if (done) void done.finally(() => endHistoryTransaction(true)); else endHistoryTransaction(true);
+  if (!quiet) toast($t('「{0}」已移除，使用中的片段標記為遺失', m.name));
+}
+
+/** 動畫用到的素材：動畫和位置都保留，素材標成遺失（預覽畫示範圖） */
+const animMediaIds = (anims: readonly AnimItem[], ids: Set<string>, out: Set<string>) => {
+  for (const a of anims) for (const sl of a.slots) if (sl.mediaId && ids.has(sl.mediaId)) out.add(sl.mediaId);
+};
+function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
   const ae = useAutoEdit.getState();
-  if (ae.segs.some((g) => g.mediaId === id)) useAutoEdit.setState({ segs: ae.segs.filter((g) => g.mediaId !== id) });
-  dropBoxTracks(id);
-  dropBeats(id);
-  if (used) {
-    useStore.setState({ media: s.media.map((x) => (x.id === id ? { ...x, url: '', thumb: x.kind === 'image' ? '' : x.thumb, missing: true } : x)) });
-    if (!quiet) toast($t('「{0}」已移除，使用中的片段標記為遺失', m.name));
-  } else {
-    useStore.setState({ media: s.media.filter((x) => x.id !== id) });
-  }
+  const active = ae.takes.find((t) => t.id === ae.lastTake?.id);
+  const replan = !!active && !(active.song && ids.has(active.song.mediaId)) && (active.clips.some((c) => ids.has(c.mediaId))
+    || active.anims.some((a) => a.slots.some((sl) => !!sl.mediaId && ids.has(sl.mediaId))));
+  if (ae.takes.some((t) => t.song && ids.has(t.song.mediaId))) toast($t('音樂素材已移除，版本仍保留'));
+  const cleanSong = (song: AeSong | null): AeSong | null => song && ({ ...song,
+    board: song.board && { ...song.board,
+      shots: song.board.shots.filter((s) => !ids.has(s.mediaId)),
+      pops: song.board.pops?.filter((p) => !ids.has(p.mediaId) && (!p.revealMediaId || !ids.has(p.revealMediaId))),
+    },
+    plan: song.plan && { ...song.plan,
+      shots: song.plan.shots.filter((s) => !ids.has(s.mediaId)),
+      pops: song.plan.pops.filter((p) => !ids.has(p.mediaId) && (!p.revealMediaId || !ids.has(p.revealMediaId))),
+    },
+  });
+  const takes = ae.takes.map((t) => ({ ...t,
+    clips: t.clips.filter((c) => !ids.has(c.mediaId)),
+    audios: t.audios.filter((a) => !ids.has(a.mediaId)),
+    song: cleanSong(t.song ?? null) ?? undefined,
+  }));
+  useAutoEdit.getState().set({ takes, segs: ae.segs.filter((g) => !ids.has(g.mediaId)),
+    song: ae.song && ids.has(ae.song.mediaId) ? null : cleanSong(ae.song) });
+  // 正在編輯的那一版：空出來的鏡頭換別的素材（素材庫先更新，等重新準備完再重排）
+  if (!replan) return null;
+  return new Promise<void>((resolve) => setTimeout(resolve)).then(() => import('./aeBoardEdit')).then(async ({ editBoard, ensurePrep, useAeBoardEdit }) => {
+    await ensurePrep();
+    const board = useAeBoardEdit.getState().board;
+    if (board) await editBoard(board);
+  }).catch(() => {});
 }
 
 /** 從素材庫與時間軸一起移除。保留 Blob 直到復原紀錄失效，Ctrl+Z 可還原。 */
@@ -217,15 +247,21 @@ export function removeMediaEverywhere(ids: string[]): boolean {
   const removing = new Set(ids);
   if (s.clips.some((c) => removing.has(c.mediaId) && s.tracks.video[c.track]?.locked)
     || s.audios.some((a) => removing.has(a.mediaId) && s.tracks.audio[a.track]?.locked)) return false;
+  beginHistoryTransaction();
+  const done = dropMediaFromTakes(removing);
   const clips = s.clips.filter((c) => !removing.has(c.mediaId));
   const audios = s.audios.filter((a) => !removing.has(a.mediaId));
-  s.media.forEach((m, i) => { if (removing.has(m.id)) { detachedMedia.set(m.id, m); detachedMediaOrder.set(m.id, i); } });
-  const idsLeft = new Set([...clips.map((c) => c.id), ...audios.map((a) => a.id), ...s.effects.map((e) => e.id)]);
+  const inAnim = new Set<string>();
+  animMediaIds(s.anims, removing, inAnim);
+  for (const t of useAutoEdit.getState().takes) animMediaIds(t.anims, removing, inAnim);
+  s.media.forEach((m, i) => { if (removing.has(m.id) && !inAnim.has(m.id)) { detachedMedia.set(m.id, m); detachedMediaOrder.set(m.id, i); } });
+  const idsLeft = new Set([...clips.map((c) => c.id), ...audios.map((a) => a.id), ...s.anims.map((a) => a.id), ...s.effects.map((e) => e.id)]);
   useStore.setState({
-    media: s.media.filter((m) => !removing.has(m.id)), clips, audios,
+    media: s.media.flatMap((m) => !removing.has(m.id) ? [m] : inAnim.has(m.id) ? [{ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: true }] : []), clips, audios,
     selected: s.selected.filter((k) => idsLeft.has(k.slice(k.indexOf(':') + 1))),
     selection: s.selection && 'id' in s.selection && !idsLeft.has(s.selection.id) && s.selection.type !== 'module' ? null : s.selection,
   });
+  if (done) void done.finally(() => endHistoryTransaction(true)); else endHistoryTransaction(true);
   return true;
 }
 
@@ -236,7 +272,7 @@ useStore.subscribe((s, prev) => {
   const before = usedMediaIds(prev, takes);
   const after = usedMediaIds(s, takes);
   const gone = s.media.filter((m) => (m.missing || m.color) && before.has(m.id) && !after.has(m.id));
-  const back = [...after].filter((id) => !s.media.some((m) => m.id === id) && detachedMedia.has(id)).map((id) => detachedMedia.get(id)!);
+  const back = isApplyingHistory() ? [...after].filter((id) => !s.media.some((m) => m.id === id) && detachedMedia.has(id)).map((id) => detachedMedia.get(id)!) : [];
   if (!gone.length && !back.length) return;
   for (const m of gone) { detachedMedia.set(m.id, m); detachedMediaOrder.set(m.id, s.media.findIndex((x) => x.id === m.id)); }
   const media = s.media.filter((m) => !gone.some((g) => g.id === m.id));

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
 import { audioBufferPeak, fadeGain, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
 import { audioLocalTime, audioSourceEnd, audioSourceTime } from '../engine/audioFx';
@@ -403,16 +404,7 @@ export function AudioWave({ id }: { id: string }) {
     setPv(clampV([p[0] + d, p[1] + d]));
   };
   const listen = (el: HTMLElement, pointerId: number, move: (ev: PointerEvent) => void, done?: () => void) => {
-    el.setPointerCapture(pointerId);
-    const up = () => {
-      done?.();
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
-    };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+    listenPointerDrag({ target: el, pointerId, onMove: move, onEnd: () => done?.() });
   };
   const edgeOf = (index: number, x: number): 'left' | 'right' | null => {
     if (index < 0) return null;

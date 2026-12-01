@@ -2,6 +2,8 @@
  * 動畫：素材庫分頁（內建範本 + 我的動畫）與屬性面板。
  * 動畫的關鍵影格以「拍」為單位；屬性面板的曲線編輯器用秒，這裡換算。
  */
+import { animById, animOffset, updateAnimById } from '../engine/itemSource';
+import { useAutoEdit } from '../engine/autoEditSettings';
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, Crop as CropIcon, Eye, EyeOff, Play, Save, Scissors, Sparkles, Trash2, X } from 'lucide-react';
@@ -137,10 +139,10 @@ const parseAfx = (ch: string) => {
   return { layerId, fxId, param: rest.join(':') };
 };
 const findFx = (animId: string, layerId: string, fxId: string) =>
-  useStore.getState().anims.find((x) => x.id === animId)?.layers.find((l) => l.id === layerId)?.effects?.find((f) => f.id === fxId);
+  animById(animId)?.layers.find((l) => l.id === layerId)?.effects?.find((f) => f.id === fxId);
 function patchLayerFx(animId: string, layerId: string, fn: (list: LayerFx[]) => LayerFx[]) {
-  const a = useStore.getState().anims.find((x) => x.id === animId);
-  if (a) useStore.getState().updateAnim(animId, { layers: a.layers.map((l) => (l.id === layerId ? { ...l, effects: fn(l.effects ?? []) } : l)) });
+  const a = animById(animId);
+  if (a) updateAnimById(animId, { layers: a.layers.map((l) => (l.id === layerId ? { ...l, effects: fn(l.effects ?? []) } : l)) });
 }
 const updateFx = (animId: string, layerId: string, fxId: string, p: Partial<LayerFx>) =>
   patchLayerFx(animId, layerId, (list) => list.map((f) => (f.id === fxId ? { ...f, ...p } : f)));
@@ -170,15 +172,15 @@ const toSec = (a: AnimItem, list: Keyframe[]) => list.map((k) => ({ ...k, t: ani
 const toBeat = (a: AnimItem, list: Keyframe[]) => sortKeys(list.map((k) => ({ ...k, t: animBeatAt(a, k.t) })));
 
 function animHost(id: string): Host | null {
-  const a = useStore.getState().anims.find((x) => x.id === id);
+  const a = animById(id);
   if (!a) return null;
   const patchLayer = (layerId: string, fn: (l: AnimLayer) => AnimLayer) => {
-    const cur = useStore.getState().anims.find((x) => x.id === id);
-    if (cur) useStore.getState().updateAnim(id, { layers: cur.layers.map((l) => (l.id === layerId ? fn(l) : l)) });
+    const cur = animById(id);
+    if (cur) updateAnimById(id, { layers: cur.layers.map((l) => (l.id === layerId ? fn(l) : l)) });
   };
   return {
     owner: `anim:${id}`,
-    start: a.start,
+    start: a.start + animOffset(id),
     duration: a.duration,
     setKeys(ch, list, base) {
       const fx = parseAfx(ch);
@@ -192,23 +194,23 @@ function animHost(id: string): Host | null {
       }
       const wm = maskOfCh(ch);
       if (wm) {
-        const cur = useStore.getState().anims.find((x) => x.id === id);
+        const cur = animById(id);
         if (!cur) return;
         const old = wm.get(cur);
         const keys = { ...old?.keys };
         if (list?.length) keys[wm.prop] = toBeat(cur, list);
         else delete keys[wm.prop];
         const mask = { ...DEFAULT_MASK, ...old?.mask, ...(!list?.length && base !== undefined ? { [wm.prop.slice(5)]: base } : {}) };
-        return useStore.getState().updateAnim(id, wm.put(cur, { mask, ...(Object.keys(keys).length ? { keys } : {}) }));
+        return updateAnimById(id, wm.put(cur, { mask, ...(Object.keys(keys).length ? { keys } : {}) }));
       }
       const { layerId, prop } = parseCh(ch);
-      const cur = useStore.getState().anims.find((x) => x.id === id);
+      const cur = animById(id);
       if (!cur) return;
       if (layerId === 'all') {
         const keys = { ...cur.keys };
         if (list?.length) keys[prop] = toBeat(cur, list);
         else delete keys[prop];
-        return useStore.getState().updateAnim(id, { keys,
+        return updateAnimById(id, { keys,
           ...(!list?.length && base !== undefined ? { transform: { ...DEF, ...cur.transform, [prop]: base } } : {}) });
       }
       patchLayer(layerId, (l) => {
@@ -226,15 +228,15 @@ function animHost(id: string): Host | null {
       }
       const wm = maskOfCh(ch);
       if (wm) {
-        const cur = useStore.getState().anims.find((x) => x.id === id);
+        const cur = animById(id);
         const old = cur && wm.get(cur);
-        if (cur) useStore.getState().updateAnim(id, wm.put(cur, { ...old, mask: { ...DEFAULT_MASK, ...old?.mask, [wm.prop.slice(5)]: v } }));
+        if (cur) updateAnimById(id, wm.put(cur, { ...old, mask: { ...DEFAULT_MASK, ...old?.mask, [wm.prop.slice(5)]: v } }));
         return;
       }
       const { layerId, prop } = parseCh(ch);
       if (layerId === 'all') {
-        const cur = useStore.getState().anims.find((x) => x.id === id);
-        if (cur) useStore.getState().updateAnim(id, { transform: { ...DEF, ...cur.transform, [prop]: v } });
+        const cur = animById(id);
+        if (cur) updateAnimById(id, { transform: { ...DEF, ...cur.transform, [prop]: v } });
         return;
       }
       patchLayer(layerId, (l) => ({ ...l, base: { ...l.base, [prop]: v } }));
@@ -246,7 +248,7 @@ function animHost(id: string): Host | null {
 registerHostKind('anim', {
   host: animHost,
   keys(id, ch) {
-    const a = useStore.getState().anims.find((x) => x.id === id);
+    const a = animById(id);
     if (!a) return [];
     const fx = parseAfx(ch);
     if (fx) return findFx(id, fx.layerId, fx.fxId)?.keys?.[fx.param] ?? [];
@@ -257,7 +259,7 @@ registerHostKind('anim', {
     return toSec(a, a.layers.find((l) => l.id === layerId)?.keys[prop] ?? []);
   },
   all(id) {
-    const a = useStore.getState().anims.find((x) => x.id === id);
+    const a = animById(id);
     return [
       ...Object.entries(a?.keys ?? {}).flatMap(([prop, list]) => (list ?? []).map((k) => ({ ch: allCh(prop as AnimProp), id: k.id }))),
       ...Object.entries(a?.mask?.keys ?? {}).flatMap(([k, list]) => list.map((x) => ({ ch: animMaskCh(k), id: x.id }))),
@@ -275,8 +277,8 @@ function SlotRow({ a, slot, name }: { a: AnimItem; slot: AnimSlot; name: string 
   const m = useStore((s) => (slot.mediaId ? s.media.find((x) => x.id === slot.mediaId) : undefined));
   const over = useDrag((x) => x.drag?.target?.kind === 'animSlot' && x.drag.target.animId === a.id && x.drag.target.slotId === slot.id);
   const ok = mediaUsable(m);
-  // 還沒放圖：縮圖顯示預覽用的示範圖（淡一點）
-  const ph = slot.mediaId ? null : placeholderFor(a, slot.id);
+  // 還沒放圖 / 素材遺失：縮圖顯示預覽用的示範圖（淡一點）
+  const ph = ok ? null : placeholderFor(a, slot.id);
   const set = (p: Partial<AnimSlot>) => patchAnimSlot(a.id, slot.id, p);
   // 「選擇素材」視窗是這一列打開的：標起來
   const pickRef = useRef<HTMLButtonElement>(null);
@@ -367,8 +369,8 @@ function animMaskBlock(a: AnimItem, local: number, chOf: (c: string) => string, 
     const m = ref.get(x);
     return { moduleId: CLIP_MASK_ID, params: {}, mask: m?.mask, keys: Object.fromEntries(Object.entries(m?.keys ?? {}).map(([k, l]) => [k, toSec(x, l)])) };
   };
-  const fresh = () => useStore.getState().anims.find((x) => x.id === a.id);
-  const clear = () => { const cur = fresh(); if (cur) useStore.getState().updateAnim(a.id, ref.put(cur, undefined)); };
+  const fresh = () => animById(a.id);
+  const clear = () => { const cur = fresh(); if (cur) updateAnimById(a.id, ref.put(cur, undefined)); };
   const update = (p: Partial<FxLike>) => {
     const cur = fresh();
     if (!cur) return;
@@ -377,11 +379,13 @@ function animMaskBlock(a: AnimItem, local: number, chOf: (c: string) => string, 
     const keys = p.keys
       ? Object.fromEntries(Object.entries(p.keys).filter(([k]) => k.startsWith('mask.')).map(([k, l]) => [k, toBeat(cur, l)]))
       : old?.keys;
-    useStore.getState().updateAnim(a.id, ref.put(cur, { mask: p.mask ?? old?.mask ?? DEFAULT_MASK, ...(keys && Object.keys(keys).length ? { keys } : {}) }));
+    updateAnimById(a.id, ref.put(cur, { mask: p.mask ?? old?.mask ?? DEFAULT_MASK, ...(keys && Object.keys(keys).length ? { keys } : {}) }));
   };
+  // 自動剪輯那一版裡的動畫是巢狀畫的，預覽上的座標對不上：不提供在預覽中編輯 / 繪製（數值照樣可以改）
+  const nested = animOffset(a.id) !== 0 || !useStore.getState().anims.some((x) => x.id === a.id);
   const { rows, chs } = maskBlock(asFx(a), local, update, {
     fresh: () => { const x = fresh(); return x && asFx(x); },
-    editKey: key, drawKey: key, ch: chOf,
+    ...(nested ? {} : { editKey: key, drawKey: key }), ch: chOf,
   });
   return { rows, chs, clear };
 }
@@ -393,8 +397,12 @@ function wholeMaskSection(a: AnimItem, local: number): Section {
 
 export function AnimInspector({ id }: { id: string }) {
   useMaskEdit((s) => s.key); // 遮罩「在預覽中編輯」狀態改變時重畫
-  const a = useStore((s) => s.anims.find((x) => x.id === id));
-  const time = useStore((s) => s.time);
+  // 主時間軸的動畫，或自動剪輯那一版裡的（編排的「動畫」方塊）
+  const main = useStore((s) => s.anims.find((x) => x.id === id));
+  const inTake = useAutoEdit((s) => main ? undefined : s.takes.find((t) => t.anims.some((x) => x.id === id))?.anims.find((x) => x.id === id));
+  useStore((s) => s.clips); // 那一版在主時間軸的位置變了：播放頭換算跟著變
+  const a = main ?? inTake;
+  const time = useStore((s) => s.time) - animOffset(id);
   const modules = useStore((s) => s.modules);
   if (!a) return null;
   const host = animHost(id)!;
@@ -407,8 +415,8 @@ export function AnimInspector({ id }: { id: string }) {
   // 圖層自己的遮罩（跟著圖層動）
   const layerMask = (l: AnimLayer) => animMaskBlock(a, local, (c) => layerMaskCh(l.id, c), layerMaskKey(a.id, l.id));
   const setLayer = (layerId: string, p: Partial<AnimLayer>) => {
-    const cur = useStore.getState().anims.find((x) => x.id === id);
-    if (cur) useStore.getState().updateAnim(id, { layers: cur.layers.map((x) => (x.id === layerId ? { ...x, ...p } : x)) });
+    const cur = animById(id);
+    if (cur) updateAnimById(id, { layers: cur.layers.map((x) => (x.id === layerId ? { ...x, ...p } : x)) });
   };
   const sections: Section[] = [
     {

@@ -45,18 +45,39 @@ async function proxyKind(m: Media): Promise<'worker' | 'play' | null> {
 const PARALLEL = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 4) / 4)));
 const idle: Worker[] = [];
 const workers: Worker[] = [];
-const jobs = new Map<string, { res: (b: Blob | null) => void; prog: (f: number) => void }>();
+const jobs = new Map<string, { worker: Worker; res: (b: Blob | null) => void; rej: (e: Error) => void; prog: (f: number) => void; watch: ReturnType<typeof setInterval>; timeout: ReturnType<typeof setTimeout> }>();
+/** 這麼久沒有進度回報就當作 Worker 卡住 */
+const WORKER_TIMEOUT = 2 * 60 * 1000;
+function discardWorker(w: Worker, reason: string) {
+  for (const [id, job] of jobs) if (job.worker === w) {
+    jobs.delete(id);
+    clearInterval(job.watch);
+    clearTimeout(job.timeout);
+    job.rej(new Error(reason));
+  }
+  const i = idle.indexOf(w); if (i >= 0) idle.splice(i, 1);
+  const j = workers.indexOf(w); if (j >= 0) workers.splice(j, 1);
+  w.terminate();
+}
 function takeWorker(): Worker {
   const ready = idle.pop();
   if (ready) return ready;
   const w = new Worker(new URL('./proxyWorker.ts', import.meta.url), { type: 'module' });
+  w.onerror = (e) => { e.preventDefault(); discardWorker(w, 'worker error'); };
+  w.onmessageerror = () => discardWorker(w, 'worker message error');
   w.onmessage = (e: MessageEvent<ProxyOut>) => {
     const d = e.data;
     const j = jobs.get(d.id);
     if (!j) return;
-    if (d.type === 'progress') j.prog(d.f);
+    if (d.type === 'progress') {
+      j.prog(d.f);
+      clearTimeout(j.timeout);
+      j.timeout = setTimeout(() => discardWorker(w, 'worker timeout'), WORKER_TIMEOUT);
+    }
     else {
       jobs.delete(d.id);
+      clearInterval(j.watch);
+      clearTimeout(j.timeout);
       if (d.type === 'fail' && d.err !== 'cancelled') console.warn('proxy failed', d.err);
       idle.push(w);
       j.res(d.type === 'done' ? d.blob : null);
@@ -76,14 +97,15 @@ function syncPause() {
 function buildInWorker(m: Media, alive: () => boolean, onProgress: (f: number) => void): Promise<Blob | null> {
   const { w, h } = size(m);
   const worker = takeWorker();
-  return new Promise((res) => {
-    jobs.set(m.id, { res, prog: onProgress });
-    worker.postMessage({ type: 'build', id: m.id, url: m.url, w, h, bitrate: bitrate() });
+  return new Promise((res, rej) => {
     // 素材被移除 / 換檔 / 關掉代理檔：叫 Worker 放棄
     const watch = setInterval(() => {
-      if (!jobs.has(m.id)) return clearInterval(watch);
-      if (!alive()) { clearInterval(watch); worker.postMessage({ type: 'cancel', id: m.id }); }
+      if (!alive()) worker.postMessage({ type: 'cancel', id: m.id });
     }, 500);
+    const timeout = setTimeout(() => discardWorker(worker, 'worker timeout'), WORKER_TIMEOUT);
+    jobs.set(m.id, { worker, res, rej, prog: onProgress, watch, timeout });
+    try { worker.postMessage({ type: 'build', id: m.id, url: m.url, w, h, bitrate: bitrate() }); }
+    catch (e) { discardWorker(worker, String(e)); }
   });
 }
 
@@ -172,6 +194,7 @@ async function buildByPlayback(
   v.playsInline = true;
   v.preload = 'auto';
   v.src = m.url;
+  let watch: ReturnType<typeof setInterval> | undefined;
   try {
     await new Promise<void>((res, rej) => {
       v.onloadeddata = () => res();
@@ -198,16 +221,16 @@ async function buildByPlayback(
       v.requestVideoFrameCallback!(tick);
       v.playbackRate = 2;
       // 時間軸播放中先停；被暫停（例如瀏覽器省電）就接著播；素材被移除就放棄
-      const watch = setInterval(() => {
-        if (!alive()) return (clearInterval(watch), res());
+      watch = setInterval(() => {
+        if (!alive()) return res();
         if (previewBusy()) { if (!v.paused) v.pause(); }
         else if (v.paused && !v.ended) void v.play().catch(() => {});
       }, 500);
-      void v.play().catch((e) => (clearInterval(watch), rej(e)));
-      v.addEventListener('ended', () => clearInterval(watch), { once: true });
+      void v.play().catch(rej);
     });
     await busy;
   } finally {
+    clearInterval(watch);
     v.pause();
     v.removeAttribute('src');
     v.load();

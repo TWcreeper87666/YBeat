@@ -6,7 +6,7 @@ import { makeClip, useStore, type Media } from '../src/store';
 import { beginHistoryTransaction, endHistoryTransaction, redo, resetHistory, settleHistory, undo } from '../src/engine/history';
 import { aeFootage, useAutoEdit } from '../src/engine/autoEditSettings';
 import { applyProposals } from '../src/ai/projectTools';
-import { zoneBeat, zoneTime, autoZones, canReplaceLast, facePush, followPushFx, planItems, songZones, subjectPan, takeSig, type MusicSource } from '../src/engine/autoEditApply';
+import { overlayTrack, zoneBeat, zoneTime, autoZones, canReplaceLast, facePush, planItems, songZones, takeSig, type MusicSource } from '../src/engine/autoEditApply';
 import { RECIPES } from '../src/engine/autoEdit';
 import type { MusicInfo } from '../src/engine/musicAnalysis';
 import { mediaToFrame } from '../src/engine/follow';
@@ -15,9 +15,7 @@ import type { EditPlan } from '../src/engine/autoEdit';
 import { speedCurve } from '../src/engine/speedRamp';
 import { clipSource } from '../src/engine/remap';
 import { makeCtx } from '../src/engine/renderer';
-import { FOLLOW_PUSH_ID } from '../src/modules/extra';
 import { buildTake } from '../src/engine/takes';
-import { parseParams } from '../src/engine/params';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
@@ -137,6 +135,13 @@ ok(!revealClip.transitionIn && revealClip.keys.scaleX![0].v === 1 && revealClip.
   const lv = fx.find((e) => e.moduleId === 'fx-zoompulse')?.audio?.amount;
   ok(!!lv && lv.source === 'level' && (src.audio ? JSON.stringify(lv.from) === JSON.stringify({ audio: [src.audio.track] }) : !lv.from), '跟音量的只聽音樂');
   ok(!fx.find((e) => e.moduleId === 'fx-vignette')?.audio, '暗角不跟著動');
+  // 不合併：每一層各自一個特效、各自一條軌（屬性面板才對得到編排的方塊）
+  ok(fx.length === 3 && fx.every((e) => !e.stack) && fx.map((e) => e.track).sort().join() === '0,1,2', '同範圍的特效層不合併、各一條軌');
+  ok(overlayTrack(plan, 2, { lanes: new Set([1]) }) === 1 && hidden.find((e) => e.moduleId === 'fx-vignette')?.track === 1, '隱藏一層：後面的軌道往前補、對應算法一樣');
+  // 屬性面板改過的方塊：照改過的內容放，時間照方塊
+  const edited = planItems({ ...plan, overlays: plan.overlays.map((o) => o.lane === 2 ? { ...o, b0: 2, edit: { moduleId: 'fx-grain', params: { amount: 0.3 }, keys: { amount: [] } } } : o) }, src, S()).effects;
+  const g = edited.find((e) => e.moduleId === 'fx-grain');
+  ok(!!g && g.params.amount === 0.3 && g.start === 1 && g.duration === 3 && g.track === 2 && !edited.some((e) => e.moduleId === 'fx-vignette'), '改過的特效方塊照改過的內容放');
 }
 
 // 跟拍變速：計畫 → 變速曲線片段
@@ -247,7 +252,7 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   ok(l <= 1e-6 && t <= 1e-6 && s1 > 1, '臉在角落：不露黑邊');
 }
 
-// 推近到臉（有追蹤目標）：用跟隨推近特效（中心跟著追蹤、縮放打關鍵影格），不寫死片段的關鍵影格
+// 推近到臉（有追蹤目標）：跟隨鏡頭（片段位置跟著目標）+ 縮放從寬推近，不再用跟隨推近特效
 {
   reset();
   const face = { x: 0.5, y: 0.4, h: 0.15 };
@@ -256,15 +261,10 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
     { b0: 8, b1: 16, mediaId: 'i', in: 0, face, push: true, anchor: { t: 0, x: 0.5, y: 0.4, w: 0.1, h: 0.15 } },
   ] };
   const [a, b] = planItems(plan, src, S()).clips;
-  ok(!!a.subject && !a.keys.scaleX, `影片：有追蹤目標、沒有寫死的縮放（${JSON.stringify(Object.keys(a.keys))}）`);
-  const push = a.effects?.find((f) => f.moduleId === FOLLOW_PUSH_ID);
-  const zk = push?.keys?.zoom;
-  ok(!!push && !!zk && zk[0].v < zk[1].v && zk[1].v >= 1.12 && zk[1].v <= 1.45, '跟隨推近：縮放從寬推近（1.12..1.45）');
-  const c = push?.params.center as number[];
-  ok(!!c && Math.abs(c[0] - 0.5) < 1e-6 && Math.abs(c[1] - 0.4) < 1e-6, `沒有追蹤結果時中心 = 臉的位置（${c}）`);
-  ok(!!b.subject && b.effects?.some((f) => f.moduleId === FOLLOW_PUSH_ID) && !b.keys.scaleX, '圖片也一樣');
-  const def = parseParams(S().modules.find((m) => m.id === FOLLOW_PUSH_ID)!.code).find((d) => d.name === 'center');
-  ok(!!def?.follow, '中心參數預設跟隨目標');
+  const z0 = a.transform.scaleX, z1 = z0 * (a.followCam?.push ?? 1);
+  ok(!!a.subject && !!a.followCam?.edge && !Object.keys(a.keys ?? {}).length && !a.effects?.some((f) => f.moduleId === 'fx-followpush'), '影片：有追蹤目標、跟隨鏡頭、沒有寫死的關鍵影格');
+  ok(z0 > 1 && z1 > z0 && z1 >= 1.12 - 1e-3 && z1 <= 1.45 + 1e-3, `縮放 + 推近參數：從寬推近（${z0} → ${z1}）`);
+  ok(!!b.subject && !!b.followCam?.push && !Object.keys(b.keys ?? {}).length, '圖片也一樣');
 }
 
 // 再一版：正在編輯的那一版還在就可以（每一版自己存，時間軸上改不到它的內容）
@@ -303,16 +303,6 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   ok(songZones(song, zb, zm, RECIPES.rhythm).auto && !songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).auto && songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).list.length === 0, '自己的分段（空的也算）不自動分');
 }
 
-// 16:9 放進 1:1：主體在左邊（畫面外）→ 片段平移到看得到它，跟隨推近的中心在畫面裡
-{
-  const face = { x: 0.2, y: 0.5, h: 0.2 }, wide = { width: 1920, height: 1080 };
-  const pan = subjectPan(face, wide, 1);
-  const fx = followPushFx(face, wide, 1, 2, pan);
-  const cx = (fx.params.center as number[])[0];
-  ok(pan[0] > 0 && pan[0] <= (1920 / 1080 - 1) / 2 + 1e-9 && cx > 0 && cx < 0.5, '比例不同：平移到主體、推近中心在畫面裡');
-  ok(subjectPan(face, { width: 1080, height: 1080 }, 1).every((v) => v === 0), '比例一樣：不平移');
-}
-
 if (fails) {
   console.log(`\n${fails} 個失敗`);
   process.exit(1);
@@ -326,4 +316,17 @@ if (fails) {
     ok(Math.abs(zoneBeat(t, beats, 2.3) - b) < 0.01, `分段秒數 ↔ 拍號來回不跑：${b} → ${t} → ${zoneBeat(t, beats, 2.3)}`);
   }
   ok(zoneBeat(zoneTime(2, beats, 2.3), beats) === 2, '分段整拍讀回來是整數');
+}
+
+// 屬性面板改過的動畫（PlanPop.edit）：重排照改過的內容放，時間 / 位置照方塊；拖長度照樣用改過的
+{
+  const base = planItems(popPlan, src, S()).anims[0];
+  const { id: _i, start: _s, duration: _d, track: _t, group: _g, take: _k, beatTimes: _b, ...edit } = base;
+  edit.name = '改過';
+  edit.slots = edit.slots.map((x) => x.role === 'subject' ? { ...x, cutout: { mode: 'auto' as const, edit: { mediaId: 'i', fix: [] } } } : x);
+  const again = planItems({ ...popPlan, pops: [{ ...popPlan.pops[0], edit }] }, src, S()).anims[0];
+  ok(again.name === '改過' && again.slots.find((x) => x.role === 'subject')!.cutout?.edit?.mediaId === 'i', '改過的動畫：重排照改過的內容（含去背修正）');
+  ok(again.start === 2 && again.duration === 2 && again.id !== base.id && again.beatTimes?.length === 5, '改過的動畫：時間照方塊、新的 id、每拍時間');
+  const longer = planItems({ ...popPlan, pops: [{ ...popPlan.pops[0], b0: 2, edit }] }, src, S()).anims[0];
+  ok(longer.name === '改過' && longer.start === 1 && longer.duration === 3 && longer.beatTimes?.length === 7, '改過的動畫拖長：照樣用改過的、時間跟著變');
 }

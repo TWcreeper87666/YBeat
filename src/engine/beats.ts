@@ -261,7 +261,12 @@ export function beatIndexAtOrAfter(beats: { t: number }[], t: number): number {
 /** 第 i 拍的時間；超出格線就照最後的拍長往後推（片段可以排到音樂結束之後） */
 export function beatTime(beats: { t: number }[], i: number): number {
   if (i < beats.length) return beats[i].t;
+  return extrapolateBeatTime(beats, i);
+}
+
+export function extrapolateBeatTime(beats: { t: number }[], i: number): number {
   const n = beats.length;
+  if (!n) return i * 0.5;
   const period = n >= 2 ? (beats[n - 1].t - beats[Math.max(0, n - 9)].t) / Math.min(8, n - 1) : 0.5;
   return beats[n - 1].t + (i - n + 1) * period;
 }

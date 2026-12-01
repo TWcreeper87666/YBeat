@@ -6,6 +6,8 @@ import { makeClip, useStore } from '../src/store';
 import { removeMediaEverywhere } from '../src/engine/media';
 import { resetHistory, undo } from '../src/engine/history';
 import { attachedAudioIds } from '../src/store';
+import { buildTake } from '../src/engine/takes';
+import { useAutoEdit } from '../src/engine/autoEditSettings';
 
 const a = { id: 'a', name: 'a', kind: 'image' as const, url: 'blob:a', width: 10, height: 10, duration: 3600, thumb: 'blob:a', hasAudio: false };
 const b = { ...a, id: 'b', name: 'b', url: 'blob:b', thumb: 'blob:b' };
@@ -65,6 +67,21 @@ assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
   assert.equal(attachedAudioIds(useStore.getState()).has(audio.id), true);
 }
 console.log('PASS media follows timeline references and restores on undo');
+
+{
+  const take = buildTake('media-take', '版本', { clips: [makeClip({ id: 'take-a', mediaId: 'a', start: 0, duration: 2 })], effects: [], audios: [], anims: [] }, 0);
+  useStore.setState({ media: [a, b], clips: [], audios: [], anims: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
+  useAutoEdit.setState({ takes: [take], lastTake: null });
+  resetHistory();
+  assert.equal(removeMediaEverywhere(['a']), true);
+  assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
+  assert.equal(useAutoEdit.getState().takes[0].clips.some((c) => c.mediaId === 'a'), false);
+  undo();
+  assert.deepEqual(useStore.getState().media.map((m) => m.id), ['a', 'b']);
+  assert.equal(useAutoEdit.getState().takes[0].clips[0].mediaId, 'a');
+  useAutoEdit.setState({ takes: [] });
+  console.log('PASS 版本素材刪除與復原');
+}
 
 // 色板：最後一個片段刪掉時跟著移除、復原時回來
 {

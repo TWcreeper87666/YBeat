@@ -4,10 +4,14 @@ import { $t, displayName } from '../../i18n';
 import { uid, useStore } from '../../store';
 import { usePrefs } from '../../prefs';
 import { BUILTIN_COMBOS } from '../../modules/combos';
-import { applyZones, editBoard, moveBoardCut, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, editBoard, moveBoardCut, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { openSongRange } from '../AeSegments';
 import { aeSong, songMedia, useAutoEdit, type AeZone } from '../../engine/autoEditSettings';
-import { currentZones, editZones, resetZones, songSource, zoneBeat } from '../../engine/autoEditApply';
+import { currentZones, editZones, overlayTrack, planHide, resetZones, songSource, zoneBeat } from '../../engine/autoEditApply';
+import { applySong, fxTargets } from '../../engine/aeBoardEdit';
+import { EffectInspector } from '../LeftPanel';
+import { takeById } from '../../engine/takes';
+import { AnimInspector } from '../AnimPanel';
 import { FLAT_SHAPE } from '../../engine/energyShape';
 import { mediaBeats } from '../../engine/beats';
 import { pickBoardShot } from '../../engine/aeSwap';
@@ -75,6 +79,22 @@ export function AeInspector() {
   const speed = selection.kind === 'speed' ? plan.shots.find((v) => v.b0 === beat && v.speed) : undefined;
   const overlay = selection.kind === 'overlay' ? overlaysForLane(plan, selection.lane ?? -1).find((v) => v.b0 === beat) : undefined;
   const zone = selection.kind === 'zone' ? currentZones().list.find((v) => v.id === selection.id) : undefined;
+  // 動畫方塊 = 那一版裡的一個動畫：屬性跟主時間軸選到動畫一樣（改了寫進那一塊，重排照樣保留）
+  if (pop) {
+    const src = songSource(useStore.getState(), view.song);
+    const anim = src && takeById(st.lastTake?.id)?.anims.find((a) => Math.abs(a.start - src.time(pop.b0)) < 1e-3);
+    if (anim) return <AnimInspector key={anim.id} id={anim.id} />;
+  }
+  // 特效方塊 = 那一版裡的一個特效：屬性跟主時間軸選到特效一樣（改了寫進那一層的 edits）；分段自己的特效層不在這裡改
+  if (overlay && selection.kind === 'overlay' && selection.lane !== undefined && selection.lane < st.rules.length) {
+    const src = songSource(useStore.getState(), view.song);
+    const track = overlayTrack(plan, selection.lane, planHide(st));
+    const fx = src && track >= 0 ? takeById(st.lastTake?.id)?.effects.find((f) => f.track === track && Math.abs(f.start - src.time(overlay.b0)) < 1e-3) : undefined;
+    if (fx) {
+      fxTargets.set(fx.id, { lane: selection.lane, b0: overlay.b0 });
+      return <EffectInspector key={fx.id} id={fx.id} />;
+    }
+  }
   // 特效方塊 = 那一層產生的：屬性顯示那一層的設定
   const rule = selection.kind === 'track' ? st.rules.find((v) => v.id === selection.id)
     : overlay ? st.rules[selection.kind === 'overlay' ? selection.lane ?? -1 : -1] : undefined;
@@ -96,7 +116,7 @@ export function AeInspector() {
     onChange={(e) => onChange(e.target.value)}>{fxGroups.map((g) => <optgroup key={g.id} label={g.label}>
       {g.items.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup>)}</select>;
   const tryBtn = (id: string) => <button className="ec-icon" title={$t('預覽')} onClick={() => previewModule(id)}><Play size={12} /></button>;
-  const change = (p: Parameters<typeof st.set>[0]) => st.set(p);
+  const change = (p: Parameters<typeof st.set>[0]) => applySettings(p, 'shape' in p ? 'fresh' : 'rules' in p ? 'fx' : undefined);
   const changeRule = (p: Partial<typeof st.rules[number]>) => {
     change({ rules: st.rules.map((r) => r.id === rule?.id ? { ...r, ...p } : r), recipe: 'custom',
       params: { ...st.params, id: 'custom' } });
@@ -206,14 +226,14 @@ export function AeInspector() {
       { label: $t('固定鏡頭長度'), node: <Switch v={!!zone.beatsPerShot}
         on={(v) => changeZone({ beatsPerShot: v ? 2 : undefined })} /> },
       ...(zone.beatsPerShot ? [{ label: $t('鏡頭'), node: num(zone.beatsPerShot, (v) => changeZone({ beatsPerShot: v }), 32) }] : []),
-      { label: $t('主體跳出'), node: <Switch v={!zone.noPop} on={(v) => changeZone({ noPop: v ? undefined : true })} /> },
+      { label: $t('動畫'), node: <Switch v={!zone.noPop} on={(v) => changeZone({ noPop: v ? undefined : true })} /> },
       { label: $t('跟拍變速'), node: <Switch v={!zone.noSpeed} on={(v) => changeZone({ noSpeed: v ? undefined : true })} /> },
       { label: $t('給 AI 的指示'), node: <textarea className="text-input" defaultValue={zone.prompt ?? ''}
         onBlur={(e) => changeZone({ prompt: e.currentTarget.value.trim() || undefined })} /> },
     ] });
   }
   if (pop || speed || overlay) {
-    kind = pop ? $t('跳出') : speed ? $t('變速') : $t('特效層');
+    kind = pop ? $t('動畫') : speed ? $t('變速') : $t('特效層');
     name = pop?.variant ?? speed?.speed?.variant ?? overlay?.moduleId ?? '';
     const b0 = pop?.b0 ?? speed?.b0 ?? overlay?.b0 ?? 0, b1 = pop?.b1 ?? speed?.b1 ?? overlay?.b1 ?? 0;
     if (overlay) name = displayName(fxOptions.find((m) => m.id === overlay.moduleId)?.name ?? overlay.moduleId);
@@ -231,7 +251,7 @@ export function AeInspector() {
     const bpm = media.find((m) => m.id === song?.mediaId);
     rows.push({ title: $t('設定'), rows: [
       { label: $t('音樂'), node: <select className="select" value={song?.mediaId ?? ''} onChange={(e) => {
-        const m = available.find((x) => x.id === e.target.value); if (m) change({ song: { mediaId: m.id, a: 0, b: m.duration } });
+        const m = available.find((x) => x.id === e.target.value); if (m) void applySong({ mediaId: m.id, a: 0, b: m.duration });
       }}>{available.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> },
       { label: $t('範圍'), node: <>{song && `${song.a.toFixed(1)}–${song.b.toFixed(1)}s`}
         <button className="btn" onClick={() => openSongRange()}>{$t('選範圍')}</button></> },
@@ -251,7 +271,7 @@ export function AeInspector() {
     ] });
   }
   if (track === 'pops') {
-    kind = name = $t('主體跳出');
+    kind = name = $t('動畫');
     rows.push({ title: $t('設定'), rows: [
       { label: $t('種類'), node: <SegToggles items={POP_ORDER.map((v) => ({ key: v, label: animName(v),
         v: st.popVariants.includes(v), on: (on) => change({ popVariants: on

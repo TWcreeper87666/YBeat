@@ -23,6 +23,7 @@ let future: Doc[] = [];
 let burstStart: Doc | null = null;
 let timer = 0;
 let applying = false;
+export const isApplyingHistory = () => applying;
 let transaction: Doc | null = null;
 const LIMIT = 200;
 

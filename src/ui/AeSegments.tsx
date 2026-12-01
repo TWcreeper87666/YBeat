@@ -2,6 +2,7 @@
  * 自動剪輯的素材清單：從素材分頁把影片 / 圖片拖到自動剪輯分頁 → 選範圍加入（按住 Alt = 整段）。
  * 同一支影片可以加很多段，片段可以改名。「全部素材」時清單列出素材庫每個素材；改了任何一列就變成自選清單（可以清空）。
  */
+import { applySettings, applySong } from '../engine/aeBoardEdit';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
@@ -23,7 +24,7 @@ interface RangeReq { mediaId: string; segId?: string; a: number; b: number; queu
 const useRange = create<{ req: RangeReq | null }>(() => ({ req: null }));
 
 const segsNow = () => useAutoEdit.getState().segs;
-const setSegs = (segs: AeSeg[]) => { pausePreviews(); useAutoEdit.getState().set({ segs, pick: 'list' }); };
+const setSegs = (segs: AeSeg[]) => { pausePreviews(); applySettings({ segs, pick: 'list' }); };
 const listMode = () => useAutoEdit.getState().pick === 'list';
 /** 「全部素材」時，先把素材庫展開成整段的片段，再做修改 */
 const explicit = (): AeSeg[] => (listMode() ? segsNow() : footage(useStore.getState()).map((m) => wholeSeg(m, uid())));
@@ -238,7 +239,7 @@ export function dropSong(mediaId: string, whole: boolean) {
   const m = useStore.getState().media.find((x) => x.id === mediaId);
   if (!m) return;
   useDock.getState().activatePanel('auto');
-  if (whole) useAutoEdit.getState().set({ song: { mediaId, a: 0, b: m.duration } });
+  if (whole) void applySong({ mediaId, a: 0, b: m.duration });
   else openSongRange(mediaId);
 }
 
@@ -253,7 +254,7 @@ function SongRangeDialog() {
   const commit = (a: number, b: number) => {
     // 分段：範圍外的丟掉、跨出去的截掉
     const zones = (song.zones ?? []).filter((z) => z.t1 > a + 0.05 && z.t0 < b - 0.05).map((z) => ({ ...z, t0: Math.max(a, z.t0), t1: Math.min(b, z.t1) }));
-    useAutoEdit.getState().set({ song: { mediaId: m.id, a, b, ...(zones.length ? { zones } : {}) } });
+    void applySong({ mediaId: m.id, a, b, ...(zones.length ? { zones } : {}) });
   };
   return createPortal(<RangePicker key={m.id} m={m} init={{ a: song.a, b: song.b }} editing onCommit={commit} onClose={close} />, document.body);
 }

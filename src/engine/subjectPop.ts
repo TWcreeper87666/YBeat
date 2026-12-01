@@ -1,3 +1,8 @@
+import type { AnimItem } from '../store';
+
+/** 改過的動畫內容（時間、位置之外的全部）：有 = 重排時照這個放，不用範本重新產生 */
+export type PopAnimEdit = Omit<AnimItem, 'id' | 'start' | 'duration' | 'track' | 'group' | 'take' | 'beatTimes'>;
+
 export type PopVariant = 'step' | 'mono' | 'fly' | 'shake'
   | 'crossShot' | 'textBehind' | 'trail' | 'grid' | 'spin' | 'dim' | 'halo' | 'blur'
   | 'silhouetteWindow' | 'subjectHole';
@@ -200,6 +205,8 @@ export interface PlanPop {
   revealMediaId?: string; text?: string;
   /** 主體輪廓（只留臉連著的那一塊）：剪影窗 / 主體挖洞的遮罩；逐拍放大 / 震閃用它把人以外的東西濾掉 */
   path?: string;
+  /** 在屬性面板改過的動畫（圖層、圖片、關鍵影格（拍）、遮罩、特效、去背修正）；換種類 / 改回自動就清掉 */
+  edit?: PopAnimEdit;
 }
 type PopEase = 'hold' | 'linear' | 'out' | 'back';
 type PopKey = { t: number; v: number; ease: PopEase };

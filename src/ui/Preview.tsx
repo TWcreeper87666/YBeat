@@ -1,4 +1,6 @@
 import { allTakes } from '../engine/takes';
+import { listenPointerDrag } from './pointerDrag';
+import { clientToCanvasPoint } from './canvasPoint';
 import { isFitView, useWheelZoom, ZoomBadge } from './zoomView';
 import { $t, displayName } from '../i18n';
 import { Diamond, X } from 'lucide-react';
@@ -8,7 +10,7 @@ import { flushSync } from 'react-dom';
 import { axisAligned, gridSnapLines, rotatedHalf, snapMoveAxis, snapScaleAxis } from '../engine/snap';
 import { makeClip, makeTextClip, projectDuration, remapFor, srcAvail, useStore, type Clip, type FxItem, type Media } from '../store';
 import { fxCombo, stillDur, usePrefs } from '../prefs';
-import { getRenderer, Renderer, computeFrame, makeCtx, setRenderer } from '../engine/renderer';
+import { getRenderer, Renderer, computeFrame, makeCtx, setRenderer, takeCtx } from '../engine/renderer';
 import { clipSource, setRemapErrorReporter } from '../engine/remap';
 import { syncAudioPreview, stopAudioPreview } from '../engine/audio';
 import { parseDuration } from '../engine/params';
@@ -30,7 +32,7 @@ import { useEditorWindow } from './EditorWindow';
 import { fps } from '../engine/rulerTicks';
 import { useFaces } from '../engine/face';
 import { useBoxTracks, trackKey } from '../engine/boxTrack';
-import { anchorTime, frameRectToBox, putAnchor, requestSubject, subjectAt, tracking } from '../engine/follow';
+import { anchorTime, frameRectToBox, placedTransform, putAnchor, requestSubject, subjectAt, tracking } from '../engine/follow';
 import { stopBoxPick, useBoxPick } from './subjectUi';
 import { leadFromBox } from '../engine/leadPick';
 import { sampledNow } from '../engine/mediaSampler';
@@ -38,6 +40,8 @@ import { useAutoEdit } from '../engine/autoEditSettings';
 import { sampleCtx } from './previewSample';
 import { animSampleMedia } from './previewSample';
 import { animTrialCtx, withAnimPlaceholders, withPlaceholderSlots } from './animTrial';
+import { useTakeScope } from './takeScope';
+import { takeById } from '../engine/takes';
 
 const frameAspect = () => useStore.getState().format.w / useStore.getState().format.h;
 
@@ -56,6 +60,7 @@ export function Preview() {
   const ref = useRef<HTMLCanvasElement>(null);
   const [err, setErr] = useState<string | null>(null);
   const pickingColor = useColorPick((s) => !!s.pick);
+  const scopeId = useTakeScope((s) => s.id);
 
   useEffect(() => {
     let r: Renderer;
@@ -75,6 +80,7 @@ export function Preview() {
     // 渲染慢、掉幀時時間軸也不會落後，影片 / 聲音（照真實時間在播）就不用一直被拉回來對時。
     let clock: { t: number; perf: number } | null = null;
     let lastSet = NaN;
+    let lastScopeId: string | null = null;
     let trialText: { key: object; clip: Clip } | null = null;
     let trialCombo: { key: object; item: FxItem } | null = null;
     let trialLoop = -1; // 剪接點試看轉場：第幾圈（換圈時影片要重新對時）
@@ -88,17 +94,20 @@ export function Preview() {
     const loop = (now: number) => {
       const st = useStore.getState();
       if (!st.exporting) {
-        let t = st.time;
+        const scope = useTakeScope.getState();
+        const take = takeById(scope.id ?? undefined);
+        if (scope.id !== lastScopeId) { clock = null; lastSet = NaN; idle = null; stopAudioPreview(); lastScopeId = scope.id; }
+        let t = take ? scope.time : st.time;
         if (st.playing) {
           // 剛開始播放，或時間被別的地方改了（拖播放頭、Home / End…）→ 重新對準
-          if (!clock || Math.abs(st.time - lastSet) > 1e-9) clock = { t: st.time, perf: now };
+          if (!clock || Math.abs(t - lastSet) > 1e-9) clock = { t, perf: now };
           t = clock.t + (now - clock.perf) / 1000;
-          const end = projectDuration(st);
+          const end = take ? take.duration : projectDuration(st);
           // 循環播放開關：時間軸播到專案結尾、編輯視窗播到片段結尾 → 回到開頭，或停下來
           // （時間軸上自己設的 A-B 循環一律循環）
           const repeat = useLayout.getState().repeat;
           const editorScope = useEditorWindow.getState().open;
-          if (st.loop && t >= st.loop.b) {
+          if (!take && st.loop && t >= st.loop.b) {
             if (editorScope && !repeat) {
               t = Math.max(st.loop.a, st.loop.b - 1 / fps());
               useStore.setState({ playing: false });
@@ -106,7 +115,7 @@ export function Preview() {
               t = st.loop.a;
               clock = { t, perf: now };
             }
-          } else if (!st.loop && t >= end) {
+          } else if ((take || !st.loop) && t >= end) {
             if (repeat && end > 0) {
               t = 0;
               clock = { t, perf: now };
@@ -116,14 +125,16 @@ export function Preview() {
             }
           }
           lastSet = t;
-          useStore.setState({ time: t });
+          if (take) useTakeScope.getState().setTime(t);
+          else useStore.setState({ time: t });
           stopPreviewFx();
         } else clock = null;
         // 輸出比例 / 預覽畫質
         const sc = useLayout.getState().previewScale || 1;
         r.setSize(st.format.w * sc, st.format.h * sc, st.format.h);
         // 動畫還沒放圖的位置：先用示範圖（只有預覽）
-        let ctx = withAnimPlaceholders(makeCtx(st), st.format);
+        let ctx = take ? takeCtx(take, makeCtx(st)) : withAnimPlaceholders(makeCtx(st), st.format);
+        r.beatScope = take;
         // 文字分頁點選的樣式：疊在目前畫面最上層（多一條暫時的軌道），整段循環播放
         const tx = usePreviewFx.getState().text;
         if (tx && !st.playing) {
@@ -201,7 +212,7 @@ export function Preview() {
           const k = still ? r.settledKey() : null;
           idle = k == null ? null : { sig: sigOf(st, rt, k), renders: r.renders };
         }
-        syncAudioPreview(st, t, st.playing, useLayout.getState().scrubAudio);
+        syncAudioPreview(take ? { ...take, media: st.media, modules: st.modules } : st, t, st.playing, useLayout.getState().scrubAudio);
         // 閒置時預先編譯 shader，播放時第一次遇到特效才不會卡
         if (!st.playing) r.warmup(ctx.modules, ctx);
       }
@@ -310,7 +321,7 @@ export function Preview() {
       onDoubleClick={(e) => e.target === e.currentTarget && resetView()}
     >
       {err ? <div className="fatal">{err}</div> : <canvas ref={ref} style={canvasStyle} />}
-      <Gizmo canvasRef={ref} />
+      {!scopeId && <Gizmo canvasRef={ref} />}
       <FxPreviewLabel />
       {zoomed && (
         <ZoomBadge z={view.z} fit onReset={resetView} title={$t('檢視縮放（滾輪縮放、拖曳空白處或中鍵平移；點一下回到符合視窗）')} />
@@ -357,7 +368,9 @@ interface Box { cx: number; cy: number; w: number; h: number; rot: number }
 function boxOf(clip: Clip, media: Media | undefined, local: number, W: number, H: number): Box & { xf: Transform } {
   const xf = clipTransformAt(clip, local);
   const [sw, sh] = clip.text ? textSize(clip.text, useStore.getState().format.h) : fitSize(clip.fit === 'cover', media!.width / media!.height, frameAspect());
-  return { xf, cx: (0.5 + xf.x) * W, cy: (0.5 + xf.y) * H, w: sw * Math.abs(xf.scaleX) * H, h: sh * Math.abs(xf.scaleY) * H, rot: xf.rotation };
+  // 跟隨鏡頭：框畫在實際的位置（拖曳改的是片段自己的位置 = 偏移，照 xf 算）
+  const at = clip.text ? xf : placedTransform(clip, media, local, frameAspect());
+  return { xf, cx: (0.5 + at.x) * W, cy: (0.5 + at.y) * H, w: sw * Math.abs(at.scaleX) * H, h: sh * Math.abs(at.scaleY) * H, rot: xf.rotation };
 }
 
 /**
@@ -522,13 +535,7 @@ window.addEventListener('pointerdown', (e) => {
 }, true);
 
 function dragWin(onMove: (ev: PointerEvent) => void, onUp?: () => void) {
-  const up = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', up);
-    onUp?.();
-  };
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', up);
+  listenPointerDrag({ onMove, onEnd: onUp });
 }
 
 /** 吸附距離（px） */
@@ -720,7 +727,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
     const H0 = H;
     const pt = (ev: { clientX: number; clientY: number }) => {
       const r = layerRef.current!.getBoundingClientRect();
-      return { x: ((ev.clientX - r.left) / (r.width || 1)) * W, y: ((ev.clientY - r.top) / (r.height || 1)) * H0 };
+      return clientToCanvasPoint(ev.clientX, ev.clientY, r, W, H0);
     };
     const p0 = pt(e);
     const d0 = Math.hypot(p0.x - b.cx, p0.y - b.cy) || 1;

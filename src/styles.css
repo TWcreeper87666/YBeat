@@ -369,9 +369,10 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .audioitem { background: var(--au-bg); border: 1px solid var(--au-line); color: var(--au-fg); }
 .fxitem .clip-name, .audioitem .clip-name, .clip.textclip .clip-name { text-shadow: var(--name-shadow); }
 .audioitem .wave { position: absolute; left: 0; top: 4px; width: 100%; height: calc(100% - 8px); pointer-events: none; }
-.audioitem .fade { position: absolute; top: 0; bottom: 0; pointer-events: none; }
-.audioitem .fade.in { left: 0; background: linear-gradient(to bottom right, var(--fade-shade) 50%, transparent 50%); }
-.audioitem .fade.out { right: 0; background: linear-gradient(to bottom left, var(--fade-shade) 50%, transparent 50%); }
+.audioitem .fade, .av-strip .fade { position: absolute; top: 0; bottom: 0; }
+.audioitem .fade { pointer-events: none; }
+.audioitem .fade.in, .av-strip .fade.in { left: 0; background: linear-gradient(to bottom right, var(--fade-shade) 50%, transparent 50%); }
+.audioitem .fade.out, .av-strip .fade.out { right: 0; background: linear-gradient(to bottom left, var(--fade-shade) 50%, transparent 50%); }
 .clip.sel, .fxitem.sel, .audioitem.sel { outline: 2px solid var(--sel-outline); outline-offset: -1px; z-index: 2; }
 .clip.move-ghost, .fxitem.move-ghost, .audioitem.move-ghost { opacity: .72; z-index: 5; box-shadow: 0 7px 18px #000a; }
 .clip.move-affected::after, .fxitem.move-affected::after, .audioitem.move-affected::after { content: ''; position: absolute; left: var(--overlap-left); width: var(--overlap-width); top: 0; bottom: 0; background: #ffb02e55; border-inline: 1px solid #ffd27a; pointer-events: none; }
@@ -1166,7 +1167,7 @@ input[type=range].cpk-hue::-moz-range-thumb { width: 12px; height: 12px; border-
 .source-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--panel); outline: none; }
 .source-panel.empty { align-items: center; justify-content: center; padding: 24px; text-align: center; }
 .source-view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px; background: var(--stage-bg); }
-.source-view video, .source-view img { max-width: 100%; max-height: 100%; border-radius: 6px; background: #000; box-shadow: 0 10px 40px #000a; }
+.source-view :is(video, img, canvas) { max-width: 100%; max-height: 100%; border-radius: 6px; background: #000; box-shadow: 0 10px 40px #000a; }
 .source-wave { width: 100%; height: 120px; }
 .src-color { width: 100%; height: 100%; filter: drop-shadow(0 10px 30px var(--shadow)); }
 .source-panel .transport-row .scrub { flex: 1; margin: 0 6px; }
@@ -1249,7 +1250,6 @@ svg.lucide { flex: none; }
 .lock-ico:hover { color: var(--accent); opacity: 1; }
 .lock-ico:focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
 .src-scrub { position: relative; }
-.source-view canvas { max-width: 100%; max-height: 100%; border-radius: 6px; background: #000; box-shadow: 0 10px 40px #000a; }
 
 /* ───────── 選中的軌道 / 開頭結尾轉場 ───────── */
 .tl-row.active .lane { background: var(--active); }
@@ -1326,9 +1326,6 @@ body.mask-dragging, body.mask-dragging * { user-select: none; }
 .clip.av { align-items: flex-start; padding-top: 3px; padding-bottom: 0; }
 .av-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 40%; background: var(--au-bg); border-top: 1px solid var(--au-line); pointer-events: none; overflow: hidden; }
 .av-strip .wave { position: absolute; left: 0; top: 2px; width: 100%; height: calc(100% - 4px); }
-.av-strip .fade { position: absolute; top: 0; bottom: 0; }
-.av-strip .fade.in { left: 0; background: linear-gradient(to bottom right, var(--fade-shade) 50%, transparent 50%); }
-.av-strip .fade.out { right: 0; background: linear-gradient(to bottom left, var(--fade-shade) 50%, transparent 50%); }
 .tl-row.compact .clip.av { align-items: center; padding-top: 0; }
 .tl-row.compact .av-strip { height: 35%; }
 @keyframes tl-flash { 0%, 100% { box-shadow: 0 0 0 0 #29d3c200; } 25%, 65% { box-shadow: 0 0 0 3px var(--accent2), 0 0 18px #29d3c2aa; } }
@@ -1363,7 +1360,7 @@ body.rotating, body.rotating * { cursor: var(--cursor-rotate) !important; }
 /* ───────── 編輯視窗（屬性 + 預覽，置中、不能移動） ───────── */
 .editor-overlay { z-index: var(--z-editor); }
 .panel-auto { overflow: hidden; }
-.ae-tab { display: flex; width: 100%; height: 100%; min-height: 0; }
+.ae-tab { position: relative; display: flex; width: 100%; height: 100%; min-height: 0; }
 .ae-tab-board { flex: 1; min-width: 0; display: flex; }
 .ae-tab-side { flex: none; min-width: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); }
 .ae-tab-side > .auto-edit-panel { flex: 1; }
@@ -1445,8 +1442,6 @@ body.rotating, body.rotating * { cursor: var(--cursor-rotate) !important; }
 .aeb-block .fx-trig { position: absolute; top: 0; bottom: 0; width: 1px; background: #b9a3ff88; pointer-events: none; }
 .aeb-block.tr .fx-trig { width: 2px; margin-left: -1px; background: #ffd27a; }
 .aeb-used { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; }
-/* 轉場列：自動（照分段 / 風格）= 虛線；改過 = 自己的（實線） */
-.aeb-block.auto { border-style: dashed; background: transparent; opacity: .8; }
 .aeb-block.move-ghost { opacity: .72; z-index: 5; box-shadow: 0 7px 18px #000a; }
 .aeb-block.move-affected::after { content: ''; position: absolute; left: var(--overlap-left); width: var(--overlap-width); top: 0; bottom: 0; background: #ffb02e55; border-inline: 1px solid #ffd27a; pointer-events: none; }
 .aeb-block img { height: calc(100% - 4px); width: auto; aspect-ratio: 1; object-fit: cover; margin-right: 3px; }
@@ -1581,8 +1576,8 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .sd-compare { margin-right: 4px; user-select: none; }
 .sd-head { display: flex; align-items: center; gap: 4px; }
 .sd-head .ec-icon { width: 26px; height: 24px; color: var(--muted); }
-.sd-head .ec-icon:hover:not(:disabled) { color: var(--text); }
-.sd-head .ec-icon:disabled { opacity: .3; }
+.sd-head .ec-icon:hover:not(:disabled), .ai-head .ec-icon:hover:not(:disabled), .ai-edit .ec-icon:hover:not(:disabled) { color: var(--text); }
+.sd-head .ec-icon:disabled, .ai-head .ec-icon:disabled, .ai-edit .ec-icon:disabled { opacity: .3; }
 .sd-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; user-select: none; }
 .sd-canvas.drawing { cursor: crosshair; }
 .sd-path { fill: none; stroke: var(--accent2); stroke-linejoin: round; }
@@ -1608,8 +1603,6 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .ai-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .ai-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .ai-head .ec-icon { width: 24px; height: 22px; color: var(--muted); }
-.ai-head .ec-icon:hover:not(:disabled) { color: var(--text); }
-.ai-head .ec-icon:disabled { opacity: .3; }
 .ai-model { max-width: 220px; min-width: 0; font-size: 12px; }
 .ai-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 
@@ -1674,8 +1667,6 @@ body.panning, body.panning * { cursor: grabbing !important; }
 /* 程式碼分頁的 AI 修改 */
 .ai-edit { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--line); background: var(--field); }
 .ai-edit .ec-icon { width: 24px; height: 22px; color: var(--muted); }
-.ai-edit .ec-icon:hover:not(:disabled) { color: var(--text); }
-.ai-edit .ec-icon:disabled { opacity: .3; }
 .ai-edit-input { flex: 1; min-width: 0; background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; color: inherit; font-size: 12px; }
 .ai-edit-input:focus { outline: none; border-color: var(--accent2); }
 .ai-edit-status { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
@@ -1786,7 +1777,7 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .ae-picks .dragnum, .ae-layer .dragnum, .ae-curve-tools .dragnum { flex: none; width: 76px; }
 .ae-group .ec-label { cursor: pointer; }
 .ae-media { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.ae-media img { width: 32px; height: 18px; object-fit: cover; border-radius: 2px; flex: none; }
+.ae-media img, .ae-seg img { width: 32px; height: 18px; object-fit: cover; border-radius: 2px; flex: none; }
 .ae-media span { overflow: hidden; text-overflow: ellipsis; }
 .ae-media.dim { opacity: .45; }
 .ae-role { font-style: normal; font-size: 10.5px; color: var(--accent2); white-space: nowrap; flex: none; }
@@ -1836,7 +1827,7 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .ae-addon:last-child { padding-bottom: 0; }
 .ae-addon-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; font-size: 12.5px; font-weight: 600; color: var(--text); }
 .ae-addon.off .ae-addon-head > span { color: var(--muted); font-weight: 500; }
-.ae-status { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; margin: 0 6px; }
+.ae-status { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; width: min(480px, 90%); box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 10px 12px; border-radius: 10px; background: var(--panel); box-shadow: 0 5px 24px #0006; }
 .ae-status-line { display: flex; align-items: center; gap: 4px; min-width: 0; height: 18px; }
 .ae-status-text { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ae-status .ec-icon { width: 18px; height: 18px; }
@@ -1902,7 +1893,6 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .crop-box b.w { left: 0; top: 50%; cursor: ew-resize; }
 .ae-range-video canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; pointer-events: none; border-radius: 6px; background: #000; }
 .src-range { position: absolute; top: 0; bottom: 0; background: #ffffff40; }
-.ae-seg img { width: 32px; height: 18px; object-fit: cover; border-radius: 2px; flex: none; }
 .ae-lead { cursor: default; }
 .ae-lead img { width: 28px; height: 28px; border-radius: 50%; }
 .ae-seg-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

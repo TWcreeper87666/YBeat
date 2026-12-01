@@ -5,7 +5,8 @@
  * - 使用者可以在每個特效 / 轉場上關掉（null）或打開（Follow），並調整相對目標的偏移。
  * 座標一律是畫面座標 0..1（y 向下），跟 point 參數一樣。
  */
-import type { Clip, Media, Module } from '../store';
+import { useStore, type Clip, type Media, type Module } from '../store';
+import type { Transform } from './transform';
 import type { ParamDef } from './params';
 import type { TrackPoint } from './faceTrack';
 import { clipSource } from './remap';
@@ -107,9 +108,72 @@ export function fitOf(d: ParamDef, defs: ParamDef[], map: FollowMap | undefined)
   return !!c && !!followOf(c, map);
 }
 
+const moduleMaps = new WeakMap<Module[], Map<string, Module>>();
+const storeModules = () => {
+  const list = useStore.getState().modules;
+  let m = moduleMaps.get(list);
+  if (!m) moduleMaps.set(list, (m = new Map(list.map((x) => [x.id, x]))));
+  return m;
+};
+
+/** 跟隨鏡頭：素材上要放在畫面中間的點和目標的高度（素材 0..1；前後 smooth 秒平均）；沒有 / 還沒追蹤 = null */
+function camTarget(clip: Clip, media: Media, local: number, modules: Map<string, Module>): [number, number, number] | null {
+  const smooth = Math.max(0, clip.followCam?.smooth ?? 0);
+  const n = smooth > 0 ? 7 : 1;
+  let x = 0, y = 0, h = 0, k = 0;
+  for (let i = 0; i < n; i++) {
+    const t = n === 1 ? local : local + smooth * (i / (n - 1) * 2 - 1);
+    const p = subjectAt(clip, media, Math.min(clip.duration, Math.max(0, t)), modules);
+    if (p) { x += p.x; y += p.y; h += p.h; k++; }
+  }
+  if (k) return [x / k, y / k, h / k];
+  // 還沒追蹤好：自訂目標先用框的位置（素材時間最近的那個），畫面不會先跑掉
+  const s = clip.subject;
+  if (s?.kind !== 'box' || !s.anchors.length) return null;
+  const src = sourceTime(clip, media, local, modules);
+  const near = s.anchors.reduce((a, b) => (Math.abs(b.t - src) < Math.abs(a.t - src) ? b : a));
+  return [near.box[0], near.box[1], near.box[3]];
+}
+
+/**
+ * 片段在 local 這一刻實際擺的位置：片段自己的變形，開了跟隨鏡頭時位置換成讓目標在畫面中間（片段的位置當偏移）。
+ * 渲染、畫面 ↔ 素材座標換算、預覽的控制框都用這個，才對得上
+ */
+export function placedTransform(clip: Clip, media: { width: number; height: number } | undefined, local: number, aspect: number, modules?: Map<string, Module>): Transform {
+  const l = Math.min(clip.duration, Math.max(0, local));
+  const xf = clipTransformAt(clip, l);
+  if (!clip.followCam || !media || !('id' in media)) return xf;
+  const target = camTarget(clip, media as Media, l, modules ?? storeModules());
+  if (!target) return xf;
+  const [sw, sh] = fitSize(clip.fit === 'cover', (media.width || 1) / (media.height || 1), aspect);
+  const { fill, push, edge } = clip.followCam;
+  // 推近：從開頭到結尾縮放平均變成 push 倍
+  const grow = push && push > 0 && clip.duration > 0 ? Math.pow(push, l / clip.duration) : 1;
+  if ((fill && target[2] > 1e-4) || grow !== 1) {
+    // 跟主體大小：縮放到目標高度 = 畫面高度的 fill；不然照片段自己的。不露邊時不小於蓋滿畫面的大小；正負號（翻轉）照片段的
+    let kx = fill && target[2] > 1e-4 ? fill / (target[2] * sh) : Math.abs(xf.scaleX);
+    let ky = fill && target[2] > 1e-4 ? kx : Math.abs(xf.scaleY);
+    kx *= grow; ky *= grow;
+    if (edge) { kx = Math.max(kx, aspect / sw); ky = Math.max(ky, 1 / sh); if (fill) kx = ky = Math.max(kx, ky); }
+    xf.scaleX = Math.sign(xf.scaleX || 1) * Math.min(10, kx);
+    xf.scaleY = Math.sign(xf.scaleY || 1) * Math.min(10, ky);
+  }
+  const dx = (target[0] - 0.5) * sw * xf.scaleX, dy = (target[1] - 0.5) * sh * xf.scaleY;
+  const a = (xf.rotation * Math.PI) / 180;
+  const rx = dx * Math.cos(a) - dy * Math.sin(a), ry = dx * Math.sin(a) + dy * Math.cos(a);
+  let x = xf.x - rx / aspect, y = xf.y - ry;
+  if (edge) {
+    // 不露邊：素材（不算旋轉）一定蓋滿畫面；比畫面小就置中
+    const hw = (sw * Math.abs(xf.scaleX)) / aspect / 2, hh = (sh * Math.abs(xf.scaleY)) / 2;
+    x = hw >= 0.5 ? Math.max(0.5 - hw, Math.min(hw - 0.5, x)) : 0;
+    y = hh >= 0.5 ? Math.max(0.5 - hh, Math.min(hh - 0.5, y)) : 0;
+  }
+  return { ...xf, x, y };
+}
+
 /** 素材畫面上的一點（0..1，y 向下）→ 畫面座標 */
 export function mediaToFrame(clip: Clip, media: { width: number; height: number }, local: number, aspect: number, u: number, v: number): [number, number] {
-  const xf = clipTransformAt(clip, Math.min(clip.duration, Math.max(0, local)));
+  const xf = placedTransform(clip, media, local, aspect);
   // 以畫面高度為 1 的單位
   const [sw, sh] = fitSize(clip.fit === 'cover', (media.width || 1) / (media.height || 1), aspect);
   const dx = (u - 0.5) * sw * xf.scaleX, dy = (v - 0.5) * sh * xf.scaleY;
@@ -120,7 +184,7 @@ export function mediaToFrame(clip: Clip, media: { width: number; height: number 
 
 /** 畫面座標 → 素材畫面上的一點（mediaToFrame 的反函數） */
 export function frameToMedia(clip: Clip, media: { width: number; height: number }, local: number, aspect: number, x: number, y: number): [number, number] {
-  const xf = clipTransformAt(clip, Math.min(clip.duration, Math.max(0, local)));
+  const xf = placedTransform(clip, media, local, aspect);
   const [sw, sh] = fitSize(clip.fit === 'cover', (media.width || 1) / (media.height || 1), aspect);
   const rx = (x - 0.5 - xf.x) * aspect, ry = y - 0.5 - xf.y;
   const a = (-xf.rotation * Math.PI) / 180;
