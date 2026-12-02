@@ -75,6 +75,9 @@ ok(fractional.shots[0].b0 === 1.5 && fractional.shots.at(-1)?.b1 === 9.5, '小�
 const boardCuts = [{ b: 5.5, pin: true as const }, { b: 17.25 }, { b: 48.5 }];
 const boardInput = { ...input, board: { cuts: boardCuts, keepCuts: true, shots: [{ b0: 5.5, mediaId: 'a', in: 3 }] } };
 const boardPlan = planEdit(boardInput);
+const focusedBoardPlan = planEdit({ ...boardInput, board: { ...boardInput.board,
+  shots: [{ ...boardInput.board.shots[0], focus: { t: 3.5, x: .4, y: .5, w: .2, h: .2 } }] } });
+ok(focusedBoardPlan.shots.find((s) => s.b0 === 5.5)?.focus?.t === 3.5, '指定鏡頭的對焦傳入產生計畫');
 ok(JSON.stringify(boardPlan.shots.map((s) => s.b0)) === JSON.stringify([0, 5.5, 17.25, 48.5]), '保留切點精確重現 board');
 const pinnedA = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });
 const pinnedB = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, seeds: { ...pinnedA.seeds, cuts: pinnedA.seeds.cuts + 1 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });

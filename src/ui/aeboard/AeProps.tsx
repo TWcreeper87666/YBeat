@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Dices, Play } from 'lucide-react';
+import { ChevronDown, ChevronRight, Crosshair, Dices, Play } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { uid, useStore } from '../../store';
 import { usePrefs } from '../../prefs';
@@ -22,11 +22,12 @@ import { SPEED_NAMES, SPEED_VARIANTS, type SpeedVariant } from '../../engine/spe
 import { CommitNumber } from '../DragNumber';
 import { Seg, SegToggles, Switch } from '../Toggle';
 import { beatSeconds } from './beatView';
-import { overlaysForLane } from './trackLayout';
+import { overlaysForLane, pinBoardShot } from './trackLayout';
 import { editTrBlock, rerollTrBlock, setTrBlockWeights, trBlocks, trBlockWeight } from './focus';
 import { moduleGroups, previewModule, WeightList } from '../AutoEditPanel';
 import { findGroup } from '../dockTree';
 import { useDock } from '../Dock';
+import { openShotFocus } from '../LeadDialog';
 
 useAeBoardEdit.subscribe((s, p) => {
   if (!s.selection || s.selection === p.selection) return;
@@ -38,14 +39,14 @@ function LazyNumber(props: Omit<Parameters<typeof CommitNumber>[0], 'variant'>) 
   return <CommitNumber {...props} variant="text" />;
 }
 
-type Row = { label: string; node: React.ReactNode };
+type Row = { label: string; node: React.ReactNode; id?: string };
 function Section({ title, rows, extra }: { title: string; rows: Row[]; extra?: React.ReactNode }) {
   const [open, setOpen] = useState(true);
   return <>
     <div className="ec-row ec-section" onClick={() => setOpen(!open)}><div className="ec-left">
       <span className="twirl">{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</span>
       <span className="ec-sec-title">{title}</span></div></div>
-    {open && rows.map((r) => <div key={r.label} className="ec-row"><div className="ec-left ec-plain">
+    {open && rows.map((r) => <div key={r.label} className="ec-row" data-ae-focus={r.id === 'focus' || undefined}><div className="ec-left ec-plain">
       <span className="ec-label">{r.label}</span><div className="ec-node">{r.node}</div></div></div>)}
     {open && extra}
   </>;
@@ -146,9 +147,8 @@ export function AeInspector() {
     if (zone) void applyZones(() => editZones((list) => list.map((z) => z.id === zone.id ? { ...z, ...p } : z)));
   };
   const choose = (mediaId: string, start?: number) => {
-    if (!shot) return;
-    void editBoard({ ...board, shots: [...board.shots.filter((v) => v.b0 !== shot.b0),
-      { b0: shot.b0, mediaId, ...(start === undefined ? {} : { in: start }) }] });
+    if (!shot || rowLocked(board, 'shots')) return;
+    void editBoard(pinBoardShot(board, shot.b0, mediaId, start));
   };
   const reroll = () => {
     if (!shot || !source || rowLocked(board, 'shots')) return;
@@ -221,16 +221,23 @@ export function AeInspector() {
   }
   if (shot) {
     kind = $t('鏡頭'); name = view.media.find((m) => m.id === shot.mediaId)?.name ?? shot.mediaId;
+    const shotLocked = rowLocked(board, 'shots');
+    const focus = pin?.focus;
+    const openFocus = () => { if (!shotLocked) openShotFocus({ b0: shot.b0, mediaId: pin?.mediaId ?? shot.mediaId, start: pin?.in ?? shot.in, focus }); };
+    const clearFocus = () => { if (focus && !shotLocked) void editBoard({ ...board, shots: board.shots.map((s) => s.b0 === shot.b0 ? { b0: s.b0, mediaId: s.mediaId, in: s.in } : s) }); };
     rows.push({ title: $t('編排'), rows: [
-      { label: $t('模式'), node: <Seg value={pin ? 'pin' : 'auto'} on={(v) => rowLocked(board, 'shots') ? undefined : v === 'auto'
+      { label: $t('模式'), node: <div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><Seg value={pin ? 'pin' : 'auto'} on={(v) => rowLocked(board, 'shots') ? undefined : v === 'auto'
         ? void editBoard({ ...board, shots: board.shots.filter((s) => s.b0 !== shot.b0) }) : choose(shot.mediaId)}
-        opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /> },
+        opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /></div> },
       { label: $t('拍號'), node: text(`${shot.b0 + 1}–${shot.b1}`) },
-      { label: $t('素材'), node: <select className="select" value={pin?.mediaId ?? shot.mediaId}
+      { label: $t('素材'), node: <select className="select" disabled={shotLocked} value={pin?.mediaId ?? shot.mediaId}
         onChange={(e) => choose(e.target.value)}>{view.media.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select> },
       ...(view.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('影片起點'),
-        node: <LazyNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
-          onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} /> }] : []),
+        node: <div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><LazyNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
+          onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} /></div> }] : []),
+      { label: $t('對焦'), id: 'focus', node: <><div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><Seg value={focus ? 'pin' : 'auto'} on={(v) => v === 'pin' ? openFocus() : clearFocus()}
+        opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /></div>
+        {focus && <button className="ec-icon" title={$t('重新框選')} disabled={shotLocked} onClick={openFocus}><Crosshair size={13} /></button>}</> },
       { label: $t('重抽這一個'), node: <button className="btn" disabled={rowLocked(board, 'shots')} onClick={reroll}><Dices size={13} />{$t('換一個')}</button> },
     ] });
   }

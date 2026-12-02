@@ -256,7 +256,8 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     const c = makeClip({ mediaId: m.srcId ?? m.id, start, duration, in: inn + (m.from ?? 0), volume: 0 });
     // 有主角：從主角的臉開始追（框選目標），不會跟到同框的別人
     // 有裁切：分析結果是框內座標，追蹤用的框要換回整個畫面
-    let anchor = sh.anchor && m.crop ? outOfCrop(sh.anchor, m.crop) : sh.anchor;
+    let anchor = sh.focus ?? sh.anchor;
+    if (anchor && m.crop) anchor = outOfCrop(anchor, m.crop);
     // 鏡頭裡沒有主角：從這個鏡頭中間最大的那張臉開始追（一般的臉部追蹤是整支影片挑一個人，這段可能是別人；有裁切時還可能在框外）
     if (!anchor && sh.face) {
       const cd = m.crop ? cropDims(m, m.crop) : m;
@@ -276,6 +277,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
         c.followCam = { edge: true, smooth: 0.3, push: +(z1 / z0).toFixed(3) };
       } else c.keys = facePush(sh.face, dims, aspect, duration);
     }
+    if (sh.focus && c.subject && !c.followCam && !sh.face) c.followCam = { edge: true, smooth: 0.3 };
     if (sp) {
       const n = sh.b1 - sh.b0;
       const origin = sh.b0 - Math.floor(sh.b0);

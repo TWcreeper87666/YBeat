@@ -113,7 +113,7 @@ export interface AeBoard {
   /** 所有切點（小數拍號，排序）；pin = 指定 */
   cuts: { b: number; pin?: true }[];
   /** 指定的鏡頭（用 b0 對應）：footage id，起點相對 footage（秒） */
-  shots: { b0: number; mediaId: string; in?: number }[];
+  shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number } }[];
   /** 排過的跳出（有 = 只用這些；「重抽」保留，「全部重抽」清掉） */
   pops?: PlanPop[];
   /** 改過的特效層（rule = 特效層 id；spans = 拍號範圍）：那一層只用這些 */

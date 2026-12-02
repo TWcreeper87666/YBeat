@@ -1,5 +1,6 @@
 /** 英文對照：key = 介面原文（中文） */
 export const EN: Record<string, string> = {
+  '對焦': 'Focus',
   '跟拍': 'Beat sync',
   '對齊節拍': 'Align beats',
   '轉成曲線': 'Convert to curve',

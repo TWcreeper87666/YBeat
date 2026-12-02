@@ -166,6 +166,8 @@ export interface PlanShot {
   b0: number; b1: number; mediaId: string; in: number; motion?: KenBurns; transition?: PlanTransition; speed?: PlanSpeed; face?: FaceBox; push?: true;
   /** 主角的臉（素材時間，不含指定片段的起點）：片段從這裡開始追主角 */
   anchor?: { t: number; x: number; y: number; w: number; h: number };
+  /** 手動對焦，使用裁切後的素材座標與素材時間 */
+  focus?: { t: number; x: number; y: number; w: number; h: number };
   /** 鏡頭中間附近實際偵測到的最大的臉（裁切過的片段沒有主角時，從這裡開始追） */
   faceAnchor?: { t: number; x: number; y: number; w?: number; h: number };
 }
@@ -199,7 +201,7 @@ export interface PlanInput {
   seeds?: PlanSeeds;
   range?: [number, number];
   options?: PlanOptions;
-  board?: { cuts?: { b: number; pin?: true }[]; keepCuts?: boolean; shots?: { b0: number; mediaId: string; in?: number }[];
+  board?: { cuts?: { b: number; pin?: true }[]; keepCuts?: boolean; shots?: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number } }[];
     /** 指定的跳出（有 = 只用這些，不再自動挑） */
     pops?: PlanPop[];
     /** 改過的特效層（rule = 特效層 id）：那一層只用這些範圍 */
@@ -617,6 +619,7 @@ function shots(ctx: Context) {
       if (pinIndex >= 0) queue.splice(pinIndex, 1);
     } else if (choice >= 0) queue.splice(choice, 1);
     const shot: PlanShot = { b0, b1, mediaId: item.id, in: 0 };
+    if (pinned?.focus) shot.focus = pinned.focus;
     if (item.kind === 'video') {
       if (item.duration + 1e-9 < shotSec) { plan.shots.push(shot); previousMedia = item.id; previousSrc = srcOf(item); continue; }
       const latest = Math.max(0, item.duration - duration(b0, b1));

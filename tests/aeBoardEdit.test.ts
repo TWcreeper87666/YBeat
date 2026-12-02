@@ -10,7 +10,7 @@ import { songClip, TAKE_STYLE, useAutoEdit } from '../src/engine/autoEditSetting
 import { editBoard, moveBoardCut, refreshBoardView, stablePlan, useAeBoardEdit } from '../src/engine/aeBoardEdit';
 import { resetHistory, undo } from '../src/engine/history';
 import { beatSeconds, secondsBeat, beatTimelineTime, timelineTimeBeat, beatRulerSteps } from '../src/ui/aeboard/beatView';
-import { overlaysForLane, readRowHeights, replaceBoardShot } from '../src/ui/aeboard/trackLayout';
+import { overlaysForLane, pinBoardShot, readRowHeights, replaceBoardShot } from '../src/ui/aeboard/trackLayout';
 import { preserveOverlayLanes, preserveTransitions, splitTrSpan, splitZone } from '../src/engine/aeBoardSplit';
 import { packProject } from '../src/engine/project';
 import { validateProject } from '../src/engine/projectValidate';
@@ -60,6 +60,12 @@ async function main() {
   assert(planBoard(prep, speedPinned, { shots: true }).board.speeds?.[0].variant === null &&
     !planBoard(prep, speedPinned, { all: true }).board.speeds, '一般重抽保留變速指定，全部重抽清掉');
   const replaced = replaceBoardShot(initial.board, initial.plan.shots[0].b0, image('b'), 2);
+  const focusedBoard = { ...initial.board, shots: [{ b0: 0, mediaId: 'a', in: 0,
+    focus: { t: 0, x: .5, y: .5, w: .2, h: .2 } }] };
+  assert(!pinBoardShot(focusedBoard, 0, 'b', 0).shots[0].focus &&
+    !pinBoardShot(focusedBoard, 0, 'a', 1).shots[0].focus &&
+    !replaceBoardShot(focusedBoard, 0, image('b'), 2)?.shots[0].focus,
+    '換素材、影片起點或拖入新素材會清除對焦');
   assert(replaced?.shots.some((shot) => shot.b0 === initial.plan.shots[0].b0 && shot.mediaId === 'b' && shot.in === 0) &&
     initial.board.shots !== replaced.shots && !replaceBoardShot(initial.board, 0, songMedia, 2),
     '拖素材替換只寫入有效的影像鏡頭 pin');
@@ -142,7 +148,8 @@ async function main() {
       overlays.every((o) => o.lane !== 1), '兩種重抽都保留鎖定特效層並更新未鎖定層');
   }
   const saved = packProject(useStore.getState());
-  const newBoard = { ...useAutoEdit.getState().song!.board!, tr: [{ b: 4, moduleId: 'tr-crashzoom', beats: 1 }],
+  const newBoard = { ...useAutoEdit.getState().song!.board!, shots: focusedBoard.shots,
+    tr: [{ b: 4, moduleId: 'tr-crashzoom', beats: 1 }],
     speeds: [{ b0: 0, variant: null as null }, { b0: 4, variant: 'rewindToCut' as const, intensity: 0.6 }],
     locks: ['tr', 'speed', 'pops'] };
   useAutoEdit.setState({ song: { ...useAutoEdit.getState().song!, board: newBoard } });
@@ -159,6 +166,8 @@ async function main() {
   assert((TAKE_STYLE as readonly string[]).includes('peak'), '高潮設定跟著每一版存');
   assert(JSON.stringify(loadedPins.autoEdit?.song?.board?.tr) === JSON.stringify(newBoard.tr) &&
     JSON.stringify(loadedPins.autoEdit?.song?.board?.speeds) === JSON.stringify(newBoard.speeds), '單切點轉場與變速指定專案存讀');
+  assert(JSON.stringify(loadedPins.autoEdit?.song?.board?.shots[0].focus) === JSON.stringify(focusedBoard.shots[0].focus),
+    '專案存讀保留鏡頭對焦');
   const loaded = validateProject(JSON.parse(JSON.stringify({ ...saved, clips: [],
     autoEdit: { ...saved.autoEdit, takes: [], lastTake: null } })));
   assert(loaded.autoEdit?.song?.board?.locks?.[0] === 'fx-a', '專案存讀保留編排列鎖');

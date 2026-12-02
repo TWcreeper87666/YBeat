@@ -78,7 +78,18 @@ export function validateProject(input: unknown): ValidProject {
           if (speed.intensity !== undefined) num(speed.intensity, `${at}.intensity`);
         });
       }
-      arr(part.shots, `${path}.${key}.shots`).forEach((x, i) => footageRef(obj(x, `${path}.${key}.shots[${i}]`).mediaId, `${path}.${key}.shots[${i}].mediaId`));
+      arr(part.shots, `${path}.${key}.shots`).forEach((x, i) => {
+        const at = `${path}.${key}.shots[${i}]`, shot = obj(x, at);
+        footageRef(shot.mediaId, `${at}.mediaId`);
+        if (shot.focus !== undefined) {
+          const focus = obj(shot.focus, `${at}.focus`);
+          const x = num(focus.x, `${at}.focus.x`), y = num(focus.y, `${at}.focus.y`);
+          const w = num(focus.w, `${at}.focus.w`), h = num(focus.h, `${at}.focus.h`);
+          num(focus.t, `${at}.focus.t`);
+          if (w <= 0 || h <= 0 || x - w / 2 < -0.000001 || y - h / 2 < -0.000001 ||
+            x + w / 2 > 1.000001 || y + h / 2 > 1.000001) fail(`${at}.focus`);
+        }
+      });
       if (part.pops !== undefined) arr(part.pops, `${path}.${key}.pops`).forEach((x, i) => {
         const pop = obj(x, `${path}.${key}.pops[${i}]`);
         footageRef(pop.mediaId, `${path}.${key}.pops[${i}].mediaId`);

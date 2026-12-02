@@ -289,7 +289,7 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
       speeds: locks.has('speed') ? next.speeds : undefined } : next;
     // 鏡頭鎖住：每個鏡頭都當成指定的排（素材、起點不變），轉場、變速照新的鏡頭重算
     const source = locks.has('shots') && cur.plan && cur.board?.n === next.n
-      ? { ...base, shots: cur.plan.shots.map((s) => ({ b0: s.b0, mediaId: s.mediaId, in: s.in })) } : base;
+      ? { ...base, shots: cur.plan.shots.map((s) => ({ b0: s.b0, mediaId: s.mediaId, in: s.in, ...(cur.board?.shots.find((p) => p.b0 === s.b0)?.focus ? { focus: cur.board.shots.find((p) => p.b0 === s.b0)!.focus } : {}) })) } : base;
     const result = planBoard(prep, source, flags);
     if (!fresh && !all && cur.plan && cur.board && cur.board.n === next.n) result.plan = stablePlan(cur.plan, result.plan, cur.board, source, flags, zones);
     if (cur.plan && cur.board && cur.board.n === next.n) {

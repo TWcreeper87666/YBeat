@@ -2,7 +2,7 @@ import { useSession } from '../../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { listenPointerDrag } from '../pointerDrag';
 import { takeById, takeClipAt, toggleTakeLock } from '../../engine/takes';
-import { Lock, Pin } from 'lucide-react';
+import { Crosshair, Lock, Pin } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { keyOf, parseKey, uid, useStore } from '../../store';
 import { currentZones, editZones, songSource, zoneBeat, zoneTime } from '../../engine/autoEditApply';
@@ -437,6 +437,7 @@ export function BoardRows(p: RowProps) {
         if (!visible(shot.b0, shot.b1)) return null;
         const item = data.media.find((m) => m.id === shot.mediaId);
         const pinned = board.shots.some((v) => v.b0 === shot.b0);
+        const focused = board.shots.some((v) => v.b0 === shot.b0 && v.focus);
         const clip = source && takeClipAt(take?.id, beatSeconds(source, shot.b0));
         return <div key={shot.b0} data-b0={shot.b0} className={`aeb-shot ${pinned ? 'pin' : ''} ${dropShot === shot.b0 ? 'drop-target' : ''} ${selection?.kind === 'shot' && selection.beats.includes(shot.b0) ? 'on' : ''}`}
           style={box(shot.b0, shot.b1)} data-narrow={narrow(shot.b0, shot.b1) || undefined} title={item?.name ?? shot.mediaId}
@@ -458,7 +459,8 @@ export function BoardRows(p: RowProps) {
             return m ? <ClipBars clip={clip} media={m} width={x(shot.b1) - x(shot.b0)} /> : null; })()}
           <span className="aeb-shot-title">{item?.name ?? media.find((m) => m.id === clip?.mediaId)?.name}</span>
           {(clip?.locked || pinned) && <span className="aeb-shot-name">{clip?.locked && <LockIco onUnlock={() => lockShot(shot.b0)} />}
-            {pinned && <Pin size={10} className="link-ico" />}</span>}
+            {pinned && <Pin size={10} className="link-ico" />}{focused && <button className="ec-icon" title={$t('對焦')} onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => { e.stopPropagation(); p.select({ kind: 'shot', beats: [shot.b0] }); requestAnimationFrame(() => document.querySelector('[data-ae-focus="true"]')?.scrollIntoView({ block: 'nearest' })); }}><Crosshair size={11} /></button>}</span>}
           {shot.b1 < n && <span className="aeb-edge end" onPointerDown={(e) => cutDown(e, shot.b1)} />}
         </div>;
       })}

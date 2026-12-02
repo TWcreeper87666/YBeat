@@ -270,6 +270,23 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
 // 再一版：正在編輯的那一版還在就可以（每一版自己存，時間軸上改不到它的內容）
 {
   reset();
+  const focus = { t: .5, x: .2, y: .4, w: .1, h: .2 };
+  const focused: EditPlan = { seed: 1, recipe: 'rhythm', overlays: [], pops: [], shots: [
+    { b0: 0, b1: 4, mediaId: 'v@seg', in: 0, focus,
+      anchor: { t: 0, x: .8, y: .8, w: .1, h: .1 } },
+  ] };
+  const footage = { ...media[0], id: 'v@seg', srcId: 'v', from: 1, duration: 2,
+    crop: { x: .25, y: .1, w: .5, h: .8 } };
+  const clip = planItems(focused, src, S(), [footage]).clips[0];
+  const anchor = clip.subject?.kind === 'box' ? clip.subject.anchors[0] : undefined;
+  ok(!!anchor && anchor.t === 1.5 && Math.abs(anchor.box[0] - .35) < 1e-9 &&
+    Math.abs(anchor.box[1] - .42) < 1e-9, '手動對焦優先於主角，裁切座標與素材時間換回原素材');
+  ok(!!clip.followCam?.edge && clip.followCam.push === undefined, '沒有臉的對焦跟隨鏡頭但不推近');
+}
+
+// 再一版：正在編輯的那一版還在就可以（每一版自己存，時間軸上改不到它的內容）
+{
+  reset();
   useAutoEdit.setState({ takes: [buildTake('t1', 'v1', { clips: [makeClip({ mediaId: 'i', start: 0, duration: 1 })], effects: [], audios: [], anims: [] }, 0)] });
   useAutoEdit.getState().set({ lastTake: { id: 't1', sig: '' } });
   ok(canReplaceLast(), '正在編輯的那一版還在 → 可以再一版');

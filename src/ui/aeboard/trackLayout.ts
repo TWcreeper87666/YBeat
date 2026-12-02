@@ -32,3 +32,9 @@ export function replaceBoardShot(board: AeBoard, b0: number, media: Footage, sec
   const pin = { b0, mediaId: media.id, in: 0 };
   return { ...board, shots: [...board.shots.filter((shot) => shot.b0 !== b0), pin].sort((a, b) => a.b0 - b.b0) };
 }
+
+/** 換素材或起點後，原先框的位置不再對應新畫面。 */
+export function pinBoardShot(board: AeBoard, b0: number, mediaId: string, start?: number): AeBoard {
+  return { ...board, shots: [...board.shots.filter((shot) => shot.b0 !== b0),
+    { b0, mediaId, ...(start === undefined ? {} : { in: start }) }] };
+}
