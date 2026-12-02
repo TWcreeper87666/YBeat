@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
-import { attachedAudioIds, keyOf, uid, usedMediaIds, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, trackIndex, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { attachedAudioIds, keyOf, uid, usedMediaIds, makeClip, remapFor, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, trackIndex, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
 import { allTakes } from '../engine/takes';
 import { mediaUseCount } from '../engine/itemTypes';
 import { fxLevel } from '../engine/tracks';
@@ -1852,6 +1852,7 @@ export function EffectInspector({ id }: { id: string }) {
   const time = useSession((s) => s.time) - effectOffset(id);
   if (!fx) return null;
   if (mod?.kind === 'transition') return <TransitionBlockInspector fx={fx} />;
+  if (fx.kind === 'remap' && fx.remap) return <RemapBlockInspector fx={fx} />;
   const updateEffect = updateEffectById;
   // 那一版裡的特效是巢狀畫的，預覽上的座標對不上：不提供在預覽中畫遮罩 / 拖控制點
   const nested = effectInTake(id);
@@ -1948,6 +1949,35 @@ export function EffectInspector({ id }: { id: string }) {
       }
     />
   );
+}
+
+function RemapBlockInspector({ fx }: { fx: FxItem }) {
+  const modules = useStore((s) => s.modules);
+  const time = useSession((s) => s.time) - effectOffset(fx.id);
+  const remap = fx.remap!;
+  const host = fxHost(fx.id)!;
+  const mod = modules.find((m) => m.id === remap.moduleId);
+  const local = Math.min(fx.duration, Math.max(0, time - fx.start));
+  const span = { start: fx.start, duration: fx.duration, remap };
+  const setRemap = (next: Clip['remap']) => updateEffectById(fx.id, { moduleId: next.moduleId === 'remap-beat' ? beatModuleId(next.beat!.variant) : next.moduleId, remap: next, params: next.params });
+  const beat = remap.beat;
+  const sections: Section[] = [
+    { id: 'info', title: $t('資訊'), rows: infoRows(fx, undefined, (v) => updateEffectById(fx.id, { duration: Math.max(0.05, Math.min(v, maxDurFor('effect', fx))) })) },
+    { id: 'speed', title: $t('變速'),
+      ...(remap.moduleId === CURVE_ID ? { channels: [curveChannel(makeClip({ mediaId: '', start: fx.start, duration: fx.duration, remap }), undefined, local)] } : {}),
+      rows: [
+        { label: $t('種類'), node: <select className="select" value={beat ? beatModuleId(beat.variant) : fx.moduleId} onChange={(e) => setRemap(remapFor(makeClip({ mediaId: '', start: fx.start, duration: fx.duration, remap }), e.target.value, modules))}>
+          {modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-beat').map((m) => <option key={m.id} value={m.id}>{displayName(m.name)}</option>)}
+        </select> },
+        ...(beat ? [
+          { label: $t('強度'), node: <DragNumber value={Math.round(beat.intensity * 100)} min={0} max={100} step={1} suffix="%" def={50} onChange={(v) => setRemap({ ...remap, beat: { ...beat, intensity: v / 100 } })} /> },
+          { label: '', node: <button className="btn" onClick={() => setRemap(alignBeatRemap(span))}>{$t('對齊節拍')}</button> },
+          { label: '', node: <button className="btn" onClick={() => setRemap(bakeBeatRemap(span))}>{$t('轉成曲線')}</button> },
+          ...(!beatRemapAligned(span) ? [{ label: '', node: <span className="muted small">{$t('未對齊節拍')}</span> }] : []),
+        ] : mod && remap.moduleId !== CURVE_ID ? paramRows(parseParams(mod.code), remap.params, (params) => setRemap({ ...remap, params })) : []),
+      ] },
+  ];
+  return <EffectControls host={host} sections={sections} title={<Title kind="k-fx" label={$t('變速')} name={fx.name ?? (mod ? displayName(mod.name) : '')} onRename={(n) => useStore.getState().renameItem('effect', fx.id, n)} />} />;
 }
 
 /** 沒有時間軸的屬性列表（轉場、音訊） */

@@ -179,6 +179,9 @@ export interface PasteResult { conflict: boolean; fit: DropFit | null; preview: 
 
 export interface FxItem extends ItemBase {
   id: string;
+  /** Speed block; absent for an ordinary effect. */
+  kind?: 'remap';
+  remap?: Clip['remap'];
   moduleId: string;
   params: ParamValues;
   /** 參數跟著音量 / 節拍 / 隨機變化 */
@@ -525,6 +528,13 @@ export function stretchPatch(type: ItemType, it: AnyItem, anchor: number, s: num
   }
   if (type === 'audio') return { ...base, rate: ((it as AudioClip).rate ?? 1) / s, keys: scaleKeyMap((it as AudioClip).keys, s), regions: (it as AudioClip).regions } as Partial<AudioClip>;
   const f = it as FxItem;
+  if (f.kind === 'remap' && f.remap) return { ...base,
+    remap: f.remap.moduleId === 'remap-beat' && f.remap.beat
+      ? { ...f.remap, beat: { ...f.remap.beat, beatTimes: f.remap.beat.beatTimes.map((b) => b * s) } }
+      : f.remap.moduleId === CURVE_ID && f.remap.keys
+        ? { ...f.remap, keys: scaleKeyList(f.remap.keys, s) }
+        : f.remap,
+  } as Partial<FxItem>;
   // 有觸發的方塊：關鍵影格是「每次觸發」的時間，不跟著方塊長度縮放
   if (f.trigger) return base as Partial<FxItem>;
   return {
@@ -532,6 +542,12 @@ export function stretchPatch(type: ItemType, it: AnyItem, anchor: number, s: num
     keys: scaleKeyMap(f.keys, s),
     ...(f.stack ? { stack: f.stack.map((x) => (x.keys ? { ...x, keys: scaleKeyMap(x.keys, s) as Record<string, Keyframe[]> } : x)) } : {}),
   } as Partial<FxItem>;
+}
+
+function resizedBlockRemap(f: FxItem, duration: number): Clip['remap'] | undefined {
+  if (f.kind !== 'remap' || f.remap?.moduleId !== CURVE_ID || !f.remap.keys?.length || f.duration <= 0 || duration === f.duration) return undefined;
+  const ratio = duration / f.duration;
+  return { ...f.remap, keys: f.remap.keys.map((k) => ({ ...k, t: k.t * ratio, v: k.v * ratio })) };
 }
 
 /**
@@ -1024,7 +1040,11 @@ export const useStore = create<State>()(
             const apply = <T extends AnyItem>(type: ItemType, list: T[]) =>
               list.map((x) => {
                 const p = patches[keyOf(type, x.id)];
-                return p && !trackLocked(s, type, x.trackId) && !trackLocked(s, type, p.trackId ?? x.trackId) ? ({ ...x, ...(x.locked ? unGeo(p) : p) } as T) : x;
+                if (!p || trackLocked(s, type, x.trackId) || trackLocked(s, type, p.trackId ?? x.trackId)) return x;
+                const patch = x.locked ? unGeo(p) : p;
+                const remap = type === 'effect' && patch.duration !== undefined && (!(patch as Partial<FxItem>).remap || (patch as Partial<FxItem>).remap === (x as FxItem).remap)
+                  ? resizedBlockRemap(x as FxItem, patch.duration) : undefined;
+                return { ...x, ...patch, ...(remap ? { remap } : {}) } as T;
               });
             return { clips: apply('clip', s.clips), effects: apply('effect', s.effects), audios: apply('audio', s.audios),
               anims: apply('anim', s.anims).map((a) => {
@@ -1217,14 +1237,16 @@ export const useStore = create<State>()(
           if (s.tracks.fx[track]?.locked) return;
           // 轉場模組放到特效軌 = 轉場方塊：範圍內每個剪接點自動套用
           const isTr = m.kind === 'transition';
-          const duration = combo ? combo.fx.duration : isTr ? TR_BLOCK_DUR : parseDuration(m.code, 0.5);
+          const duration = combo ? combo.fx.duration : isTr ? TR_BLOCK_DUR : m.kind === 'remap' ? 2 : parseDuration(m.code, 0.5);
           const trackId = trackAt(s.tracks, 'fx', track);
           const at = fitStart(spansOf(s), laneOf('effect', trackId), Math.max(0, start), duration);
           const fx: FxItem = combo
             ? { ...comboItem(combo), id: uid(), start: at, trackId }
             : isTr
               ? { id: uid(), moduleId, params: {}, start: at, duration, trackId, trigger: { kind: 'cut' }, trDur: transDur() }
-              : { id: uid(), moduleId, params: {}, start: at, duration, trackId };
+              : m.kind === 'remap'
+                ? { id: uid(), kind: 'remap', moduleId, params: {}, remap: remapFor(makeClip({ mediaId: '', start: at, duration, trackId }), moduleId, s.modules), start: at, duration, trackId }
+                : { id: uid(), moduleId, params: {}, start: at, duration, trackId };
           set({ effects: [...s.effects, fx], selection: { type: 'effect', id: fx.id }, selected: [keyOf('effect', fx.id)] });
           useSession.setState({ leftTab: 'editor' });
         },
@@ -1241,7 +1263,7 @@ export const useStore = create<State>()(
           useSession.setState({ leftTab: 'editor' });
         },
 
-        updateEffect: (id, patch) => set((s) => ({ effects: s.effects.map((e) => (e.id === id ? { ...e, ...patch } : e)) })),
+        updateEffect: (id, patch) => set((s) => ({ effects: s.effects.map((e) => (e.id === id ? { ...e, ...patch, ...(patch.duration !== undefined && !patch.remap ? { remap: resizedBlockRemap(e, patch.duration) ?? e.remap } : {}) } : e)) })),
 
         replaceEffect: (id, moduleId) => (useSession.setState({ leftTab: 'editor' }),
           set((s) => ({
@@ -1253,9 +1275,11 @@ export const useStore = create<State>()(
               const combo = fxCombo(moduleId);
               if (combo) {
                 const c = comboItem(combo);
-                return { ...e, name: c.name, moduleId: c.moduleId, params: c.params, keys: { ...(c.keys ?? {}), ...keys }, audio: c.audio, stack: c.stack, trigger: c.trigger };
+                return { ...e, name: c.name, kind: undefined, remap: undefined, moduleId: c.moduleId, params: c.params, keys: { ...(c.keys ?? {}), ...keys }, audio: c.audio, stack: c.stack, trigger: c.trigger };
               }
-              return { ...e, name: undefined, moduleId, params: {}, keys };
+              const m = s.modules.find((x) => x.id === moduleId);
+              if (m?.kind === 'remap') return { ...e, name: undefined, kind: 'remap' as const, moduleId, remap: remapFor(makeClip({ mediaId: '', start: e.start, duration: e.duration }), moduleId, s.modules), params: {}, keys: {} };
+              return { ...e, name: undefined, kind: undefined, remap: undefined, moduleId, params: {}, keys };
             }),
             selection: { type: 'effect', id },
             selected: [keyOf('effect', id)],

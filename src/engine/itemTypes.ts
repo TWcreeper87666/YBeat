@@ -78,7 +78,22 @@ export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: 
       ...e, moduleId: e.moduleId === from ? to : e.moduleId,
       stack: e.stack?.map((f) => f.moduleId === from ? { ...f, moduleId: to } : f),
     },
-    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'fx'); ctx.moduleRef(v, path); if (v.stack !== undefined) ctx.fxList(v.stack, `${path}.stack`); },
+    validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'fx'); ctx.moduleRef(v, path);
+      if (v.kind !== undefined && v.kind !== 'remap') throw new Error(`${path}.kind`);
+      if (v.kind === 'remap') {
+        const remap = ctx.obj(v.remap, `${path}.remap`);
+        if (typeof remap.moduleId !== 'string' || !remap.moduleId) throw new Error(`${path}.remap.moduleId`);
+        ctx.obj(remap.params, `${path}.remap.params`);
+        if (remap.beat !== undefined) {
+          const beat = ctx.obj(remap.beat, `${path}.remap.beat`);
+          if (!SPEED_VARIANTS.includes(beat.variant as SpeedVariant)) throw new Error(`${path}.remap.beat.variant`);
+          ctx.num(beat.intensity, `${path}.remap.beat.intensity`);
+          const times = ctx.arr(beat.beatTimes, `${path}.remap.beat.beatTimes`);
+          if (times.length < 2) throw new Error(`${path}.remap.beat.beatTimes`);
+          times.forEach((t, i) => { ctx.num(t, `${path}.remap.beat.beatTimes[${i}]`); if (i && (t as number) <= (times[i - 1] as number)) throw new Error(`${path}.remap.beat.beatTimes[${i}]`); });
+        }
+      }
+      if (v.stack !== undefined) ctx.fxList(v.stack, `${path}.stack`); },
   },
   audio: {
     list: 'audios', kind: 'audio', mediaRefs: (a) => [a.mediaId], moduleRefs: () => [],

@@ -63,6 +63,10 @@ function laneDuration(payload: DragPayload): { dur: number; label: string; accep
     const m = s.modules.find((x) => x.id === payload.id);
     return { dur: TR_BLOCK_DUR, label: m ? displayName(m.name) : '', accepts: (k) => k === 'fx' };
   }
+  if (payload.kind === 'module' && payload.moduleKind === 'remap') {
+    const m = s.modules.find((x) => x.id === payload.id);
+    return { dur: 2, label: m ? displayName(m.name) : '', accepts: (k) => k === 'fx' };
+  }
   if (payload.kind === 'color') return { dur: stillDur(), label: payload.color, accepts: (k) => k === 'video' };
   if (payload.kind === 'text') {
     const p = userTextStyle(payload.preset) ?? TEXT_PRESETS.find((x) => x.id === payload.preset);
@@ -75,7 +79,6 @@ function laneDuration(payload: DragPayload): { dur: number; label: string; accep
 
 /** 這個拖曳內容可以放在哪種軌道（給時間軸顯示可放 / 不可放） */
 export function laneAccepts(payload: DragPayload, kind: TrackKind): boolean {
-  if (payload.kind === 'module' && payload.moduleKind === 'remap') return false;
   return laneDuration(payload)?.accepts(kind) ?? false;
 }
 
@@ -182,6 +185,10 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     if (alt && isTrBlock(fxUnder)) return { kind: 'effect', fxId: fxUnder.id };
     return laneTarget();
   }
+  if (payload.kind === 'module' && payload.moduleKind === 'remap' && fxUnder) {
+    if (alt && fxUnder.kind === 'remap') return { kind: 'effect', fxId: fxUnder.id };
+    return laneTarget();
+  }
 
   // 轉場拖到時間軸上已經有的轉場方塊 → 換掉那個轉場（長度保留）。
   // 要先判斷：剪接點的轉場方塊有一半蓋在前一個片段上，不先判斷會被當成放到前一個片段
@@ -195,7 +202,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
 
   // 片段上的放置：轉場 / 變速 / 重新連結遺失素材
   if (payload.kind === 'module' && payload.moduleKind !== 'effect' && (clip || payload.moduleKind === 'remap')) {
-    if (!clip) return null;
+    if (!clip) return laneTarget();
     if (payload.moduleKind === 'transition') {
       // 放在片段後段、而且後面沒有緊貼的片段 → 轉出（轉到透明）；其他 → 進場（前面沒片段就從透明轉入）
       const next = s.clips.find((c) => c.trackId === clip.trackId && c.id !== clip.id && Math.abs(clip.start + clip.duration - c.start) < 0.01);
@@ -283,7 +290,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     const hits = spans.filter((o) => time < o.start + o.duration - 1e-4 && o.start < time + info.dur - 1e-4);
     if (!hits.length) return { kind: 'lane', lane, idx, time, duration: info.dur, label: info.label };
     const tr = payload.moduleKind === 'transition';
-    const replaceId = fxUnder && fxUnder.trackId === tid && isTrBlock(fxUnder) === tr ? fxUnder.id : undefined;
+    const replaceId = fxUnder && fxUnder.trackId === tid && isTrBlock(fxUnder) === tr && (fxUnder.kind === 'remap') === (payload.moduleKind === 'remap') ? fxUnder.id : undefined;
     let gap = Infinity;
     for (const o of spans) if (o.start + o.duration > time + 1e-4) gap = Math.min(gap, Math.max(0, o.start - time));
     const fit = gap >= 0.05 && gap < info.dur - 1e-4 ? { duration: gap, speed: false } : null;

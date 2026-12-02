@@ -57,19 +57,19 @@ export function clipBeatTimes(clip: Pick<Clip, 'start' | 'duration'>, grid = tri
   return [0, ...interior.map((t) => t - start), duration];
 }
 
-export function beatRemapAligned(clip: Clip, grid = triggerBeats(1)): boolean {
+export function beatRemapAligned(clip: Pick<Clip, 'start' | 'duration' | 'remap'>, grid = triggerBeats(1)): boolean {
   if (clip.remap.moduleId !== 'remap-beat' || !clip.remap.beat) return true;
   const saved = clip.remap.beat.beatTimes;
   const current = clipBeatTimes(clip, grid);
   return saved.length === current.length && saved.every((t, i) => Math.abs(t - current[i]) <= 1 / 60 + 1e-6);
 }
 
-export function alignBeatRemap(clip: Clip, grid = triggerBeats(1)): Clip['remap'] {
+export function alignBeatRemap(clip: Pick<Clip, 'start' | 'duration' | 'remap'>, grid = triggerBeats(1)): Clip['remap'] {
   if (beatRemapAligned(clip, grid)) return clip.remap;
   const { spanBeats: _span, beatOrigin: _origin, hitBeat: _hit, ...beat } = clip.remap.beat!;
   return { ...clip.remap, beat: { ...beat, beatTimes: clipBeatTimes(clip, grid) } };
 }
 
-export function bakeBeatRemap(clip: Clip): Clip['remap'] {
+export function bakeBeatRemap(clip: Pick<Clip, 'duration' | 'remap'>): Clip['remap'] {
   return { moduleId: 'remap-curve', params: {}, keys: beatRemapKeys(clip.remap, clip.duration) };
 }

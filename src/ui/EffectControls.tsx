@@ -142,6 +142,10 @@ export function fxHost(fxId: string): Host | null {
     setKeys(ch, list, base) {
       const cur = effectById(fxId);
       if (!cur) return;
+      if (cur.kind === 'remap' && ch === REMAP_CH && cur.remap) {
+        updateEffectById(fxId, { remap: { ...cur.remap, keys: list?.length ? sortKeys(list) : [newKey(0, base ?? 0)] } });
+        return;
+      }
       // 疊加的特效：channel 跟片段特效一樣是 cfx:<id>:<參數>
       const cf = parseCfx(ch);
       if (cf) {
@@ -164,6 +168,10 @@ export function fxHost(fxId: string): Host | null {
     setBase(ch, v) {
       const cur = effectById(fxId);
       if (!cur) return;
+      if (cur.kind === 'remap' && ch === REMAP_CH && cur.remap) {
+        updateEffectById(fxId, { remap: { ...cur.remap, keys: [newKey(0, v)] } });
+        return;
+      }
       const cf = parseCfx(ch);
       if (cf) {
         const f = cur.stack?.find((x) => x.id === cf.fxId);
@@ -239,6 +247,7 @@ function currentKeys(owner: string, ch: string): Keyframe[] {
   }
   if (hostKinds[type]) return hostKinds[type].keys(id, ch);
   const fx = effectById(id);
+  if (ch === REMAP_CH && fx?.kind === 'remap') return fx.remap?.keys ?? [];
   const cf = parseCfx(ch);
   if (cf) return fx?.stack?.find((f) => f.id === cf.fxId)?.keys?.[cf.ch] ?? [];
   return fx?.keys?.[ch] ?? [];

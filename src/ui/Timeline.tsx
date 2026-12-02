@@ -1327,7 +1327,7 @@ const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, mar
   return (
     <div
       data-key={key}
-      className={`fxitem ${f.locked ? 'locked' : ''} ${f.duration * pps < NARROW ? 'narrow' : ''} ${tr ? 'trblock' : ''} ${sel ? 'sel' : ''} ${drop ? 'drop-hint replace' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected ? 'move-affected' : ''} ${opCls}`}
+      className={`fxitem ${f.locked ? 'locked' : ''} ${f.duration * pps < NARROW ? 'narrow' : ''} ${tr ? 'trblock' : ''} ${f.kind === 'remap' ? 'remapblock' : ''} ${sel ? 'sel' : ''} ${drop ? 'drop-hint replace' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected ? 'move-affected' : ''} ${opCls}`}
       style={{ left: f.start * pps, width: Math.max(1, f.duration * pps), '--x': `${f.start * pps}px`, '--w': `${Math.max(1, f.duration * pps)}px`, '--overlap-left': `${preview.affected?.left ?? 0}px`, '--overlap-width': `${preview.affected?.width ?? 0}px` } as React.CSSProperties}
       onPointerDown={(e) => itemPointerDown(e, 'effect', f)}
       onDoubleClick={() => openItemEditor('effect', f.id)}
@@ -1336,6 +1336,7 @@ const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, mar
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'effect', f, 'l', false)} />
       {marks && marks.split(',').map((m) => <i key={m} className="fx-trig" style={{ left: Number(m) * pps }} />)}
       {f.trigger && <JumpBadge type="effect" item={f} section="trigger" title={$t('觸發')} className="icon">{tr ? <ArrowRightLeft size={10} /> : <Repeat size={10} />}</JumpBadge>}
+      {f.kind === 'remap' && f.remap?.moduleId === 'remap-beat' && !beatRemapAligned({ start: f.start, duration: f.duration, remap: f.remap }) && <JumpBadge type="effect" item={f} section="speed" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
       {f.group && <JumpBadge type="effect" item={f} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
       {f.locked && <LockBadge type="effect" item={f} />}
       <span className="clip-name" title={`${name} · ${f.duration.toFixed(2)}s`}>{name}</span>

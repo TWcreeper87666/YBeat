@@ -15,6 +15,7 @@ import { CLIP_MASK_ID } from '../modules/extra';
 import { DEFAULT_TEXT, renderText, TEXT_PRESETS, textKey } from './text';
 import { fitScale, hexToRgb, isHitFx, isNumeric, paramAt, parseDuration, parseParams, resolveParams, type ParamDef, type ParamValues } from './params';
 import { clipSource, plainSpeed } from './remap';
+import { blockClipSource } from './blockRemap';
 import { beatRemapKeys } from './beatRemap';
 import { MATTE_SIZE, matteAt, requestMatte } from './matte';
 import { clipTransformAt, DEFAULT_TRANSFORM } from './transform';
@@ -135,18 +136,21 @@ const JUMP_RATE = 16;
  * ranges = 要先解好的素材範圍：前後多留一點，離開後 <video> 還沒跟上時接著用快取。
  */
 interface CurveSpans { spans: { t0: number; t1: number; exit: number }[]; ranges: [number, number][] }
-const spanMemo = new WeakMap<object, CurveSpans & { in: number; dur: number }>();
-function curveSpans(clip: Clip, media: Media, ctx: Pick<RenderCtx, 'modules'>): CurveSpans | null {
+const spanMemo = new Map<string, CurveSpans>();
+function curveSpans(clip: Clip, media: Media, ctx: RenderCtx): CurveSpans | null {
   const keys = clip.remap.moduleId === 'remap-curve' ? clip.remap.keys : clip.remap.moduleId === 'remap-beat' ? beatRemapKeys(clip.remap, clip.duration) : undefined;
-  if (!keys?.length || media.kind !== 'video') return null;
-  const memoKey = keys as unknown as object;
+  const blocks = ctx.effects.filter((e) => e.kind === 'remap' && e.start < clip.start + clip.duration && e.start + e.duration > clip.start);
+  if ((!keys?.length && !blocks.length) || media.kind !== 'video') return null;
+  const memoKey = JSON.stringify([clip.id, clip.trackId, clip.start, clip.in, clip.duration, clip.rate, clip.remap,
+    ctx.modules.get(clip.remap.moduleId)?.code,
+    blocks.map((e) => [e.trackId, e.start, e.duration, e.remap, ctx.modules.get(e.remap?.moduleId ?? '')?.code]), ctx.tracks.fx]);
   const m = spanMemo.get(memoKey);
   // 同一條曲線換了 in / 長度（例如移動素材起點）：重算
-  if (m && m.in === clip.in && m.dur === clip.duration) return m.spans.length ? m : null;
+  if (m) return m.spans.length ? m : null;
   // 跟 clipSource 的差分間隔一樣（1/60 秒）：每一小段都剛好被一個取樣涵蓋，短短的跳格也不會漏
   const step = 1 / 60;
   const n = Math.max(8, Math.ceil(clip.duration / step));
-  const at = (k: number) => clipSource(clip, Math.min(clip.duration, k * step), media, ctx.modules);
+  const at = (k: number) => blockClipSource(clip, clip.start + Math.min(clip.duration, k * step), media, ctx);
   const spans: CurveSpans['spans'] = [];
   for (let k = 0; k < n; k++) {
     const { rate } = at(k);
@@ -173,7 +177,8 @@ function curveSpans(clip: Clip, media: Media, ctx: Pick<RenderCtx, 'modules'>): 
       prev[1] = Math.max(prev[1], b);
     } else ranges.push([a, b]);
   }
-  const out = { spans, ranges, in: clip.in, dur: clip.duration };
+  const out = { spans, ranges };
+  if (spanMemo.size > 200) spanMemo.clear();
   spanMemo.set(memoKey, out);
   return spans.length ? out : null;
 }
@@ -1127,7 +1132,7 @@ export class Renderer {
     // 動態圖片：遮罩也照片段內時間找那一格
     if (media.kind === 'image') { tex = this.imageTex(media, local); matteSrc = local; }
     else if (media?.kind === 'video') {
-      const { src, rate } = clipSource(clip, local, media, ctx.modules);
+      const { src, rate } = blockClipSource(clip, t, media, ctx);
       matteSrc = src;
       const exportFrame = mode === 'export' ? this.exportFrames.get(clip.id) : undefined;
       if (exportFrame) {
@@ -1510,6 +1515,7 @@ export class Renderer {
     const runFx = (lv: number) => {
       const list = (fxByLevel.get(lv) ?? []).sort((a, b) => trackIndex(ctx.tracks, 'fx', a.trackId) - trackIndex(ctx.tracks, 'fx', b.trackId) || a.start - b.start);
       for (const fx of list) {
+        if (fx.kind === 'remap') continue;
         // 觸發：特效內時間從最近一次觸發開始算
         const tr = fx.trigger;
         let w: { t0: number; d: number } | null;
@@ -1800,7 +1806,7 @@ export class Renderer {
       }
       if (media.kind !== 'video') continue;
       if (frameFor) {
-        const { src } = clipSource(c, local, media, ctx.modules);
+        const { src } = blockClipSource(c, c.start + local, media, ctx);
         const frame = await frameFor(c, media, src);
         if (frame) {
           this.exportFrames.set(c.id, { frame, pts: frame.timestamp / 1e6 });
@@ -1810,7 +1816,7 @@ export class Renderer {
       const v = this.videoFor(c, media, false);
       v.pause();
       if (v.readyState < 1) await waitEvent(v, 'loadedmetadata');
-      const { src } = clipSource(c, local, media, ctx.modules);
+      const { src } = blockClipSource(c, c.start + local, media, ctx);
       if (Math.abs(v.currentTime - src) > 1e-4 || v.readyState < 2) {
         const done = waitEvent(v, 'seeked');
         v.currentTime = src;

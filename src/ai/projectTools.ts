@@ -4,7 +4,7 @@ import { useSession } from '../sessionStore';
  * 修改不會馬上執行：先驗證、收集成操作清單，聊天裡按「套用」才一次執行（一步復原）。
  */
 import { $t, displayName } from '../i18n';
-import { defaultTiming, parseKey, remapFor, srcAvail, trackAt, trackIndex, uid, useStore, type AnimItem, type AudioClip, type Clip, type FxItem, type Module, type ModuleKind, type TrSide } from '../store';
+import { defaultTiming, makeClip, parseKey, remapFor, srcAvail, trackAt, trackIndex, uid, useStore, type AnimItem, type AudioClip, type Clip, type FxItem, type Module, type ModuleKind, type TrSide } from '../store';
 import { parseParams, parsePointCh, type ParamValue, type ParamValues } from '../engine/params';
 import { newKey, sortKeys, type Keyframe } from '../engine/keyframes';
 import { normalizeHits, type FxTiming } from '../engine/trigger';
@@ -65,11 +65,11 @@ export const PROJECT_TOOL_DECLS: ToolDecl[] = [
   },
   {
     name: 'add_effects',
-    description: 'Propose effect-track blocks. Prefer ONE long block with trigger over many blocks: trigger "beat" replays the effect on every beat inside the block (also half_beat, 2_beats, bar), "cut" replays it at every cut. A transition module here becomes a transition block applied at every cut in its range.',
+    description: 'Propose effect-track blocks, including speed remap modules. Speed blocks warp video source time on lower video tracks while audio keeps its normal time. Prefer ONE long effect block with trigger over many blocks: trigger "beat" replays the effect on every beat inside the block (also half_beat, 2_beats, bar), "cut" replays it at every cut. A transition module here becomes a transition block applied at every cut in its range.',
     parameters: {
       type: 'object',
       properties: {
-        moduleId: str('effect (or transition) module id'),
+        moduleId: str('effect, transition, or speed remap module id'),
         blocks: { type: 'array', items: { type: 'object', properties: { start: num('seconds'), duration: num('seconds') }, required: ['start', 'duration'] } },
         track: num('effect track index (default: first free one, a new track if none)'),
         trigger: { type: 'string', enum: ['none', 'beat', 'half_beat', '2_beats', 'bar', 'cut'] },
@@ -367,7 +367,7 @@ function propose(name: string, a: Record<string, unknown>, s: S): { p: Proposal;
     return { p: { summary: r.summary, op: { op: 'auto_edit', patch: r.patch, generate: r.generate, replaceLast: r.replaceLast } }, warn };
   }
   if (name === 'add_effects') {
-    const m = moduleOf(s, a.moduleId, ['effect', 'transition']);
+    const m = moduleOf(s, a.moduleId, ['effect', 'transition', 'remap']);
     const blocks = arr(a.blocks).map((b) => b as { start?: unknown; duration?: unknown });
     if (!blocks.length) fail('blocks is empty');
     tooMany(blocks.length);
@@ -382,7 +382,7 @@ function propose(name: string, a: Record<string, unknown>, s: S): { p: Proposal;
       track = a.track as number;
     }
     const tg = String(a.trigger ?? 'none');
-    const trigger: FxTrigger | undefined = m.kind === 'transition' || tg === 'cut' ? { kind: 'cut' } : TRIGGERS[tg] ? { kind: 'beat', every: TRIGGERS[tg] } : undefined;
+    const trigger: FxTrigger | undefined = m.kind === 'remap' ? undefined : m.kind === 'transition' || tg === 'cut' ? { kind: 'cut' } : TRIGGERS[tg] ? { kind: 'beat', every: TRIGGERS[tg] } : undefined;
     return { p: { summary: $t('新增特效 {0} ×{1}', modName(m), list.length), op: { op: 'add_effects', moduleId: m.id, blocks: list, track, trigger, params: P(m.code, a.params) } }, warn };
   }
 
@@ -661,6 +661,7 @@ function readTimeline(s: S, a: Record<string, unknown>) {
     }),
     effects: cut(effects).map((e) => ({
       id: e.id, track: trackNumber(s, 'fx', e.trackId), start: r3(e.start), end: r3(e.start + e.duration), module: e.moduleId,
+      ...(e.kind === 'remap' ? { kind: 'remap', ...(e.remap?.beat ? { variant: e.remap.beat.variant, intensity: e.remap.beat.intensity } : {}) } : {}),
       ...(e.trigger ? { trigger: (e.trigger.kind === 'beat' ? `every ${e.trigger.every} beat` : e.trigger.kind === 'hits' ? `manual, ${e.trigger.hits.length} hits` : 'cut') + (e.trigger.chance !== undefined && e.trigger.chance < 1 ? ` (${Math.round(e.trigger.chance * 100)}%)` : '') } : {}),
       ...(e.stack?.length ? { stacked: e.stack.map((f) => f.moduleId) } : {}),
       ...pv(e.params),
@@ -961,13 +962,15 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
     }
     case 'add_effects': {
       if (!st.modules.some((m) => m.id === op.moduleId)) return 0;
-      const isTr = st.modules.find((m) => m.id === op.moduleId)!.kind === 'transition';
+      const kind = st.modules.find((m) => m.id === op.moduleId)!.kind;
+      const isTr = kind === 'transition';
       for (const b of op.blocks) {
         const track = freeFxTrack(b.start, b.duration, op.track);
         const fx: FxItem = {
           id: uid(), moduleId: op.moduleId, params: { ...op.params }, start: b.start, duration: b.duration, trackId: trackAt(useStore.getState().tracks, 'fx', track),
           ...(op.trigger ? { trigger: op.trigger } : {}),
           ...(isTr ? { trDur: transDur() } : {}),
+          ...(kind === 'remap' ? { kind: 'remap' as const, remap: { ...remapFor(makeClip({ mediaId: '', start: b.start, duration: b.duration }), op.moduleId, st.modules), params: { ...op.params } } } : {}),
         };
         useStore.setState((s) => ({ effects: [...s.effects, fx] }));
         n++;
