@@ -1,8 +1,10 @@
 import type { EditPlan, TrSpan } from './autoEdit';
 import type { AeZone } from './autoEditSettings';
+import { zoneSeeds } from './aeBlocks';
 
 export function splitZone(zone: AeZone, time: number, id: string, ruleId: () => string): [AeZone, AeZone] {
-  return [{ ...zone, t1: time }, { ...zone, id, t0: time, rules: zone.rules?.map((rule) => ({ ...rule, id: ruleId() })) }];
+  return [{ ...zone, t1: time }, { ...zone, id, t0: time, seeds: zone.seeds ? zoneSeeds() : undefined,
+    rules: zone.rules?.map((rule) => ({ ...rule, id: ruleId() })) }];
 }
 
 export function splitTrSpan(span: TrSpan, beat: number): [TrSpan, TrSpan] {

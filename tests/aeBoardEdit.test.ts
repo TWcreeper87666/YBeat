@@ -137,7 +137,9 @@ async function main() {
   const rule = (id: string) => ({ id, moduleId: 'fx-shake', on: true, when: 'beat' as const,
     every: 1 as const, levels: [0 as const, 1 as const, 2 as const], chance: 1 });
   const fxRules = [rule('fx-a'), { ...rule('fx-b'), moduleId: 'fx-vignette' }];
-  useAutoEdit.setState({ rules: fxRules });
+  useAutoEdit.setState({ song: { ...song, zones: [] }, rules: fxRules });
+  // Legacy per-item board behavior is exercised without generated zone blocks.
+  prep.song = { ...song, zones: [] };
   const fxInitial = planBoard(prep);
   assert(fxInitial.plan.overlays.some((o) => o.lane === 0) && fxInitial.plan.overlays.some((o) => o.lane === 1),
     `測試版產生兩層特效 ${JSON.stringify(fxInitial.plan.overlays.map((o) => o.lane))}`);

@@ -164,6 +164,9 @@ export type DropTarget =
   /** 自動剪輯的「音樂」：換成這首歌（whole = 按住 Alt，整首不選範圍） */
   | { kind: 'aeSong'; mediaId: string; whole: boolean }
   | { kind: 'aeShot'; b0: number; mediaId: string }
+  | { kind: 'aeCell'; zoneId: string; row: string }
+  | { kind: 'aeRow'; row: string }
+  | { kind: 'aeJoint'; zoneId: string }
     | { kind: 'aeLead'; mediaId: string }
   /** 素材拖到屬性面板裡動畫的某個圖片位置：換那一張 */
   | { kind: 'animSlot'; animId: string; slotId: string }

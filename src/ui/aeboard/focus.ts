@@ -132,7 +132,7 @@ export function trBlocks(): TrBlock[] {
     const b0 = edges[i - 1], b1 = edges[i];
     if (b1 - b0 < 0.125 || own.some((t) => b0 < t.b1 && t.b0 < b1)) continue;
     const zone = zones.find((z) => b0 >= z.b0 && b0 < z.b1)?.z;
-    const ids = zone?.tr === undefined ? style : zone.tr ?? [];
+    const ids = zone?.tr === undefined ? style : Array.isArray(zone.tr) ? zone.tr : zone.tr ? Object.keys(zone.tr.w).filter((id) => zone.tr && !Array.isArray(zone.tr) && zone.tr.w[id] > 0) : [];
     const rate = zone?.trRate ?? st.params.transitionRate;
     const last = out[out.length - 1];
     // 跟前一塊自動的設定一樣：併成一塊
@@ -303,8 +303,8 @@ function navKey(e: KeyboardEvent, mod: boolean): boolean {
   // S / Ctrl+B：在播放頭切一刀（加一個指定的切點）
   if (board && !e.altKey && !e.shiftKey && ((mod && k === 'b') || (!mod && k === 's'))) {
     const b = playheadBeat();
-    if (selection?.kind === 'zone') {
-      const src = source(), zone = currentZones().list.find((z) => z.id === selection.id);
+    if (selection?.kind === 'zone' || selection?.kind === 'column') {
+      const src = source(), zone = currentZones().list.find((z) => z.id === ('zoneId' in selection ? selection.zoneId : selection.id));
       if (b !== null && src && zone) {
         const b0 = zoneBeat(zone.t0, src.beats, useAeBoardEdit.getState().view?.song.b);
         const b1 = zoneBeat(zone.t1, src.beats, useAeBoardEdit.getState().view?.song.b);
@@ -312,7 +312,7 @@ function navKey(e: KeyboardEvent, mod: boolean): boolean {
           const id = uid(), t = zoneTime(b, src.beats, useAeBoardEdit.getState().view!.song.b);
           void applyZones(() => editZones((list) => list.flatMap((z) => z.id === zone.id
             ? splitZone(z, t, id, uid) : [z])), [b0, b1])
-            .then(() => select({ kind: 'zone', id }));
+            .then(() => select({ kind: 'column', zoneId: id }));
         }
       }
       return true;

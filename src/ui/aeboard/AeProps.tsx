@@ -28,6 +28,7 @@ import { moduleGroups, previewModule, WeightList } from '../AutoEditPanel';
 import { findGroup } from '../dockTree';
 import { useDock } from '../Dock';
 import { openShotFocus } from '../LeadDialog';
+import { BlockInspector } from './BlockInspector';
 
 useAeBoardEdit.subscribe((s, p) => {
   if (!s.selection || s.selection === p.selection) return;
@@ -67,6 +68,7 @@ export function AeInspector() {
   // 編排還沒準備好、或選的東西已經不在了（例如重抽之後）：跟沒選東西一樣
   const empty = <div className="empty">{$t('在時間軸上選取片段、轉場或特效')}</div>;
   if (!view || !board || !plan || !selection) return empty;
+  if (selection.kind === 'cell' || selection.kind === 'column' || selection.kind === 'joint') return <BlockInspector selection={selection} />;
   const beat = 'beats' in selection ? selection.beats[0] : undefined;
   const cut = selection.kind === 'cut' ? board.cuts.find((v) => v.b === beat) : undefined;
   const shot = selection.kind === 'shot' ? plan.shots.find((v) => v.b0 === beat) : undefined;
@@ -235,6 +237,12 @@ export function AeInspector() {
       ...(view.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('影片起點'),
         node: <div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><LazyNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
           onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} /></div> }] : []),
+      ...(view.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('變速位移'),
+        node: <div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><LazyNumber value={pin?.speedShift ?? 0} min={-10} max={10} step={.1} decimals={2} suffix="s"
+          onCommit={(v) => { if (!shotLocked) void editBoard({ ...board, shots: [
+            ...board.shots.filter((s) => s.b0 !== shot.b0),
+            { b0: shot.b0, mediaId: pin?.mediaId ?? shot.mediaId, in: pin?.in ?? shot.in, focus: pin?.focus, speedShift: v },
+          ] }); }} /></div> }] : []),
       { label: $t('對焦'), id: 'focus', node: <><div style={shotLocked ? { pointerEvents: 'none', opacity: .65 } : undefined}><Seg value={focus ? 'pin' : 'auto'} on={(v) => v === 'pin' ? openFocus() : clearFocus()}
         opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /></div>
         {focus && <button className="ec-icon" title={$t('重新框選')} disabled={shotLocked} onClick={openFocus}><Crosshair size={13} /></button>}</> },
@@ -246,7 +254,7 @@ export function AeInspector() {
     kind = $t('分段'); name = `${fmt(zoneBeat(zone.t0, source?.beats ?? [], song?.b) + 1)}–${fmt(zoneBeat(zone.t1, source?.beats ?? [], song?.b))}`;
     rows.push({ title: $t('設定'), rows: [
       { label: $t('轉場'), node: <Seg value={zone.tr === undefined ? 'style' : zone.tr === null ? 'none' : 'only'}
-        on={(v) => changeZone({ tr: v === 'style' ? undefined : v === 'none' ? null : zone.tr ?? [] })}
+        on={(v) => changeZone({ tr: v === 'style' ? undefined : v === 'none' ? null : Array.isArray(zone.tr) ? zone.tr : [] })}
         opts={[{ v: 'style', label: $t('照風格') }, { v: 'none', label: $t('不用') }, { v: 'only', label: $t('指定') }]} /> },
       { label: $t('轉場頻率'), node: num(Math.round((zone.trRate ?? st.params.transitionRate) * 100),
         (v) => changeZone({ trRate: v / 100 }), 100, '%') },
@@ -279,11 +287,11 @@ export function AeInspector() {
     if (Array.isArray(zone.tr)) {
       const all = modules.filter((m) => m.kind === 'transition');
       const setW = (ids: string[], v: number) => changeZone({ tr: v > 0
-        ? [...new Set([...(zone.tr ?? []), ...ids])] : (zone.tr ?? []).filter((id) => !ids.includes(id)) });
+        ? [...new Set([...(Array.isArray(zone.tr) ? zone.tr : []), ...ids])] : (Array.isArray(zone.tr) ? zone.tr : []).filter((id) => !ids.includes(id)) });
       rows.push({ title: $t('指定轉場'), rows: [
         { label: `${zone.tr.length}/${all.length}`, node: <><button className="link" onClick={() => setW(all.map((m) => m.id), 1)}>{$t('全選')}</button>
           <button className="link" onClick={() => changeZone({ tr: [] })}>{$t('硬切')}</button></> },
-      ], extra: <TrWeights groups={moduleGroups('transition', all)} weight={(id) => zone.tr?.includes(id) ? 1 : 0}
+      ], extra: <TrWeights groups={moduleGroups('transition', all)} weight={(id) => Array.isArray(zone.tr) && zone.tr.includes(id) ? 1 : 0}
         setW={setW} switchesOnly /> });
     }
   }

@@ -4,7 +4,7 @@ import { $t } from '../i18n';
 import { useStore } from '../store';
 import type { EditPlan, OverlayFxEdit } from './autoEdit';
 import { aeFootage, aeSong, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
-import { analyzeSource, cachedPrep, canReplaceLast, placePlan, planBoard, prepareAutoEdit, songSource, type Prep } from './autoEditApply';
+import { analyzeSource, cachedPrep, canReplaceLast, placePlan, planBoard, prepareAutoEdit, songSource, zoneBeat, type Prep } from './autoEditApply';
 import type { MusicInfo } from './musicAnalysis';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { useBeatAnalysis } from './beatAnalysis';
@@ -12,10 +12,13 @@ import { toast } from '../ui/uiStore';
 import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
 import type { PlanPop } from './subjectPop';
 import { preserveOverlayLanes, preserveTransitions as keepSplitTransitions } from './aeBoardSplit';
+import { applyTemplate, zoneTemplate } from './aeBlocks';
 
 export type BoardSelection =
   | { kind: 'cut' | 'shot' | 'pop' | 'speed' | 'overlay' | 'tr'; beats: number[]; lane?: number }
   | { kind: 'zone' | 'track'; id: string }
+  | { kind: 'cell'; zoneId: string; row: string }
+  | { kind: 'column' | 'joint'; zoneId: string }
   | null;
 export type BoardReroll = { cuts?: boolean; shots?: boolean; tr?: boolean; fx?: boolean; all?: boolean };
 export function rowLocked(board: AeBoard | null, row: string): boolean {
@@ -182,6 +185,19 @@ export async function applyZones(change: () => void, preserveTransitions?: [numb
   } finally { endHistoryTransaction(ok); }
 }
 
+/** Replan after a table cell changes. The zone's own seeds keep neighboring
+ * cells stable; a cut change permits rebuilding cut positions. */
+export async function editZoneCells(change: () => void, row: string): Promise<void> {
+  beginHistoryTransaction();
+  let ok = false;
+  try {
+    change();
+    const board = useAeBoardEdit.getState().board;
+    if (board) ok = await editBoard(board, row === 'cuts' ? { cuts: true } : {}, { fresh: true, zones: true });
+    else ok = true;
+  } finally { endHistoryTransaction(ok); }
+}
+
 /**
  * 換歌 / 改歌的範圍：存下新的歌，正在編輯的那一版照新的範圍重排（不然那一版裡還是舊範圍的東西，
  * 時間軸上那一塊、展開出來的都是舊的長度）；一次復原。還沒有任何一版 = 只存歌
@@ -221,7 +237,18 @@ export function applySettings(p: Partial<AutoEditSettings> = {}, mode?: 'fresh' 
       p = { ...p, rules };
     }
   }
-  useAutoEdit.getState().set(p);
+  const stBefore = useAutoEdit.getState();
+  const styleChanged = p.recipe && p.recipe !== stBefore.recipe && p.recipe !== 'custom';
+  stBefore.set(p);
+  if (styleChanged && stBefore.song?.zones) {
+    const st = useAutoEdit.getState(), song = st.song!;
+    const src = songSource(useStore.getState(), song), sections = st.analysis?.info.sections ?? [];
+    st.set({ song: { ...song, zones: song.zones!.map((z) => {
+      const b = src ? zoneBeat(z.t0, src.beats, song.b) : 0;
+      const kind = sections.find((section) => section.b0 <= b && b < section.b1)?.kind;
+      return applyTemplate(z, zoneTemplate(st, kind === 'drop' ? 2 : kind === 'intro' ? 0 : 1), song.board?.locks);
+    }) } });
+  }
   if ('segs' in p || 'pick' in p || 'analyze' in p || 'lead' in p || 'order' in p) settingsNeedsPrep = true;
   const kind = mode ?? (Object.keys(p).every((k) => k === 'trWeights') ? 'tr' : Object.keys(p).every((k) => k === 'rules') ? 'fx' : 'fresh');
   if (kind === 'fresh' || settingsMode === 'fresh') settingsMode = 'fresh';

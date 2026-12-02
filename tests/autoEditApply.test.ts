@@ -308,15 +308,15 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   ok(S().audios.some((a) => a.id === 'au'), '音樂也放上去');
 }
 
-// 自動分段：開場鏡頭長、轉場特效少；高潮段切得密、特效多；歌有自己的分段就不自動分
+// 自動分段：每個歌曲段落都有自己的區塊設定；歌有自己的分段就不自動分
 {
   const zb = Array.from({ length: 96 }, (_, i) => ({ t: i * 0.5 }));
   const zm = { energy: zb.map(() => 0.5), level: zb.map(() => 1), drops: [64], accents: [],
     sections: [{ b0: 0, b1: 32, energy: 0.3, kind: 'intro' }, { b0: 32, b1: 64, energy: 0.5, kind: 'build' }, { b0: 64, b1: 96, energy: 0.9, kind: 'drop' }] } as MusicInfo;
   const az = autoZones(zb, 48, zm, RECIPES.rhythm);
-  ok(az.length === 2 && az[0].t0 === 0 && az[0].t1 === 16 && az[1].t0 === 32 && az[1].t1 === 48, '自動分段：開場 + 高潮段');
-  ok(az[0].beatsPerShot! > RECIPES.rhythm.beatsPerShot[0] && az[0].trRate === 0 && az[0].fxRate! < 1, '開場鏡頭長、轉場特效少');
-  ok(az[1].beatsPerShot === RECIPES.rhythm.beatsPerShot[2] && az[1].trRate === 1 && az[1].fxRate! > 1, '高潮逐拍剪接、段落轉場必出');
+  ok(az.length === 3 && az[0].t0 === 0 && az[0].t1 === 16 && az[1].t0 === 16 && az[1].t1 === 32 && az[2].t0 === 32 && az[2].t1 === 48, '自動分段覆蓋每個歌曲段落');
+  ok(az[0].cuts?.beats === RECIPES.rhythm.beatsPerShot[0] && az[1].cuts?.beats === RECIPES.rhythm.beatsPerShot[1], '開場與鋪陳各用自己的鏡頭模板');
+  ok(az[2].cuts?.beats === RECIPES.rhythm.beatsPerShot[2] && az[2].tr && !Array.isArray(az[2].tr) && az[2].tr.rate === RECIPES.rhythm.sectionTransitionRate, '高潮套用高能量模板');
   const song = { mediaId: 'x', a: 0, b: 48 };
   ok(songZones(song, zb, zm, RECIPES.rhythm).auto && !songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).auto && songZones({ ...song, zones: [] }, zb, zm, RECIPES.rhythm).list.length === 0, '自己的分段（空的也算）不自動分');
 }

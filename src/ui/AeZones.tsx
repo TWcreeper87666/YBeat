@@ -6,6 +6,7 @@ import { keyOf, uid, useStore } from '../store';
 import { audioLocalTime } from '../engine/audioFx';
 import { useAutoEdit, type AeZone } from '../engine/autoEditSettings';
 import { carveZones, currentZones, editZones } from '../engine/autoEditApply';
+import { zoneTemplate } from '../engine/aeBlocks';
 
 export type AeTab = 'feet' | 'style';
 export const useAeView = create<{ tab: AeTab }>(() => ({ tab: 'feet' }));
@@ -13,7 +14,10 @@ export const useAeView = create<{ tab: AeTab }>(() => ({ tab: 'feet' }));
 export function zoneSummary(z: AeZone, nameOf: (id: string) => string): string {
   const out: string[] = [];
   if (z.tr === null) out.push($t('不轉場'));
-  else if (z.tr) out.push(z.tr.length === 1 ? nameOf(z.tr[0]) : $t('{0} 種轉場', z.tr.length));
+  else if (z.tr) {
+    const ids = Array.isArray(z.tr) ? z.tr : Object.keys(z.tr.w).filter((id) => z.tr && !Array.isArray(z.tr) && z.tr.w[id] > 0);
+    out.push(ids.length === 1 ? nameOf(ids[0]) : $t('{0} 種轉場', ids.length));
+  }
   const fx = (z.rules ?? []).filter((r) => r.on).map((r) => nameOf(r.moduleId));
   if (fx.length) out.push(fx.length > 2 ? `${fx.slice(0, 2).join('+')}…` : fx.join('+'));
   if (z.fxRate === 0) out.push($t('關風格特效'));
@@ -30,7 +34,7 @@ export function addZone(t0: number, t1: number): string {
   const same = currentZones().list.find((z) => Math.abs(z.t0 - t0) < 1e-3 && Math.abs(z.t1 - t1) < 1e-3);
   if (same) return same.id;
   const id = uid();
-  editZones((list) => carveZones(list, { id, t0, t1 }));
+  editZones((list) => carveZones(list, { id, t0, t1, ...zoneTemplate(useAutoEdit.getState()) }));
   return id;
 }
 

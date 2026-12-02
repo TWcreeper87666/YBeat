@@ -41,6 +41,23 @@ export function upgradeLocalProject<T>(saved: T): { project: T; changed: boolean
   upgradeTimeline(project);
   const autoEdit = project.autoEdit as { takes?: Record<string, unknown>[] } | undefined;
   for (const take of autoEdit?.takes ?? []) upgradeTimeline(take);
+  // Old board pins and sparse zones describe a different editing model. Keep the
+  // rendered take timelines intact; song analysis will rebuild zone templates.
+  const upgradeSong = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    const song = value as Record<string, unknown>;
+    if (song.blockVersion === 1) return;
+    if ('zones' in song || 'board' in song || 'plan' in song) {
+      delete song.zones;
+      delete song.board;
+      delete song.plan;
+      changed = true;
+    }
+    song.blockVersion = 1;
+    changed = true;
+  };
+  upgradeSong((autoEdit as Record<string, unknown> | undefined)?.song);
+  for (const take of autoEdit?.takes ?? []) upgradeSong(take.song);
   return { project: changed ? project as T : saved, changed };
 }
 

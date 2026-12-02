@@ -1710,6 +1710,21 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .tl-row.locked .track-btns button { color: var(--muted); opacity: .45; }
 .tl-row.locked .track-btns button:first-child { background: none; color: var(--text); border: 0; opacity: 1; filter: none; }
 .aeb-frame .tlf-label.locked { background: var(--sunken); color: var(--muted); }
+.aeb-table-row { background: var(--panel); }
+.aeb-table-cell { position: absolute; top: 3px; bottom: 3px; display: flex; align-items: center; gap: 4px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 2px 7px; text-align: left;
+  color: var(--text); background: var(--tint-1); border: 1px solid var(--line-strong); border-radius: 4px; cursor: pointer; }
+.aeb-table-cell:hover { border-color: var(--accent2); }
+.aeb-table-cell.on { outline: 2px solid var(--sel-outline); outline-offset: -2px; }
+.aeb-table-cell.locked { opacity: .55; }
+.aeb-table-music { position: absolute; top: 0; bottom: 0; border-inline-start: 1px solid var(--line-strong);
+  background: repeating-linear-gradient(90deg, transparent 0 8px, var(--accent2-tint) 8px 9px); }
+.aeb-table-music i { position: absolute; top: 50%; width: 2px; transform: translateY(-50%); background: var(--accent2); opacity: .55; }
+.aeb-table-energy .aeb-table-cell { background: var(--sunken); }
+.aeb-energy-meter { display: block; height: 55%; min-width: 2px; border-radius: 2px; background: var(--accent2); }
+.aeb-table-shots .aeb-shot { flex-direction: row; }
+.aeb-table-shots .aeb-shot img { height: 100%; width: auto; aspect-ratio: 1; object-fit: cover; flex: none; }
+.aeb-table-shots .aeb-shot span { overflow: hidden; text-overflow: ellipsis; }
 .aeb-frame .track-btns button:disabled { opacity: .35; cursor: default; }
 .lane.locked { background: var(--sunken); }
 .lane.locked .clip, .lane.locked .fxitem, .lane.locked .audioitem, .lane.locked .transition { filter: brightness(.55); }

@@ -60,6 +60,43 @@ export function validateProject(input: unknown): ValidProject {
   const validateSong = (v: unknown, path: string) => {
     if (v == null) return;
     const song = obj(v, path); ref(song.mediaId, mediaIds, `${path}.mediaId`); time(song, path, ['a', 'b']);
+    if (song.zones !== undefined) {
+      let end = -Infinity;
+      for (const [i, value] of arr(song.zones, `${path}.zones`).entries()) {
+        const at = `${path}.zones[${i}]`, z = obj(value, at);
+        id(z.id, `${at}.id`); time(z, at, ['t0', 't1']);
+        if (Number(z.t0) < end || Number(z.t1) <= Number(z.t0)) fail(at);
+        end = Number(z.t1);
+        if (z.cuts === undefined) continue; // legacy imports remain readable
+        const cuts = obj(z.cuts, `${at}.cuts`);
+        if (!['beats', 'energy', 'drum'].includes(String(cuts.mode))) fail(`${at}.cuts.mode`);
+        if (cuts.beats !== undefined && (num(cuts.beats, `${at}.cuts.beats`) <= 0)) fail(`${at}.cuts.beats`);
+        if (num(cuts.jitter, `${at}.cuts.jitter`) > 1) fail(`${at}.cuts.jitter`);
+        const tr = obj(z.tr, `${at}.tr`), weights = obj(tr.w, `${at}.tr.w`);
+        Object.entries(weights).forEach(([key, weight]) => num(weight, `${at}.tr.w.${key}`));
+        if (num(tr.rate, `${at}.tr.rate`) > 1) fail(`${at}.tr.rate`);
+        if (tr.beats !== undefined) num(tr.beats, `${at}.tr.beats`);
+        const speed = obj(z.speed, `${at}.speed`), sw = obj(speed.w, `${at}.speed.w`);
+        Object.entries(sw).forEach(([key, weight]) => num(weight, `${at}.speed.w.${key}`));
+        if (num(speed.rate, `${at}.speed.rate`) > 1) fail(`${at}.speed.rate`);
+        if (num(speed.intensity, `${at}.speed.intensity`) > 1) fail(`${at}.speed.intensity`);
+        arr(z.fx, `${at}.fx`).forEach((raw, j) => { const fx = obj(raw, `${at}.fx[${j}]`);
+          ref(fx.moduleId, moduleIds, `${at}.fx[${j}].moduleId`);
+          if (!['beat', 'cut', 'accent', 'drop', 'section'].includes(String(fx.when)) ||
+            num(fx.chance, `${at}.fx[${j}].chance`) > 1) fail(`${at}.fx[${j}]`);
+        });
+        const seeds = obj(z.seeds, `${at}.seeds`);
+        for (const key of ['cuts', 'tr', 'speed', 'fx', 'shots']) num(seeds[key], `${at}.seeds.${key}`);
+        if (z.locks !== undefined) arr(z.locks, `${at}.locks`).forEach((x, j) => id(x, `${at}.locks[${j}]`));
+      }
+    }
+    if (song.joints !== undefined) for (const [key, value] of Object.entries(obj(song.joints, `${path}.joints`))) {
+      const at = `${path}.joints.${key}`, joint = obj(value, at);
+      if (typeof joint.on !== 'boolean') fail(`${at}.on`);
+      num(joint.seed, `${at}.seed`);
+      for (const kind of ['pop', 'speed']) Object.entries(obj(joint[kind], `${at}.${kind}`))
+        .forEach(([name, weight]) => num(weight, `${at}.${kind}.${name}`));
+    }
     for (const key of ['board', 'plan']) if (song[key] !== undefined) {
       const part = obj(song[key], `${path}.${key}`);
       if (key === 'board' && part.locks !== undefined) {
@@ -87,7 +124,10 @@ export function validateProject(input: unknown): ValidProject {
       }
       arr(part.shots, `${path}.${key}.shots`).forEach((x, i) => {
         const at = `${path}.${key}.shots[${i}]`, shot = obj(x, at);
+        num(shot.b0, `${at}.b0`);
         footageRef(shot.mediaId, `${at}.mediaId`);
+        if (shot.in !== undefined) num(shot.in, `${at}.in`);
+        if (shot.speedShift !== undefined) finite(shot.speedShift, `${at}.speedShift`);
         if (shot.focus !== undefined) {
           const focus = obj(shot.focus, `${at}.focus`);
           const x = num(focus.x, `${at}.focus.x`), y = num(focus.y, `${at}.focus.y`);

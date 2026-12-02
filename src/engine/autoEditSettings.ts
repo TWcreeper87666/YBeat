@@ -12,8 +12,11 @@ import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
 import { trackHistory } from './history';
 import type { PlanPop, PopVariant } from './subjectPop';
+import type { BeatEvery } from './trigger';
+import type { RuleWhen } from './autoEdit';
 import type { TrSpan } from './autoEdit';
 import type { SpeedVariant } from './speedRamp';
+import { applyTemplate, filledZone, zoneTemplate } from './aeBlocks';
 import { isFullCrop, type Crop } from './transform';
 
 type S = ReturnType<typeof useStore.getState>;
@@ -83,7 +86,7 @@ export interface AutoEditSettings {
 }
 export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
-export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak'] }
+export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak']; zone?: Omit<AeZoneBlocks, 'seeds'>; peakZone?: Omit<AeZoneBlocks, 'seeds'>; joint?: Omit<AeJoint, 'seed'> }
 
 /** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
 /** 一版自動剪輯：自己的一條小時間軸（時間從 0 開始，0 = 歌的開頭） */
@@ -103,7 +106,24 @@ export const TAKE_STYLE = [
 export type TakeStyle = Partial<Pick<AutoEditSettings, typeof TAKE_STYLE[number]>>;
 const styleOf = (s: AutoEditSettings): TakeStyle => Object.fromEntries(TAKE_STYLE.map((k) => [k, s[k]])) as TakeStyle;
 
-export interface AeSong { mediaId: string; a: number; b: number; zones?: AeZone[]; board?: AeBoard; plan?: EditPlan }
+export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; board?: AeBoard; plan?: EditPlan }
+
+export interface AeJoint {
+  on: boolean;
+  pop: Partial<Record<PopVariant, number>>;
+  speed: Partial<Record<'hitRamp' | 'tapeStop' | 'whooshRamp', number>>;
+  locked?: true;
+  seed: number;
+}
+
+export interface AeZoneBlocks {
+  cuts: { mode: 'beats' | 'energy' | 'drum'; beats?: number; jitter: number };
+  tr: { w: Record<string, number>; rate: number; beats?: number };
+  speed: { w: Partial<Record<SpeedVariant, number>>; rate: number; intensity: number };
+  fx: { moduleId: string; when: RuleWhen; every?: BeatEvery; chance: number }[];
+  locks?: string[];
+  seeds: { cuts: number; tr: number; speed: number; fx: number; shots: number };
+}
 
 export interface AeBoard {
   locks?: string[];
@@ -113,7 +133,7 @@ export interface AeBoard {
   /** 所有切點（小數拍號，排序）；pin = 指定 */
   cuts: { b: number; pin?: true }[];
   /** 指定的鏡頭（用 b0 對應）：footage id，起點相對 footage（秒） */
-  shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number } }[];
+  shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[];
   /** 排過的跳出（有 = 只用這些；「重抽」保留，「全部重抽」清掉） */
   pops?: PlanPop[];
   /** 改過的特效層（rule = 特效層 id；spans = 拍號範圍）：那一層只用這些 */
@@ -130,7 +150,13 @@ export interface AeBoard {
  */
 export interface AeZone {
   id: string; t0: number; t1: number;
-  tr?: string[] | null;
+  cuts?: AeZoneBlocks['cuts'];
+  /** New block settings. Legacy arrays are accepted only while existing board controls migrate. */
+  tr?: string[] | null | AeZoneBlocks['tr'];
+  speed?: AeZoneBlocks['speed'];
+  fx?: AeZoneBlocks['fx'];
+  locks?: string[];
+  seeds?: AeZoneBlocks['seeds'];
   trRate?: number;
   fxRate?: number;
   rules?: FxRule[];
@@ -206,6 +232,27 @@ export function saveMyStyle(name: string) {
   st.set({ myStyles: old ? st.myStyles.map((x) => (x.id === m.id ? m : x)) : [...st.myStyles, m], recipe: `my:${m.id}` });
 }
 
+/** Save one zone as a reusable style template. The current style supplies the
+ * non-zone fields and the zone supplies the editable block rows. */
+export function saveZoneStyle(name: string, zone: AeZone) {
+  saveMyStyle(name);
+  const st = useAutoEdit.getState();
+  const id = st.recipe.startsWith('my:') ? st.recipe.slice(3) : '';
+  const filled = filledZone(zone, zoneTemplate(st));
+  const { seeds: _seeds, id: _id, t0: _t0, t1: _t1, ...rest } = filled;
+  st.set({ myStyles: st.myStyles.map((s) => s.id === id ? { ...s, zone: {
+    cuts: structuredClone(rest.cuts), tr: structuredClone(rest.tr as AeZoneBlocks['tr']),
+    speed: structuredClone(rest.speed), fx: structuredClone(rest.fx), locks: [],
+  } } : s) });
+}
+
+/** Copy the selected style into every zone, retaining locked cells and rows. */
+export function applyStyleToZones(levelOf: (zone: AeZone) => 0 | 1 | 2 = () => 1) {
+  const st = useAutoEdit.getState(), song = st.song;
+  if (!song?.zones) return;
+  st.set({ song: { ...song, zones: song.zones.map((z) => applyTemplate(z, zoneTemplate(st, levelOf(z)), song.board?.locks)) } });
+}
+
 export function renameMyStyle(id: string, name: string) {
   const st = useAutoEdit.getState();
   const nm = name.trim();
@@ -240,6 +287,7 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
       analysis: null,
       direction: null,
       set: (p) => set((state) => {
+        if (p.song) p = { ...p, song: { ...p.song, blockVersion: 1 } };
         if (!p.song?.board || !state.song || songKey(p.song) === songKey(state.song)) return p;
         return { ...p, song: { ...p.song, board: undefined, plan: undefined } };
       }),

@@ -2,7 +2,7 @@ import { useSession } from '../../sessionStore';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { blocksOf } from '../../engine/takes';
 import { confirmDialog } from '../uiStore';
-import { Activity, ArrowLeftRight, Magnet, ArrowRightLeft, ChevronDown, Dices, Eye, EyeOff, Film, Gauge, LayoutPanelLeft, Lock, Music, Plus, Redo2, Scissors, Sparkles, Undo2, Unlock, Wand2 } from 'lucide-react';
+import { Activity, ArrowLeftRight, Magnet, ArrowRightLeft, ChevronDown, ChevronRight, Dices, Eye, EyeOff, Film, Gauge, LayoutPanelLeft, Lock, Music, Plus, Redo2, Scissors, Sparkles, Undo2, Unlock, Wand2 } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { makeClip, projectDuration, uid, useStore } from '../../store';
 import { snapFrame } from '../../engine/rulerTicks';
@@ -16,7 +16,7 @@ import { groupsIn } from '../dockTree';
 import { useDock } from '../Dock';
 import { openMenu, useLayout } from '../uiStore';
 import { timelineTimeBeat, beatSeconds, beatTimelineTime, beatPixel, beatRulerSteps, pixelBeat } from './beatView';
-import { BoardRows } from './rows';
+import { BlockRows } from './BlockRows';
 import { TimelineFrame } from '../tl/TimelineFrame';
 import { addZone } from '../AeZones';
 import { currentZones } from '../../engine/autoEditApply';
@@ -28,10 +28,12 @@ const I = 13;
 const fixedLabels: Label[] = [
   { id: 'ruler', name: '', icon: null }, { id: 'music', name: '音樂', icon: <Music size={I} /> },
   { id: 'energy', name: '能量', icon: <Activity size={I} /> }, { id: 'zones', name: '分段', icon: <LayoutPanelLeft size={I} /> },
-  { id: 'tr', name: '轉場', icon: <ArrowRightLeft size={I} />, roll: 'tr' },
-  { id: 'cuts', name: '切點', icon: <Scissors size={I} />, roll: 'cuts' },
   { id: 'shots', name: '鏡頭', icon: <Film size={I} />, roll: 'shots' },
-  { id: 'pops', name: '動畫', icon: <Sparkles size={I} /> }, { id: 'speed', name: '變速', icon: <Gauge size={I} /> },
+  { id: 'cuts', name: '切點', icon: <Scissors size={I} /> },
+  { id: 'tr', name: '轉場', icon: <ArrowRightLeft size={I} /> },
+  { id: 'speed', name: '變速', icon: <Gauge size={I} /> },
+  { id: 'joints', name: '交界', icon: <Sparkles size={I} /> },
+  { id: 'fx-group', name: '特效層', icon: <Wand2 size={I} /> },
 ];
 
 /** 編排：自動剪輯分頁左邊的時間軸（選取的東西在「屬性」分頁顯示） */
@@ -60,6 +62,7 @@ export function AeBoardPanel() {
   const [view, setView] = useState<[number, number]>([0, 32]);
   const [width, setWidth] = useState(1);
   const [custom, setCustom] = useState(() => readRowHeights(typeof localStorage === 'undefined' ? null : localStorage.getItem(ROW_KEY)));
+  const [fxOpen, setFxOpen] = useState(true);
   const trackSize = useLayout((s) => s.trackSize);
   const defaults = rowDefaults(trackSize);
   const heights: Record<string, number> = { ...defaults, ...custom };
@@ -144,10 +147,11 @@ export function AeBoardPanel() {
     if (value === undefined) delete next[id]; else next[id] = Math.max(20, Math.round(value));
     setCustom(next); localStorage.setItem(ROW_KEY, JSON.stringify(next));
   };
+  const fxIds = [...new Set([...(song?.zones ?? []).flatMap((z) => z.fx?.map((r) => r.moduleId) ?? []), ...rules.map((r) => r.moduleId)])];
   const labels: Label[] =
-    [...fixedLabels, ...rules.map((r, i) => ({ id: r.id, name: displayName(modules.find((m) => m.id === r.moduleId)?.name ?? r.moduleId),
-      icon: <Wand2 size={I} />, roll: 'fx' as const })),
-    { id: 'add', name: '特效層', icon: <Plus size={I} /> }];
+    [...fixedLabels, ...(fxOpen ? [...fxIds.map((id) => ({ id: `fx:${id}`, name: displayName(modules.find((m) => m.id === id)?.name ?? id),
+      icon: <Wand2 size={I} /> })),
+    { id: 'add', name: '特效層', icon: <Plus size={I} /> }] : [])];
   // 可以關掉的軌道：跳出、變速、每一層特效
   const isOn = (id: string): boolean | undefined => id === 'pops' ? popOn : id === 'speed' ? speedOn
     : rules.find((r) => r.id === id)?.on;
@@ -222,8 +226,8 @@ export function AeBoardPanel() {
       </>;
   return <div className="aeb-panel" tabIndex={0}>
     {!takeExists || (!data && !preparing) ? <div className="aeb-empty">{!run.running && $t('還沒產生')}</div> : <>
-      {data && board && plan ? <BoardRows data={data} board={board} plan={plan} view={view} width={width} snap={snap}
-        selection={selection} select={select} takeStart={takeStart} heights={heights} render={(contents) =>
+      {data && board && plan ? <BlockRows data={data} board={board} plan={plan} view={view} width={width}
+        rowIds={labels.map((r) => r.id)} selection={selection} select={select} render={(contents) =>
         <TimelineFrame id="ae-board" className="aeb-frame" contentClassName="ae-segs-drop"
           toolbar={toolbar}
           rows={labels.map((row, i) => { const on = isOn(row.id); return { id: row.id, height: row.id === 'ruler' ? defaults.ruler : heights[row.id] ?? heights.fx,
@@ -233,15 +237,15 @@ export function AeBoardPanel() {
             // 尺規跟主時間軸一樣：左邊是空的角落
             content: contents[i], label: row.id === 'ruler' ? null : row.id === 'add'
               ? <div className="aeb-row-label add"><button className="add-main" onClick={addRule}><Plus size={14} /> {$t('特效層')}</button></div>
-              : <div className="aeb-row-label"
-              onClick={() => select({ kind: 'track', id: row.id })}
+              : <div className="aeb-row-label" data-ae-row={row.id}
+              onClick={() => row.id === 'fx-group' ? setFxOpen((open) => !open) : select({ kind: 'track', id: row.id })}
               onContextMenu={(e) => { if (!rules.some((r) => r.id === row.id)) return; e.preventDefault();
                 openMenu(e.clientX, e.clientY, [{ label: $t('刪除'), disabled: rowLocked(board, row.id), action: () => {
                   const st = useAutoEdit.getState();
                   applySettings({ rules: st.rules.filter((r) => r.id !== row.id), recipe: 'custom',
                     params: { ...st.params, id: 'custom' } }, 'fx'); select(null);
                 } }]); }}>
-            <span className="tl-name" title={$t(row.name)}>{row.icon} <span className="aeb-label-name">{$t(row.name)}</span></span>
+            <span className="tl-name" title={$t(row.name)}>{row.icon} <span className="aeb-label-name">{$t(row.name)}</span>{row.id === 'fx-group' && (fxOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}</span>
             {(on !== undefined || row.roll || ['cuts', 'tr', 'shots', 'pops', 'speed'].includes(row.id)) && <span className="track-btns" onClick={(e) => e.stopPropagation()}>
               {row.roll && <button title={$t('重抽')} disabled={row.id === 'cuts' ? cutsLocked(board) : rowLocked(board, row.id)} onClick={() => reroll(row.roll!)}><Dices size={13} /></button>}
               {on !== undefined && <button className={on ? '' : 'off'} title={$t('顯示 / 隱藏')} onClick={() => void setOn(row.id, !on)}>

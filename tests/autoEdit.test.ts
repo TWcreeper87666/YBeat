@@ -84,6 +84,9 @@ const pinnedB = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 },
 ok(pinnedA.shots.some((s) => s.b0 === 5.5) && pinnedB.shots.some((s) => s.b0 === 5.5) &&
   JSON.stringify(pinnedA.shots.map((s) => s.b0)) !== JSON.stringify(pinnedB.shots.map((s) => s.b0)), '固定切點保留，重抽切點改變其他鏡頭');
 ok(boardPlan.shots.find((s) => s.b0 === 5.5)?.mediaId === 'a' && boardPlan.shots.find((s) => s.b0 === 5.5)?.in === 3, '固定鏡頭素材與起點');
+const shifted = planEdit({ ...boardInput, board: { ...boardInput.board,
+  shots: [{ ...boardInput.board.shots[0], speedShift: .5 }] } });
+ok(Math.abs((shifted.shots.find((s) => s.b0 === 5.5)?.in ?? 0) - 3.5) < 1e-6, 'shot speedShift changes only pinned source offset');
 ok(JSON.stringify(boardPlan) === JSON.stringify(planEdit(boardInput)), '相同 board 與種子產生相同 JSON');
 // 鎖住的範圍（上一版的片段原封不動放回去）：存下來的切點沒有它的邊界時，旁邊的鏡頭不能整段消失
 const lockedPlan = planEdit({ ...input, options: options({ locked: { shots: [[8, 12]], fx: [] } }), board: { cuts: [{ b: 4 }, { b: 16 }], keepCuts: true } });
@@ -540,6 +543,22 @@ ok(rotated.shots.every((s, i) => i === 0 || s.mediaId !== rotated.shots[i - 1].m
   ok(pp.pops.length === 1 && pp.pops[0].b0 === 36 && pp.pops[0].b1 === 40, '排過的跳出照放、不再自動挑');
   ok(pp.shots.some((s) => s.b0 === 36) && pp.shots.some((s) => s.b0 === 40), '排過的跳出前後是切點');
   ok(planEdit({ ...input, media: popMedia, options: options({}), board: { pops: [pin] } }).pops.length === 0, '跳出關掉時排過的也不放');
+}
+{
+  const zones: NonNullable<PlanOptions['zones']> = [
+    { b0: 0, b1: 64, cuts: { mode: 'beats', beats: 4, jitter: .5 }, seed: { cuts: 11, tr: 12, speed: 13, fx: 14, shots: 15 } },
+    { b0: 64, b1: 128, cuts: { mode: 'beats', beats: 1, jitter: .5 }, seed: { cuts: 21, tr: 22, speed: 23, fx: 24, shots: 25 } },
+  ];
+  const a = withOptions(options({ zones, accents: [], dropHit: null, transitions: [] }));
+  const b = withOptions(options({ zones: [{ ...zones[0], seed: { ...zones[0].seed!, cuts: 99 } }, zones[1]], accents: [], dropHit: null, transitions: [] }));
+  const first = (p: typeof a) => p.shots.filter((s) => s.b0 < 64).map((s) => [s.b0, s.b1]);
+  const last = (p: typeof a) => p.shots.filter((s) => s.b0 >= 64).map((s) => [s.b0, s.b1]);
+  ok(JSON.stringify(first(a)) !== JSON.stringify(first(b)) && JSON.stringify(last(a)) === JSON.stringify(last(b)), 'zone cut reroll leaves the next zone unchanged');
+  ok(last(a).length > first(a).length, 'zone cut tempo controls shot count');
+  const joint = { b: 64, on: false, pop: { step: 1 }, speed: {}, seed: 31 };
+  const noPop = planEdit({ ...input, media: popMedia, options: options({ pops: { variants: ['step'], per32: 4 }, joints: [joint] }) });
+  const yesPop = planEdit({ ...input, media: popMedia, options: options({ pops: { variants: ['step'], per32: 4 }, joints: [{ ...joint, on: true }] }) });
+  ok(noPop.pops.length === 0 && yesPop.pops.some((p) => p.b1 === 64), 'joint switch owns the boundary pop');
 }
 console.log(fails ? `\n${fails} 項測試失敗` : '\n全部通過');
 if (fails) process.exit(1);

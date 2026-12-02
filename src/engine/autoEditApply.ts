@@ -13,6 +13,7 @@ import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './music
 import { DEFAULT_OPTIONS, planEdit, popSlots, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
 import { loadAnalysis, saveAnalysis } from './analysisStore';
 import { aeFootage, aeSong, footage, lastTake, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
+import { defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { $t, displayName } from '../i18n';
 import { create } from 'zustand';
 import { sampleAll, type Sampled } from './mediaSampler';
@@ -136,18 +137,15 @@ const RECENT_POPS = 30;
  */
 export function autoZones(beats: { t: number }[], end: number, music: MusicInfo, p: Recipe, peaks: number[] = []): AeZone[] {
   const secs = music.sections;
-  if (secs.length < 2 || !beats.length) return [];
+  if (!beats.length) return [];
   const tOf = (b: number) => (b >= beats.length ? end : beats[Math.max(0, b)].t);
-  const r = (v: number) => Math.round(v * 100) / 100;
-  const out: AeZone[] = [];
-  const first = secs[0];
-  out.push({ id: `auto:${first.b0}`, t0: tOf(first.b0), t1: tOf(first.b1),
-    beatsPerShot: Math.min(16, Math.max(4, p.beatsPerShot[0] * 2)), trRate: r(p.transitionRate * 0.4), fxRate: 0.3 });
-  let hot = secs.slice(1).filter((x) => x.kind === 'drop');
-  if (!hot.length) hot = secs.slice(1).filter((x) => peaks.some((b) => b >= x.b0 && b < x.b1));
-  for (const x of hot) out.push({ id: `auto:${x.b0}`, t0: tOf(x.b0), t1: tOf(x.b1),
-    beatsPerShot: Math.max(1, p.beatsPerShot[2]), trRate: r(p.sectionTransitionRate), fxRate: 1.5 });
-  return out;
+  const st = useAutoEdit.getState();
+  const sections = secs.length ? secs : [{ b0: 0, b1: beats.length, kind: 'body' as const }];
+  return sections.filter((x) => x.b1 > x.b0).map((x) => {
+    const level: 0 | 1 | 2 = x.kind === 'drop' || peaks.some((b) => b >= x.b0 && b < x.b1) ? 2 : x.kind === 'intro' ? 0 : 1;
+    return { id: `auto:${x.b0}`, t0: tOf(x.b0), t1: tOf(x.b1),
+      ...zoneTemplate({ ...st, params: p }, level), seeds: zoneSeeds(`${x.b0}:${x.b1}:${st.recipe}:${songKey({ mediaId: st.song?.mediaId ?? '', a: 0, b: end })}`) };
+  });
 }
 
 /** 這首歌的分段：自己的（auto = false），或沒有時照段落自動分的 */
@@ -602,21 +600,27 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
   for (const z of zones ?? []) {
     const b0 = zoneBeat(z.t0, beats, end), b1 = zoneBeat(z.t1, beats, end);
     if (b1 - b0 < 0.25) continue;
+    const blocks = z.cuts && z.speed && z.fx && z.seeds ? filledZone(z, zoneTemplate(st)) : null;
     out.push({
       b0, b1,
       manual: !z.id.startsWith('auto:'),
-      ...(z.tr !== undefined ? { transitions: z.tr === null ? null : transitionOpts(st, s, z.tr) } : {}),
-      ...(z.trRate !== undefined ? { transitionRate: z.trRate } : {}),
+      ...(blocks ? { cuts: blocks.cuts, speedBlock: blocks.speed, seed: blocks.seeds } : {}),
+      ...(blocks ? { transitions: transitionOpts(st, s, Object.keys(blocks.tr.w).filter((id) => id !== '*' && blocks.tr.w[id] > 0)).map((t) => ({ ...t, weight: blocks.tr.w[t.id] })), transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats }
+        : z.tr !== undefined ? { transitions: z.tr === null ? null : Array.isArray(z.tr) ? transitionOpts(st, s, z.tr) : undefined } : {}),
+      ...(!blocks && z.trRate !== undefined ? { transitionRate: z.trRate } : {}),
       ...(z.fxRate !== undefined ? { fxRate: z.fxRate } : {}),
       ...(z.beatsPerShot ? { beatsPerShot: z.beatsPerShot } : {}),
       ...(z.noPop ? { noPop: true as const } : {}),
       ...(z.noSpeed ? { noSpeed: true as const } : {}),
     });
-    for (const r of z.rules ?? []) {
+    const localRules = blocks?.fx.map((r) => ({ ...(st.rules.find((base) => base.moduleId === r.moduleId) ?? {}),
+      id: r.moduleId, moduleId: r.moduleId, on: true, when: r.when, every: r.every,
+      chance: r.chance, levels: [0, 1, 2] as (0 | 1 | 2)[] })) ?? z.rules ?? [];
+    for (const r of localRules) {
       const o = ruleOpt(r, st, s);
       if (!o) continue;
       if (!lanes.includes(r.moduleId)) lanes.push(r.moduleId);
-      rules.push({ ...o, id: `${z.id}:${r.id}`, span: [b0, b1], lane: lane0 + lanes.indexOf(r.moduleId) });
+      rules.push({ ...o, id: `${z.id}:${r.id}`, span: [b0, b1], lane: lane0 + lanes.indexOf(r.moduleId), seed: blocks?.seeds.fx });
     }
   }
   return { zones: out, rules };
@@ -873,9 +877,18 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
 function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): PlanOptions {
   const st = useAutoEdit.getState(), s = useStore.getState();
   const opts = planOptions(st, s);
-  const zo = zoneOptions(songZones(song, beats, music, st.params).list, beats, st, s, st.rules.length, song.b);
+  const sections = songZones(song, beats, music, st.params).list;
+  const zo = zoneOptions(sections, beats, st, s, st.rules.length, song.b);
+  const jointEvents = popSlots(music, 0, beats.length);
   if (zo.zones.length) opts.zones = zo.zones;
-  if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
+  if (sections.some((z) => z.fx)) opts.rules = zo.rules;
+  else if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
+  if (sections.length > 1) opts.joints = sections.slice(1).map((z) => {
+    const b = zoneBeat(z.t0, beats, song.b);
+    const rising = [...jointEvents.drops, ...jointEvents.rises].some((v) => Math.abs(v - b) < 1);
+    const joint = song.joints?.[z.id] ?? defaultJoint(st.popVariants, rising);
+    return { b, ...joint, seed: song.joints?.[z.id]?.seed ?? zoneSeeds(`${songKey(song)}:${z.id}`).cuts };
+  });
   if (opts.pops) opts.pops = { ...opts.pops, recent: recentPops, recentMedia: recentPopMedia };
   return opts;
 }
@@ -904,7 +917,8 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   // 用目前的設定排（開關、風格、能量曲線改了，重排就看得到）
   const st = useAutoEdit.getState();
   const music = shapeMusic(prep.raw, st.shape);
-  const opts: PlanOptions = { ...prepOptions(prep.song, src.beats, music), ...(locked ? { locked } : {}) };
+  const activeSong = st.song && songKey(st.song) === songKey(prep.song) ? st.song : prep.song;
+  const opts: PlanOptions = { ...prepOptions(activeSong, src.beats, music), ...(locked ? { locked } : {}) };
   // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
   if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
   const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,

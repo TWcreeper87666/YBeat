@@ -26,6 +26,11 @@ import { editBoard, useAeBoardEdit } from '../engine/aeBoardEdit';
 import { replaceBoardShot } from './aeboard/trackLayout';
 import { beatSeconds } from './aeboard/beatView';
 import { songSource } from '../engine/autoEditApply';
+import { currentZones, editZones } from '../engine/autoEditApply';
+import { editZoneCells } from '../engine/aeBoardEdit';
+import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
+import { useAutoEdit } from '../engine/autoEditSettings';
+import { POP_ORDER } from './PopPicker';
 import { confirmDialog, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
 const SNAP_PX = 10;
@@ -86,6 +91,15 @@ export function laneAccepts(payload: DragPayload, kind: TrackKind): boolean {
 export function computeTarget(payload: DragPayload, x: number, y: number, alt = false): DropTarget {
   const els = elementsAt(x, y);
   const s = useStore.getState();
+  const aeCell = els.find((e) => e.dataset.aeZone && e.dataset.aeRow);
+  const aeRow = els.find((e) => e.classList.contains('aeb-row-label') && e.dataset.aeRow);
+  if (aeCell || aeRow) {
+    const row = (aeCell ?? aeRow)!.dataset.aeRow!;
+    if (aeCell && row === 'joints' && payload.kind === 'anim') return { kind: 'aeJoint', zoneId: aeCell.dataset.aeZone! };
+    if (payload.kind === 'module' && (payload.moduleKind === 'transition' && row === 'tr' ||
+      payload.moduleKind === 'effect' && row.startsWith('fx:') || payload.moduleKind === 'remap' && row === 'speed'))
+      return aeCell ? { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row } : { kind: 'aeRow', row };
+  }
   const clipEl = els.find((e) => e.dataset.key?.startsWith('clip:'));
   const clip = clipEl ? s.clips.find((c) => c.id === clipEl.dataset.key!.slice(5)) : undefined;
   if (payload.kind === 'media' && els.some((e) => e.classList?.contains('ae-lead-drop'))) {
@@ -354,16 +368,39 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     }
     return;
   }
+  if (target.kind === 'aeSong') {
+    dropSong(target.mediaId, target.whole);
+    return;
+  }
+  if (target.kind === 'aeCell' || target.kind === 'aeRow' || target.kind === 'aeJoint') {
+    const zones = currentZones().list;
+    const row = target.kind === 'aeJoint' ? 'joints' : target.row;
+    const ids = target.kind === 'aeRow' ? new Set(zones.map((z) => z.id)) : new Set([target.zoneId]);
+    if (target.kind === 'aeJoint') {
+      if (payload.kind !== 'anim' || !POP_ORDER.includes(payload.id as typeof POP_ORDER[number])) return;
+      const st = useAutoEdit.getState(), song = st.song;
+      if (!song) return;
+      const prior = song.joints?.[target.zoneId] ?? { on: true, pop: {}, speed: {}, seed: Math.random() * 0x100000000 >>> 0 };
+      await editZoneCells(() => st.set({ song: { ...song, joints: { ...song.joints,
+        [target.zoneId]: { ...prior, on: true, pop: { ...prior.pop, [payload.id]: 1 } } } } }), row);
+      return;
+    }
+    if (payload.kind !== 'module') return;
+    await editZoneCells(() => editZones((list) => list.map((z) => {
+      if (!ids.has(z.id) || blockLocked(z, row as 'tr' | 'speed' | `fx:${string}`, useAeBoardEdit.getState().board?.locks)) return z;
+      const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
+      if (row === 'tr') return { ...z, tr: { ...block.tr, w: { ...block.tr.w, [payload.id]: 1 } } };
+      if (row === 'speed') return { ...z, speed: { ...block.speed, w: { ...block.speed.w, beatPulse: 1 } } };
+      return { ...z, fx: [...block.fx.filter((r) => r.moduleId !== row.slice(3)), { moduleId: payload.id, when: 'beat', chance: 1 }] };
+    })), row);
+    return;
+  }
   if (payload.kind === 'anim') {
     if (target.kind === 'lane') {
       beginHistoryTransaction();
       try { if (!placeAnim(payload.id, target.idx, target.time)) toast($t('這裡不能放'), 'error'); }
       finally { endHistoryTransaction(true); }
     }
-    return;
-  }
-  if (target.kind === 'aeSong') {
-    dropSong(target.mediaId, target.whole);
     return;
   }
   if (target.kind === 'aeShot') {
