@@ -4,6 +4,7 @@ import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
 import { audioBufferPeak, fadeGain, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
 import { audioLocalTime, audioSourceEnd, audioSourceTime } from '../engine/audioFx';
+import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
 import { evalKeys } from '../engine/keyframes';
 import { hzToMidi, midiName, type Note } from '../engine/pitchNotes';
 import { uid, useStore, type AudioClip } from '../store';
@@ -439,17 +440,22 @@ export function AudioWave({ id }: { id: string }) {
         const initial = old?.stretch ?? 1;
         const width = Math.max(1, r.width - AXIS), seconds = v[1] - v[0];
         const startX = e.clientX;
+        let stretched = false;
         setSelected(new Set([index]));
         holdAudioProcessing(true);
         return listen(el, e.pointerId, (ev) => {
           const delta = (ev.clientX - startX) * seconds / width * (edge === 'right' ? 1 : -1);
           const next = Math.max(0.1, Math.min(8, initial + delta * rate / (note.b - note.a)));
-          useStore.getState().stretchAudioNote(id, first, last, next);
+          if (!stretched) { beginHistoryTransaction(); stretched = true; }
+          useStore.getState().stretchAudioNote(id, first, last, next, edge);
           const updated = useStore.getState().audios.find((c) => c.id === id);
           const applied = updated?.regions?.find((item) => Math.abs(item.a - first) < 1e-4 && Math.abs(item.b - last) < 1e-4)?.stretch ?? 1;
           setLabel({ x: ev.clientX - r.left, y: ev.clientY - r.top, text: Math.abs(applied - next) < 0.005 ? `${applied.toFixed(2)}×` : $t('無法拉長') });
-          if (v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, useStore.getState().audios.find((c) => c.id === id)?.duration ?? dur]);
-        }, () => { setLabel(null); holdAudioProcessing(false); });
+          if (edge === 'left' && updated) {
+            const shift = a.start - updated.start;
+            setView([v[0] + shift, v[1] + shift]);
+          } else if (v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, updated?.duration ?? dur]);
+        }, () => { if (stretched) endHistoryTransaction(true); setLabel(null); holdAudioProcessing(false); });
       }
       if (notes[index].voiced === false) {
         setSelected(new Set([index]));

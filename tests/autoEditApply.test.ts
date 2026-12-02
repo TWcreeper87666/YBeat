@@ -160,7 +160,7 @@ const spPlan: EditPlan = {
 const sc = planItems(spPlan, src, S()).clips;
 const mods = makeCtx(S()).modules;
 const srcAt = (c: typeof sc[number], t: number) => clipSource(c, t, media[0], mods).src;
-ok(sc[0].remap.moduleId === 'remap-curve' && sc[0].in === 0.5 && Math.abs(srcAt(sc[0], 2) - (0.5 + pulse.sourceMax)) < 1e-3, '每拍快慢：變速曲線、in 照計畫、結尾用掉的素材 = 曲線長度');
+ok(sc[0].remap.moduleId === 'remap-beat' && sc[0].in === 0.5 && Math.abs(srcAt(sc[0], 2) - (0.5 + pulse.sourceMax)) < 1e-3, '每拍快慢：變速曲線、in 照計畫、結尾用掉的素材 = 曲線長度');
 const mid = srcAt(sc[0], 0.25), quarter = srcAt(sc[0], 0.05) - srcAt(sc[0], 0);
 ok(mid > 0.5 && quarter / 0.05 > (srcAt(sc[0], 0.3) - srcAt(sc[0], 0.2)) / 0.1, '拍點附近比拍與拍之間快');
 const h0 = srcAt(sc[1], 0.5 + 0.01), h1 = srcAt(sc[1], 0.5 + 0.2);

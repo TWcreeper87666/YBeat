@@ -44,7 +44,7 @@ export const AUTO_EDIT_DECLS = [
     parameters: {
       type: 'object',
       properties: {
-        style: { type: 'string', description: `preset (${STYLE_IDS.join(', ')}; energetic styles cut every beat in high-energy sections, shake on cuts and keep vignette / flicker throughout; velocity adds speed ramps) or the name of one of the user's saved styles (get_auto_edit.my_styles); resets the numbers, fx layers and transition weights before the overrides below` },
+        style: { type: 'string', description: `preset (${STYLE_IDS.join(', ')}; energetic styles cut every beat in high-energy sections, shake on cuts and keep vignette / flicker throughout; velocity adds speed ramps; burst uses Crash Zoom and rewindToCut on high-energy shots) or the name of one of the user's saved styles (get_auto_edit.my_styles); resets the numbers, fx layers and transition weights before the overrides below` },
         density: num('0..2, multiplies the chance of every fx layer (1 = as set)'),
         intensity: num('0..1, strength of the effects in the fx layers (0.5 = normal)'),
         fx_layers: {

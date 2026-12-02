@@ -1,4 +1,5 @@
 import { EXTRA_MODULES } from './extra';
+import { SPEED_NAMES, SPEED_VARIANTS } from '../engine/speedRamp';
 import { RHYTHM_MODULES } from './rhythm';
 export type ModuleKind = 'effect' | 'transition' | 'remap';
 export interface Module {
@@ -346,9 +347,6 @@ function remap(t, p, info) {
 }
 const CURVE = ${k};
 `;
-const curve_remap_pingpong = curvePreset('正播後倒播', '[[0,0,[0.42,0,0.58,1]],[0.5,0.5,[0.42,0,0.58,1]],[1,0,[0,0,1,1]]]');
-const curve_remap_reverse_forward = curvePreset('倒播後正播', '[[0,0.5,[0.42,0,0.58,1]],[0.5,0,[0.42,0,0.58,1]],[1,0.5,[0,0,1,1]]]');
-const curve_remap_boomerang = curvePreset('Boomerang 倒抽', '[[0,0,[0,0,1,1]],[0.4,0.4,[0.42,0,0.58,1]],[0.55,0.15,[0,0,1,1]],[1,0.6,[0,0,1,1]]]');
 const curve_remap_ramp = curvePreset('速度斜坡 Speed Ramp', '[[0,0,[0,0,0.58,1]],[0.3,0.9,[0,0,1,1]],[0.7,1.02,[0.42,0,1,1]],[1,1.92,[0,0,1,1]]]');
 const curve_remap_easein = curvePreset('漸快', '[[0,0,[0.42,0,1,1]],[1,1,[0,0,1,1]]]');
 const curve_remap_easeout = curvePreset('漸慢', '[[0,0,[0,0,0.58,1]],[1,1,[0,0,1,1]]]');
@@ -376,9 +374,8 @@ const BASE_MODULES: Module[] = [
   mk('remap-reverse', 'remap', '倒播', remapReverse),
   mk('remap-speed', 'remap', '變速', remapSpeed),
   mk('remap-curve', 'remap', '曲線', remapCurve),
-  mk('remap-pingpong', 'remap', '正播後倒播', curve_remap_pingpong),
-  mk('remap-reverse-forward', 'remap', '倒播後正播', curve_remap_reverse_forward),
-  mk('remap-boomerang', 'remap', 'Boomerang 倒抽', curve_remap_boomerang),
+  mk('remap-beat', 'remap', '跟拍', remapNone),
+  ...SPEED_VARIANTS.map((v) => mk(`remap-beat-${v}`, 'remap', SPEED_NAMES[v], remapNone)),
   mk('remap-ramp', 'remap', '速度斜坡 Speed Ramp', curve_remap_ramp),
   mk('remap-easein', 'remap', '漸快', curve_remap_easein),
   mk('remap-easeout', 'remap', '漸慢', curve_remap_easeout),

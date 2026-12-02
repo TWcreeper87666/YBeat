@@ -15,6 +15,7 @@ import { CLIP_MASK_ID } from '../modules/extra';
 import { DEFAULT_TEXT, renderText, TEXT_PRESETS, textKey } from './text';
 import { fitScale, hexToRgb, isHitFx, isNumeric, paramAt, parseDuration, parseParams, resolveParams, type ParamDef, type ParamValues } from './params';
 import { clipSource, plainSpeed } from './remap';
+import { beatRemapKeys } from './beatRemap';
 import { MATTE_SIZE, matteAt, requestMatte } from './matte';
 import { clipTransformAt, DEFAULT_TRANSFORM } from './transform';
 import { cropView, fitSize } from './transform';
@@ -136,7 +137,7 @@ const JUMP_RATE = 16;
 interface CurveSpans { spans: { t0: number; t1: number; exit: number }[]; ranges: [number, number][] }
 const spanMemo = new WeakMap<object, CurveSpans & { in: number; dur: number }>();
 function curveSpans(clip: Clip, media: Media, ctx: Pick<RenderCtx, 'modules'>): CurveSpans | null {
-  const keys = clip.remap.moduleId === 'remap-curve' ? clip.remap.keys : undefined;
+  const keys = clip.remap.moduleId === 'remap-curve' ? clip.remap.keys : clip.remap.moduleId === 'remap-beat' ? beatRemapKeys(clip.remap, clip.duration) : undefined;
   if (!keys?.length || media.kind !== 'video') return null;
   const memoKey = keys as unknown as object;
   const m = spanMemo.get(memoKey);
@@ -238,6 +239,7 @@ void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }`;
 
 const HEAD = `#version 300 es
 precision highp float;
+precision highp int;
 in vec2 v_uv;
 out vec4 outColor;
 uniform vec2 u_resolution;
@@ -253,7 +255,14 @@ uniform float u_trigger; // 第幾次觸發（0 起算；沒有觸發 = 0）
 export const GLSL_LIB = `
 #define PI 3.14159265
 #define ASPECT (u_resolution.x / u_resolution.y)
-float rand(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
+float rand(vec2 c) {
+  uvec2 bits = floatBitsToUint(c);
+  uint state = bits.x * 1664525u + bits.y * 1013904223u + 374761393u;
+  state = state * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  uint hash = (word >> 22u) ^ word;
+  return float(hash >> 8u) * (1.0 / 16777216.0);
+}
 float noise1(float x) { float i = floor(x), f = fract(x); return mix(rand(vec2(i, 0.0)), rand(vec2(i + 1.0, 0.0)), smoothstep(0.0, 1.0, f)) * 2.0 - 1.0; }
 mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 vec2 rotateUV(vec2 uv, float a, vec2 c) { vec2 p = uv - c; p.x *= ASPECT; p = rot(a) * p; p.x /= ASPECT; return p + c; }

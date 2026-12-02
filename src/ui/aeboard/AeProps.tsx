@@ -4,7 +4,7 @@ import { $t, displayName } from '../../i18n';
 import { uid, useStore } from '../../store';
 import { usePrefs } from '../../prefs';
 import { BUILTIN_COMBOS } from '../../modules/combos';
-import { applySettings, applyZones, editBoard, moveBoardCut, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, cutsLocked, editBoard, moveBoardCut, rowLocked, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { openSongRange } from '../AeSegments';
 import { aeSong, songMedia, useAutoEdit, type AeZone } from '../../engine/autoEditSettings';
 import { currentZones, editZones, overlayTrack, planHide, resetZones, songSource, zoneBeat } from '../../engine/autoEditApply';
@@ -12,11 +12,13 @@ import { applySong, fxTargets } from '../../engine/aeBoardEdit';
 import { EffectInspector } from '../LeftPanel';
 import { takeById } from '../../engine/takes';
 import { AnimInspector } from '../AnimPanel';
+import { AnimMediaPicker } from '../AnimMediaPicker';
+import { openPicker } from '../Library';
 import { FLAT_SHAPE } from '../../engine/energyShape';
 import { mediaBeats } from '../../engine/beats';
 import { pickBoardShot } from '../../engine/aeSwap';
 import { POP_ORDER, animName } from '../PopPicker';
-import { SPEED_VARIANTS } from '../../engine/speedRamp';
+import { SPEED_NAMES, SPEED_VARIANTS, type SpeedVariant } from '../../engine/speedRamp';
 import { CommitNumber } from '../DragNumber';
 import { Seg, SegToggles, Switch } from '../Toggle';
 import { beatSeconds } from './beatView';
@@ -55,13 +57,6 @@ const whens = [
   { id: 'beat', name: '每拍' }, { id: 'cut', name: '剪接點' },
   { id: 'accent', name: '重音' }, { id: 'drop', name: 'drop' }, { id: 'section', name: '整個段落' },
 ] as const;
-const speedNames: Record<string, string> = {
-  beatPulse: '每拍快慢', hitRamp: '衝入剪接', drift: '緩速', holdHit: '重音定格',
-  rewindToCut: '剪前倒抽', reverseForwardB: '倒播回正', rewindReturn: '正倒正',
-  beatBoomerang: '逐拍來回', slowPocket: '拍間慢放', tapeStop: '卡帶停',
-  whooshRamp: '甩鏡加速', beatStutter: '重複切片',
-};
-
 export function AeInspector() {
   const { view, board, plan, selection, select } = useAeBoardEdit();
   const st = useAutoEdit();
@@ -83,7 +78,33 @@ export function AeInspector() {
   if (pop) {
     const src = songSource(useStore.getState(), view.song);
     const anim = src && takeById(st.lastTake?.id)?.anims.find((a) => Math.abs(a.start - src.time(pop.b0)) < 1e-3);
-    if (anim) return <AnimInspector key={anim.id} id={anim.id} />;
+    if (anim) {
+      const setPop = (patch: Partial<typeof pop>) => { if (!rowLocked(board, 'pops')) void editBoard({ ...board,
+        pops: plan.pops.map((p) => p.b0 === pop.b0 ? { ...p, ...patch, edit: undefined } : p) }); };
+      const rerollPop = () => {
+        const pool = st.popVariants.filter((v) => v !== pop.variant && v !== 'textBehind' &&
+          (!['crossShot', 'silhouetteWindow', 'subjectHole'].includes(v) || pop.revealMediaId));
+        if (pool.length) setPop({ variant: pool[Math.floor(Math.random() * pool.length)] });
+      };
+      return <div className="ec plain aeb-inspector"><Section title={$t('動畫')} rows={[
+        { label: $t('種類'), node: <select className="select" disabled={rowLocked(board, 'pops')} value={pop.variant}
+          onChange={(e) => setPop({ variant: e.target.value as typeof pop.variant })}>{POP_ORDER.map((v) => <option key={v} value={v}>{animName(v)}</option>)}</select> },
+        { label: $t('主體'), node: <button className="btn" disabled={rowLocked(board, 'pops')} onClick={(e) =>
+          openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker onPick={(id) => {
+            const subject = useAeBoardEdit.getState().prep?.extra.get(id)?.pop;
+            setPop({ mediaId: id, ...(subject ? { cx: subject.cx, cy: subject.cy, path: subject.path } : {}) }); close();
+          }} />)}>
+          {media.find((m) => m.id === pop.mediaId)?.name ?? pop.mediaId}</button> },
+        { label: $t('揭露'), node: <><button className="btn" disabled={rowLocked(board, 'pops')} onClick={(e) =>
+          openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker onPick={(id) => { setPop({ revealMediaId: id }); close(); }} />)}>
+          {media.find((m) => m.id === pop.revealMediaId)?.name ?? '—'}</button>
+          {pop.revealMediaId && <button className="ec-icon" disabled={rowLocked(board, 'pops')} onClick={() => setPop({ revealMediaId: undefined })}>×</button>}</> },
+        { label: $t('換一個'), node: <button className="btn" disabled={rowLocked(board, 'pops')} onClick={rerollPop}>{$t('換一個')}</button> },
+        { label: $t('改回自動'), node: <button className="btn" disabled={rowLocked(board, 'pops') || !board.pops}
+          onClick={() => void editBoard({ ...board, pops: undefined })}>{$t('改回自動')}</button> },
+      ]} /><div style={rowLocked(board, 'pops') ? { pointerEvents: 'none', opacity: .65 } : undefined}>
+        <AnimInspector key={anim.id} id={anim.id} /></div></div>;
+    }
   }
   // 特效方塊 = 那一版裡的一個特效：屬性跟主時間軸選到特效一樣（改了寫進那一層的 edits）；分段自己的特效層不在這裡改
   if (overlay && selection.kind === 'overlay' && selection.lane !== undefined && selection.lane < st.rules.length) {
@@ -130,7 +151,7 @@ export function AeInspector() {
       { b0: shot.b0, mediaId, ...(start === undefined ? {} : { in: start }) }] });
   };
   const reroll = () => {
-    if (!shot || !source) return;
+    if (!shot || !source || rowLocked(board, 'shots')) return;
     const i = plan.shots.indexOf(shot);
     const seconds = beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0);
     const picked = pickBoardShot(plan.shots, i, view.media, seconds, st.direction);
@@ -141,15 +162,36 @@ export function AeInspector() {
   if (cut) {
     kind = $t('切點'); name = `${cut.b + 1}`;
     rows.push({ title: $t('編排'), rows: [
-      { label: $t('模式'), node: <Seg value={cut.pin ? 'pin' : 'auto'} on={(v) => void editBoard({ ...board,
+      { label: $t('模式'), node: <Seg value={cut.pin ? 'pin' : 'auto'} on={(v) => !cutsLocked(board) && void editBoard({ ...board,
         cuts: board.cuts.map((c) => selection.kind === 'cut' && selection.beats.includes(c.b)
           ? { b: c.b, ...(v === 'pin' ? { pin: true as const } : {}) } : c) })}
         opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /> },
       ...(selection.kind === 'cut' && selection.beats.length === 1 ? [{ label: $t('拍號'), node:
         <LazyNumber value={cut.b} min={.125} max={view.n - .125} step={.125} decimals={3} onCommit={(v) => {
+          if (cutsLocked(board)) return;
           const next = moveBoardCut(board, cut.b, v); if (next) { void editBoard(next); select({ kind: 'cut', beats: [v] }); }
         }} /> }] : []),
     ] });
+    if (selection.kind === 'cut' && selection.beats.length === 1) {
+      const tr = board.tr?.find((t) => t.b === cut.b);
+      const current = plan.shots.find((s) => s.b0 === cut.b)?.transition;
+      const trMods = modules.filter((m) => m.kind === 'transition');
+      const setTr = (moduleId: string | null, beats = tr?.beats ?? current?.beats ?? st.params.transitionBeats) =>
+        void editBoard({ ...board, tr: [...(board.tr ?? []).filter((t) => t.b !== cut.b), { b: cut.b, moduleId, beats }] });
+      rows.push({ title: $t('轉場'), rows: [
+        { label: $t('種類'), node: <select className="select" disabled={rowLocked(board, 'tr')} value={tr?.moduleId ?? current?.moduleId ?? ''}
+          onChange={(e) => setTr(e.target.value || null)}><option value="">{$t('硬切')}</option>
+          {trMods.map((m) => <option key={m.id} value={m.id}>{displayName(m.name)}</option>)}</select> },
+        { label: $t('長度'), node: <LazyNumber value={tr?.beats ?? current?.beats ?? st.params.transitionBeats} min={.25} max={4} step={.25} decimals={2}
+          onCommit={(v) => { if (!rowLocked(board, 'tr')) setTr(tr?.moduleId ?? current?.moduleId ?? null, v); }} /> },
+        { label: $t('換一個'), node: <button className="btn" disabled={rowLocked(board, 'tr') || !trMods.length} onClick={() => {
+          const pool = trMods.filter((m) => m.id !== (tr?.moduleId ?? current?.moduleId));
+          if (pool.length) setTr(pool[Math.floor(Math.random() * pool.length)].id);
+        }}><Dices size={13} />{$t('換一個')}</button> },
+        { label: $t('改回自動'), node: <button className="btn" disabled={rowLocked(board, 'tr') || !tr} onClick={() =>
+          void editBoard({ ...board, tr: board.tr?.filter((t) => t.b !== cut.b) })}>{$t('改回自動')}</button> },
+      ] });
+    }
   }
   // 轉場區塊：這一段用哪些轉場（都不選 = 硬切）、每個切點用轉場的機率、長度
   const span = selection.kind === 'tr' ? trBlocks().find((t) => t.b0 === beat) : undefined;
@@ -168,7 +210,7 @@ export function AeInspector() {
       { label: $t('這一版'), node: <span className="aeb-used">{picked.length ? picked.map((id) => <button key={id} type="button"
         className="link" onClick={() => previewModule(id)}>{displayName(modules.find((m) => m.id === id)?.name ?? id)}</button>)
         : $t('硬切')}</span> },
-      { label: $t('重抽這一個'), node: <button className="btn" disabled={!span.ids.length} onClick={() => rerollTrBlock(span)}>
+      { label: $t('重抽這一個'), node: <button className="btn" disabled={rowLocked(board, 'tr') || !span.ids.length} onClick={() => rerollTrBlock(span)}>
         <Dices size={13} />{$t('重抽')}</button> },
     ] });
     rows.push({ title: $t('轉場'), rows: [
@@ -180,7 +222,7 @@ export function AeInspector() {
   if (shot) {
     kind = $t('鏡頭'); name = view.media.find((m) => m.id === shot.mediaId)?.name ?? shot.mediaId;
     rows.push({ title: $t('編排'), rows: [
-      { label: $t('模式'), node: <Seg value={pin ? 'pin' : 'auto'} on={(v) => v === 'auto'
+      { label: $t('模式'), node: <Seg value={pin ? 'pin' : 'auto'} on={(v) => rowLocked(board, 'shots') ? undefined : v === 'auto'
         ? void editBoard({ ...board, shots: board.shots.filter((s) => s.b0 !== shot.b0) }) : choose(shot.mediaId)}
         opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('指定') }]} /> },
       { label: $t('拍號'), node: text(`${shot.b0 + 1}–${shot.b1}`) },
@@ -189,7 +231,7 @@ export function AeInspector() {
       ...(view.media.find((m) => m.id === (pin?.mediaId ?? shot.mediaId))?.kind === 'video' ? [{ label: $t('影片起點'),
         node: <LazyNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
           onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} /> }] : []),
-      { label: $t('重抽這一個'), node: <button className="btn" onClick={reroll}><Dices size={13} />{$t('換一個')}</button> },
+      { label: $t('重抽這一個'), node: <button className="btn" disabled={rowLocked(board, 'shots')} onClick={reroll}><Dices size={13} />{$t('換一個')}</button> },
     ] });
   }
   if (zone) {
@@ -250,6 +292,27 @@ export function AeInspector() {
       ...(pop?.revealMediaId ? [{ label: $t('揭露素材'), node:
         text(media.find((m) => m.id === pop.revealMediaId)?.name ?? pop.revealMediaId) }] : []),
     ] });
+    if (speed?.speed) {
+      const pin = board.speeds?.find((x) => x.b0 === speed.b0);
+      const setSpeed = (variant: SpeedVariant | null, intensity = pin?.intensity ?? st.speedIntensity) => {
+        if (rowLocked(board, 'speed')) return;
+        void editBoard({ ...board, speeds: [...(board.speeds ?? []).filter((x) => x.b0 !== speed.b0), { b0: speed.b0, variant, intensity }] });
+      };
+      rows.unshift({ title: $t('變速'), rows: [
+        { label: $t('種類'), node: <select className="select" disabled={rowLocked(board, 'speed')} value={pin?.variant ?? speed.speed.variant}
+          onChange={(e) => setSpeed(e.target.value as SpeedVariant)}>
+          {SPEED_VARIANTS.map((v) => <option key={v} value={v}>{$t(SPEED_NAMES[v])}</option>)}</select> },
+        { label: $t('強度'), node: <LazyNumber value={Math.round((pin?.intensity ?? st.speedIntensity) * 100)} min={0} max={100} step={5} decimals={0} suffix="%"
+          onCommit={(v) => setSpeed(pin?.variant ?? speed.speed!.variant, v / 100)} /> },
+        { label: $t('換一個'), node: <button className="btn" disabled={rowLocked(board, 'speed')} onClick={() => {
+          const pool = SPEED_VARIANTS.filter((v) => v !== (pin?.variant ?? speed.speed!.variant));
+          if (pool.length) setSpeed(pool[Math.floor(Math.random() * pool.length)]);
+        }}>{$t('換一個')}</button> },
+        { label: $t('移除'), node: <button className="btn" disabled={rowLocked(board, 'speed')} onClick={() => setSpeed(null)}>{$t('移除')}</button> },
+        { label: $t('改回自動'), node: <button className="btn" disabled={rowLocked(board, 'speed') || !pin} onClick={() =>
+          void editBoard({ ...board, speeds: board.speeds?.filter((x) => x.b0 !== speed.b0) })}>{$t('改回自動')}</button> },
+      ] });
+    }
   }
   if (track === 'music') {
     kind = $t('音樂'); name = media.find((m) => m.id === song?.mediaId)?.name ?? '';
@@ -290,7 +353,7 @@ export function AeInspector() {
   if (track === 'speed') {
     kind = name = $t('跟拍變速');
     rows.push({ title: $t('設定'), rows: [
-      { label: $t('種類'), node: <SegToggles items={SPEED_VARIANTS.map((v) => ({ key: v, label: $t(speedNames[v] ?? v),
+      { label: $t('種類'), node: <SegToggles items={SPEED_VARIANTS.map((v) => ({ key: v, label: $t(SPEED_NAMES[v]),
         v: st.speedVariants.includes(v), on: (on) => change({ speedVariants: on
           ? [...st.speedVariants.filter((x) => x !== v), v] : st.speedVariants.filter((x) => x !== v) }) }))} /> },
       { label: $t('次數'), node: num(st.speedsPer32, (v) => change({ speedsPer32: v }), 8) },
@@ -324,7 +387,7 @@ export function AeInspector() {
     rows.push({ title: $t('資訊'), rows: [
       { label: $t('數量'), node: text(count) },
       ...(track === 'zones' ? [{ label: $t('模式'), node: <button className="btn" onClick={() => void applyZones(resetZones)}>{$t('改回自動')}</button> }] : []),
-      ...(track === 'cuts' || track === 'shots' || track === 'tr' ? [{ label: $t('重抽'), node: <button className="btn"
+      ...(track === 'cuts' || track === 'shots' || track === 'tr' ? [{ label: $t('重抽'), node: <button className="btn" disabled={track === 'cuts' ? cutsLocked(board) : rowLocked(board, track)}
         onClick={() => void editBoard(board, { [track]: true })}><Dices size={13} />{$t('重抽')}</button> }] : []),
     ] });
   }

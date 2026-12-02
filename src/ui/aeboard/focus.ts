@@ -1,15 +1,16 @@
 import { useSession } from '../../sessionStore';
-import { applyZones, editBoard, moveBoardCut, snapBeat, useAeBoardEdit, type BoardSelection } from '../../engine/aeBoardEdit';
+import { applyZones, cutsLocked, editBoard, moveBoardCut, rowLocked, selectionLocked, snapBeat, useAeBoardEdit, type BoardSelection } from '../../engine/aeBoardEdit';
 import { currentZones, editZones, songSource, zoneBeat, zoneTime } from '../../engine/autoEditApply';
 import type { PlanPop } from '../../engine/subjectPop';
 import type { TrSpan } from '../../engine/autoEdit';
 import { trWeight, useAutoEdit } from '../../engine/autoEditSettings';
 import { blocksOf } from '../../engine/takes';
-import { useStore } from '../../store';
+import { uid, useStore } from '../../store';
 import { beatSeconds, beatTimelineTime, timelineTimeBeat } from './beatView';
 import { overlaysForLane } from './trackLayout';
 import { focusedTimeline } from '../tl/focus';
 import { newSeed } from '../../engine/trigger';
+import { splitTrSpan, splitZone } from '../../engine/aeBoardSplit';
 import { useTakeScope } from '../takeScope';
 
 export const aeBoardFocused = () => focusedTimeline() === 'ae-board' && !!useAeBoardEdit.getState().view;
@@ -97,11 +98,11 @@ export function setBoardPops(pops: PlanPop[] | undefined, at: number[] = []) {
 }
 
 /** 寫入轉場區塊（空 = 都拿掉，照分段 / 風格） */
-export function setTrSpans(spans: TrSpan[]) {
+export function setTrSpans(spans: TrSpan[], preserveTransitions?: [number, number]) {
   const { board } = useAeBoardEdit.getState();
-  if (!board) return;
+  if (!board || rowLocked(board, 'tr')) return;
   const sorted = [...spans].sort((a, z) => a.b0 - z.b0);
-  void editBoard({ ...board, trSpans: sorted.length ? sorted : undefined });
+  void editBoard({ ...board, trSpans: sorted.length ? sorted : undefined }, {}, { preserveTransitions });
 }
 
 /** 新的轉場區塊：預設 = 風格有用到的轉場（權重 > 0）、每個切點都用 */
@@ -200,16 +201,20 @@ const sameRow = (a: NonNullable<BoardSelection>, b: NonNullable<BoardSelection>)
 function deleteSelection(sel: NonNullable<BoardSelection>): boolean {
   const { board, plan, select } = useAeBoardEdit.getState();
   if (!board || !plan) return false;
+  if (selectionLocked(board, sel)) return true;
   if (sel.kind === 'zone') { void applyZones(() => editZones((list) => list.filter((z) => z.id !== sel.id))); select(null); return true; }
   if (!('beats' in sel)) return false;
   if (sel.kind === 'cut') {
-    void editBoard({ ...board, cuts: board.cuts.filter((c) => !sel.beats.includes(c.b)), shots: board.shots.filter((s) => !sel.beats.includes(s.b0)) })
+    void editBoard({ ...board, cuts: board.cuts.filter((c) => !sel.beats.includes(c.b)), shots: board.shots.filter((s) => !sel.beats.includes(s.b0)),
+      tr: board.tr?.filter((t) => !sel.beats.includes(t.b)), speeds: board.speeds?.filter((s) => !sel.beats.includes(s.b0)) })
       .then((ok) => { if (ok) select(null); });
     return true;
   }
   if (sel.kind === 'shot') { void editBoard({ ...board, shots: board.shots.filter((s) => !sel.beats.includes(s.b0)) }); return true; }
   if (sel.kind === 'tr') { setTrSpans((board.trSpans ?? []).filter((t) => !sel.beats.includes(t.b0))); select(null); return true; }
   if (sel.kind === 'pop') { setBoardPops(plan.pops.filter((p) => !sel.beats.includes(p.b0))); select(null); return true; }
+  if (sel.kind === 'speed') { void editBoard({ ...board, speeds: [...(board.speeds ?? []).filter((s) => !sel.beats.includes(s.b0)),
+    ...sel.beats.map((b0) => ({ b0, variant: null }))] }); return true; }
   if (sel.kind === 'overlay') {
     const rule = useAutoEdit.getState().rules[sel.lane ?? -1];
     if (!rule) return false;
@@ -224,6 +229,7 @@ function deleteSelection(sel: NonNullable<BoardSelection>): boolean {
 function nudgeSelection(sel: NonNullable<BoardSelection>, dir: -1 | 1): boolean {
   const { board, plan, snap, select } = useAeBoardEdit.getState();
   if (!board || !plan) return false;
+  if (selectionLocked(board, sel)) return true;
   const step = dir / (snap || 8);
   if (sel.kind === 'zone') {
     const src = source();
@@ -271,6 +277,7 @@ function nudgeSelection(sel: NonNullable<BoardSelection>, dir: -1 | 1): boolean 
 /** Q / W：選取的特效方塊頭 / 尾修到播放頭 */
 function trimSelection(sel: NonNullable<BoardSelection>, edge: 'start' | 'end'): boolean {
   const { plan, board } = useAeBoardEdit.getState();
+  if (selectionLocked(board, sel)) return true;
   if (board && sel.kind === 'tr' && sel.beats.length === 1) {
     const t = board.trSpans?.find((x) => x.b0 === sel.beats[0]), at = playheadBeat();
     if (!t || at === null || (edge === 'start' ? at >= t.b1 : at <= t.b0)) return true;
@@ -296,6 +303,31 @@ function navKey(e: KeyboardEvent, mod: boolean): boolean {
   // S / Ctrl+B：在播放頭切一刀（加一個指定的切點）
   if (board && !e.altKey && !e.shiftKey && ((mod && k === 'b') || (!mod && k === 's'))) {
     const b = playheadBeat();
+    if (selection?.kind === 'zone') {
+      const src = source(), zone = currentZones().list.find((z) => z.id === selection.id);
+      if (b !== null && src && zone) {
+        const b0 = zoneBeat(zone.t0, src.beats, useAeBoardEdit.getState().view?.song.b);
+        const b1 = zoneBeat(zone.t1, src.beats, useAeBoardEdit.getState().view?.song.b);
+        if (b > b0 + 1e-6 && b < b1 - 1e-6) {
+          const id = uid(), t = zoneTime(b, src.beats, useAeBoardEdit.getState().view!.song.b);
+          void applyZones(() => editZones((list) => list.flatMap((z) => z.id === zone.id
+            ? splitZone(z, t, id, uid) : [z])), [b0, b1])
+            .then(() => select({ kind: 'zone', id }));
+        }
+      }
+      return true;
+    }
+    if (selection?.kind === 'tr') {
+      const block = trBlocks().find((t) => t.b0 === selection.beats[0]);
+      if (!rowLocked(board, 'tr') && b !== null && block && b > block.b0 + 1e-6 && b < block.b1 - 1e-6) {
+        const { auto: _auto, ...span } = block;
+        setTrSpans([...(board.trSpans ?? []).filter((t) => t.b0 !== block.b0 || t.b1 !== block.b1),
+          ...splitTrSpan(span, b)], [block.b0, block.b1]);
+        select({ kind: 'tr', beats: [b] });
+      }
+      return true;
+    }
+    if (cutsLocked(board)) return true;
     if (b !== null && !board.cuts.some((c) => Math.abs(c.b - b) < 0.125))
       void editBoard({ ...board, cuts: [...board.cuts, { b, pin: true as const }].sort((x, z) => x.b - z.b) }).then((ok) => { if (ok) select({ kind: 'cut', beats: [b] }); });
     return true;
@@ -355,9 +387,12 @@ export function boardKey(e: KeyboardEvent): boolean {
   const { board, selection, select } = useAeBoardEdit.getState();
   if (mod && k === 'a' && board) select({ kind: 'cut', beats: board.cuts.map((c) => c.b) });
   if ((e.key === 'Delete' || e.key === 'Backspace') && selection?.kind === 'cut' && board) {
+    if (cutsLocked(board)) return true;
     void editBoard({ ...board,
       cuts: board.cuts.filter((c) => !selection.beats.includes(c.b)),
       shots: board.shots.filter((shot) => !selection.beats.includes(shot.b0)),
+      tr: board.tr?.filter((t) => !selection.beats.includes(t.b)),
+      speeds: board.speeds?.filter((s) => !selection.beats.includes(s.b0)),
     }).then((ok) => { if (ok) select(null); });
   }
   return true;

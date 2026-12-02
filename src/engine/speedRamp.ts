@@ -1,9 +1,15 @@
 export type SpeedVariant = 'beatPulse' | 'hitRamp' | 'drift' | 'holdHit' | 'rewindToCut' | 'reverseForwardB' | 'rewindReturn' | 'beatBoomerang' | 'slowPocket' | 'tapeStop' | 'whooshRamp' | 'beatStutter';
 export const SPEED_VARIANTS: SpeedVariant[] = ['beatPulse', 'hitRamp', 'drift', 'holdHit', 'rewindToCut', 'reverseForwardB', 'rewindReturn', 'beatBoomerang', 'slowPocket', 'tapeStop', 'whooshRamp', 'beatStutter'];
+export const SPEED_NAMES: Record<SpeedVariant, string> = {
+  beatPulse: '每拍快慢', hitRamp: '衝入剪接', drift: '緩速', holdHit: '重音定格',
+  rewindToCut: '剪前倒抽', reverseForwardB: '倒播回正', rewindReturn: '正倒正',
+  beatBoomerang: '逐拍來回', slowPocket: '拍間慢放', tapeStop: '卡帶停',
+  whooshRamp: '甩鏡加速', beatStutter: '重複切片',
+};
 
 /** 曲線控制點：beat = 全域拍號、source = 相對 shot.in 的素材秒數、ease = 到下一點的緩動。 */
 export interface SpeedKnot { beat: number; source: number; ease: [number, number, number, number] | 'hold' }
-export interface PlanSpeed { variant: SpeedVariant; knots: SpeedKnot[]; sourceMin: number; sourceMax: number }
+export interface PlanSpeed { variant: SpeedVariant; knots: SpeedKnot[]; sourceMin: number; sourceMax: number; intensity?: number; hitBeat?: number; boost?: number }
 
 /** 小數拍線性內插；範圍外沿用鄰近拍長。 */
 export function beatTimeF(T: (beat: number) => number, beat: number): number {
@@ -218,13 +224,13 @@ export function speedCurve(variant: SpeedVariant, b0: number, b1: number, T: (be
       }
     }
   } else return null;
-  return { variant, knots, ...sourceBounds(knots) };
+  return { variant, knots, ...sourceBounds(knots), intensity, hitBeat: opts?.hitBeat };
 }
 
 /** 整體加速：同一條曲線、素材用掉 k 倍（k = 1 不變） */
 export function boostSpeed(sp: PlanSpeed, k: number): PlanSpeed {
   if (!(k > 1)) return sp;
-  return { ...sp, knots: sp.knots.map((x) => ({ ...x, source: x.source * k })), sourceMin: sp.sourceMin * k, sourceMax: sp.sourceMax * k };
+  return { ...sp, knots: sp.knots.map((x) => ({ ...x, source: x.source * k })), sourceMin: sp.sourceMin * k, sourceMax: sp.sourceMax * k, boost: k };
 }
 
 /** 曲線的重點（素材位置，跟 knots 的 source 同一套）：剪前倒抽 = 開始倒帶那一刻；其他 = 鏡頭中間 */

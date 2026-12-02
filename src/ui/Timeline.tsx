@@ -33,6 +33,7 @@ import { revealMedia, useDock } from './Dock';
 import { panScroll } from './middlePan';
 import { alignSelectedAnims } from '../engine/animPlace';
 import { animBeatsAligned } from '../engine/animation';
+import { beatRemapAligned } from '../engine/beatRemap';
 import { takeById } from '../engine/takes';
 import { expandBlock } from '../engine/takeExpand';
 import { LabelSplit } from './tl/TimelineFrame';
@@ -1247,6 +1248,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       {c.locked && <LockBadge type="clip" item={c} />}
       <span className="clip-name" title={`${name} · ${c.duration.toFixed(2)}s`}>{name}</span>
       {(remapName || +sp.toFixed(2) !== 1) && <JumpBadge type="clip" item={c} section="speed" title={`${remapName ?? $t('變速')} · ${+sp.toFixed(2)}×`}><Gauge size={10} /></JumpBadge>}
+      {c.remap.moduleId === 'remap-beat' && !beatRemapAligned(c) && <JumpBadge type="clip" item={c} section="speed" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
       {!!c.effects?.some((f) => !f.base) && <JumpBadge type="clip" item={c} section={`cfx.${c.effects!.find((f) => !f.base)!.id}`} title={$t('片段特效')}><Sparkles size={10} /> {c.effects!.filter((f) => !f.base).length}</JumpBadge>}
       {tracking(c) && ok && !isText && m && <SubjectBadge clip={c} media={m} />}
       {drop === 'replace' && <span className="badge replace-tag"><Replace size={10} /> {$t('取代')}</span>}

@@ -55,6 +55,29 @@ export function validateProject(input: unknown): ValidProject {
     const song = obj(v, path); ref(song.mediaId, mediaIds, `${path}.mediaId`); time(song, path, ['a', 'b']);
     for (const key of ['board', 'plan']) if (song[key] !== undefined) {
       const part = obj(song[key], `${path}.${key}`);
+      if (key === 'board' && part.locks !== undefined) {
+        const locks = arr(part.locks, `${path}.board.locks`);
+        const seen = new Set<string>();
+        locks.forEach((lock, i) => {
+          const value = id(lock, `${path}.board.locks[${i}]`);
+          if (seen.has(value)) fail(`${path}.board.locks[${i}]`);
+          seen.add(value);
+        });
+      }
+      if (key === 'board') {
+        if (part.tr !== undefined) arr(part.tr, `${path}.board.tr`).forEach((x, i) => {
+          const at = `${path}.board.tr[${i}]`, tr = obj(x, at);
+          num(tr.b, `${at}.b`);
+          if (tr.moduleId !== null) ref(tr.moduleId, moduleIds, `${at}.moduleId`);
+          if (tr.beats !== undefined) num(tr.beats, `${at}.beats`);
+        });
+        if (part.speeds !== undefined) arr(part.speeds, `${path}.board.speeds`).forEach((x, i) => {
+          const at = `${path}.board.speeds[${i}]`, speed = obj(x, at);
+          num(speed.b0, `${at}.b0`);
+          if (speed.variant !== null && !['beatPulse', 'hitRamp', 'drift', 'holdHit', 'rewindToCut', 'reverseForwardB', 'rewindReturn', 'beatBoomerang', 'slowPocket', 'tapeStop', 'whooshRamp', 'beatStutter'].includes(String(speed.variant))) fail(`${at}.variant`);
+          if (speed.intensity !== undefined) num(speed.intensity, `${at}.intensity`);
+        });
+      }
       arr(part.shots, `${path}.${key}.shots`).forEach((x, i) => footageRef(obj(x, `${path}.${key}.shots[${i}]`).mediaId, `${path}.${key}.shots[${i}].mediaId`));
       if (part.pops !== undefined) arr(part.pops, `${path}.${key}.pops`).forEach((x, i) => {
         const pop = obj(x, `${path}.${key}.pops[${i}]`);

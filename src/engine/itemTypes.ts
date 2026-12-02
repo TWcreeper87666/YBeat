@@ -1,6 +1,7 @@
 import type { AnimItem, AudioClip, Clip, FxItem } from '../store';
 import type { TrackKind } from './tracks';
 import type { Timeline } from './projectDoc';
+import { SPEED_VARIANTS, type SpeedVariant } from './speedRamp';
 
 export type ItemType = 'clip' | 'effect' | 'audio' | 'anim';
 export type AnyItem = Clip | FxItem | AudioClip | AnimItem;
@@ -49,7 +50,22 @@ export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: 
     validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'video'); ctx.time(v, path, ['in']);
       if (v.muted !== undefined && v.muted !== true) throw new Error(`${path}.muted`);
       if (!v.text) ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`);
-      ctx.moduleRef(v.remap, `${path}.remap`);
+      const remap = ctx.obj(v.remap, `${path}.remap`);
+      // An older project may contain a removed built-in remap. Evaluation uses normal playback for it.
+      if (typeof remap.moduleId !== 'string' || !remap.moduleId) throw new Error(`${path}.remap.moduleId`);
+      ctx.obj(remap.params, `${path}.remap.params`);
+      if (remap.beat !== undefined) {
+        const beat = ctx.obj(remap.beat, `${path}.remap.beat`);
+        if (!SPEED_VARIANTS.includes(beat.variant as SpeedVariant)) throw new Error(`${path}.remap.beat.variant`);
+        ctx.num(beat.intensity, `${path}.remap.beat.intensity`);
+        const times = ctx.arr(beat.beatTimes, `${path}.remap.beat.beatTimes`);
+        if (times.length < 2) throw new Error(`${path}.remap.beat.beatTimes`);
+        times.forEach((t, i) => { ctx.num(t, `${path}.remap.beat.beatTimes[${i}]`); if (i && (t as number) <= (times[i - 1] as number)) throw new Error(`${path}.remap.beat.beatTimes[${i}]`); });
+        if (beat.hitBeat !== undefined) ctx.num(beat.hitBeat, `${path}.remap.beat.hitBeat`);
+        if (beat.boost !== undefined) ctx.num(beat.boost, `${path}.remap.beat.boost`);
+        if (beat.spanBeats !== undefined) ctx.num(beat.spanBeats, `${path}.remap.beat.spanBeats`);
+        if (beat.beatOrigin !== undefined) ctx.num(beat.beatOrigin, `${path}.remap.beat.beatOrigin`);
+      }
       for (const key of ['transitionIn', 'transitionOut']) if (v[key]) ctx.moduleRef(v[key], `${path}.${key}`);
       if (v.effects !== undefined) ctx.fxList(v.effects, `${path}.effects`);
     },

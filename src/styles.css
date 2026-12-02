@@ -1404,9 +1404,9 @@ body.rotating, body.rotating * { cursor: var(--cursor-rotate) !important; }
 .aeb-row { position: relative; overflow: hidden; width: 100%; height: 100%; border-bottom: 1px solid var(--line); background: var(--panel); }
 .aeb-sections { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; pointer-events: none; }
 .aeb-sections > div { position: absolute; height: 100%; pointer-events: auto; }
-.aeb-cut { position: absolute; top: 3px; bottom: 3px; width: 3px; border-left: 2px dashed var(--text); opacity: .45; cursor: ew-resize; }
-.aeb-cut.pin { border-left-style: solid; opacity: .95; }
-.aeb-cut.on { color: var(--sel-outline); border-color: var(--sel-outline); opacity: 1; }
+.aeb-cut { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: var(--panel); border: 2px solid var(--cut-color, var(--text)); transform: rotate(45deg); cursor: ew-resize; z-index: 2; }
+.aeb-cut.pin { background: var(--cut-color, var(--text)); }
+.aeb-cut.on { outline: 2px solid var(--sel-outline); outline-offset: 2px; }
 .aeb-cut svg { position: absolute; top: 0; left: 1px; }
 .aeb-shots { display: block; }
 /* 鏡頭 = 主時間軸的片段、其他方塊 = 主時間軸的特效（同顏色、圓角、選取白框） */
@@ -1697,6 +1697,8 @@ body.panning, body.panning * { cursor: grabbing !important; }
 .tl-row.locked .tl-label, .tl-row.locked.active .tl-label { background: var(--sunken); color: var(--muted); box-shadow: none; }
 .tl-row.locked .track-btns button { color: var(--muted); opacity: .45; }
 .tl-row.locked .track-btns button:first-child { background: none; color: var(--text); border: 0; opacity: 1; filter: none; }
+.aeb-frame .tlf-label.locked { background: var(--sunken); color: var(--muted); }
+.aeb-frame .track-btns button:disabled { opacity: .35; cursor: default; }
 .lane.locked { background: var(--sunken); }
 .lane.locked .clip, .lane.locked .fxitem, .lane.locked .audioitem, .lane.locked .transition { filter: brightness(.55); }
 .dialog.settings.export-window { width: min(480px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }

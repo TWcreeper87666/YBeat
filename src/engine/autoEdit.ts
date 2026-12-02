@@ -19,7 +19,7 @@ export interface Recipe {
   /** 一般切點的轉場拍數；段落與 drop 加倍。 */
   transitionBeats: number;
 }
-export type RecipeId = 'calm' | 'rhythm' | 'hype' | 'velocity' | 'glitch' | 'flash';
+export type RecipeId = 'calm' | 'rhythm' | 'hype' | 'velocity' | 'glitch' | 'flash' | 'burst';
 export const RECIPES: Record<RecipeId, Recipe> = {
   calm: { id: 'calm', beatsPerShot: [8, 4, 4], jitter: 0.1, transitionRate: 0.25, sectionTransitionRate: 0.6, accentsPer32: 0.5, minShotSec: 1.2, maxShotSec: 8, transitionBeats: 1 },
   rhythm: { id: 'rhythm', beatsPerShot: [4, 2, 1], jitter: 0, transitionRate: 0, sectionTransitionRate: 1, accentsPer32: 2, minShotSec: 0.18, maxShotSec: 6, transitionBeats: 0.35 },
@@ -27,6 +27,7 @@ export const RECIPES: Record<RecipeId, Recipe> = {
   velocity: { id: 'velocity', beatsPerShot: [2, 1, 1], jitter: 0, transitionRate: 0, sectionTransitionRate: 1, accentsPer32: 0, minShotSec: 0.18, maxShotSec: 4, transitionBeats: 0.35 },
   glitch: { id: 'glitch', beatsPerShot: [4, 2, 1], jitter: 0, transitionRate: 0, sectionTransitionRate: 1, accentsPer32: 0, minShotSec: 0.18, maxShotSec: 5, transitionBeats: 0.35 },
   flash: { id: 'flash', beatsPerShot: [4, 2, 1], jitter: 0, transitionRate: 0, sectionTransitionRate: 1, accentsPer32: 0, minShotSec: 0.18, maxShotSec: 5, transitionBeats: 0.35 },
+  burst: { id: 'burst', beatsPerShot: [4, 2, 1], jitter: 0, transitionRate: 0, sectionTransitionRate: 1, accentsPer32: 2, minShotSec: 0.18, maxShotSec: 6, transitionBeats: 0.35 },
 };
 /** strength：0 柔和，1 強烈；weight：相對出現機會（沒有 = 1，0 = 不用）。 */
 export interface TransitionOpt { id: string; strength: number; weight?: number }
@@ -69,6 +70,7 @@ export interface RuleOpt extends Omit<FxRule, 'on'> {
  */
 export interface PlanZone {
   b0: number; b1: number;
+  manual?: boolean;
   transitions?: TransitionOpt[] | null;
   transitionRate?: number;
   fxRate?: number;
@@ -95,6 +97,7 @@ export interface PlanOptions {
     recentMedia?: string[] };
   /** every = 每個影片鏡頭都套用（不看次數、間隔）；boost = 整體加速（素材用掉的倍數，1 = 不加速） */
   speed?: { variants: SpeedVariant[]; per32: number; intensity: number; every?: boolean; boost?: number };
+  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: SpeedVariant[]; every: boolean; intensity: number } };
   /** 特效層（依清單順序；同優先度時前面的贏） */
   rules?: RuleOpt[];
   /** 分段（不重疊）；分段的頭尾一定是剪接點 */
@@ -202,7 +205,9 @@ export interface PlanInput {
     /** 改過的特效層（rule = 特效層 id）：那一層只用這些範圍 */
     overlays?: BoardOverlay[];
     /** 轉場區塊：落在 [b0, b1) 的切點用這裡的轉場清單（空 = 硬切）、頻率、長度（蓋過分段和風格） */
-    trSpans?: TrSpan[] };
+    trSpans?: TrSpan[];
+    tr?: { b: number; moduleId: string | null; beats?: number }[];
+    speeds?: { b0: number; variant: SpeedVariant | null; intensity?: number }[] };
 }
 export interface PlanSeeds { cuts: number; shots: number; tr: number; fx: number }
 /**
@@ -663,17 +668,24 @@ function transitions(ctx: Context) {
     const reserved = reveal.get(b0);
     // 轉場區塊蓋過分段、分段蓋過風格：區塊裡的轉場照風格的強度挑（風格沒有的當中等強度）
     const span = ctx.board?.trSpans?.find((s) => b0 >= s.b0 && b0 < s.b1);
+    const peak = level === 2 && !zone?.manual ? settings.peak : undefined;
+    const cutPin = ctx.board?.tr?.find((t) => Math.abs(t.b - b0) < 1e-6);
+    if (cutPin && i) {
+      shot.transition = cutPin.moduleId ? { moduleId: cutPin.moduleId, beats: cutPin.beats ?? recipe.transitionBeats } : undefined;
+      previousTransition = cutPin.moduleId ?? '';
+      continue;
+    }
     const trList = span ? span.ids.map((id) => {
       const style = settings.transitions?.find((t) => t.id === id) ?? { id, strength: 0.5 };
       return span.w?.[id] !== undefined ? { ...style, weight: span.w[id] } : style;
-    }) : zone?.transitions === undefined ? settings.transitions : zone.transitions ?? [];
+    }) : zone?.transitions === undefined ? settings.transitions.map((t) => peak?.trWeights ? { ...t, weight: peak.trWeights[t.id] ?? peak.trWeights['*'] ?? t.weight } : t) : zone.transitions ?? [];
     // 區塊裡的切點各自用自己的亂數：改一塊 / 重抽一塊不會動到別的切點
     const rng = span ? random(ruleHash(seeds.tr + (span.seed ?? 0), 'tr', Math.round(b0 * 1000))) : shared;
     if (i && trList.length && !reserved) {
       const special = hard.has(b0) && b0 !== start;
       // 上一個鏡頭剪前倒抽：倒帶衝進硬切或強烈的轉場（柔和的轉場會把倒帶的力道吃掉）
       const rewound = plan.shots[i - 1]?.speed?.variant === 'rewindToCut';
-      if (rng() < (span ? span.rate ?? 1 : zone?.transitionRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate))) {
+      if (rng() < (span ? span.rate ?? 1 : zone?.manual ? zone.transitionRate ?? peak?.trRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate) : peak?.trRate ?? zone?.transitionRate ?? (special ? recipe.sectionTransitionRate : recipe.transitionRate))) {
         const usable = trList.filter((option) => (option.weight ?? 1) > 0 && (!rewound || STRONG_TR.has(option.id)));
         // 不連續用同一個；只開了一種（例如全部都要 Crash Zoom）就照用
         const fresh = usable.filter((option) => option.id !== previousTransition);
@@ -697,12 +709,11 @@ function transitions(ctx: Context) {
 function speed(ctx: Context) {
   const { beats, music, media, seeds, plan, start, end, duration, inZone, reveal,
     speedOptions, every, boost, reserveReverse, speedBudget, speedCounts } = ctx;
-  if (speedOptions?.variants.length && (speedOptions.per32 > 0 || every)) {
+  if (speedOptions?.variants.length && (speedOptions.per32 > 0 || every) || ctx.settings.peak?.speed || ctx.board?.speeds?.length) {
     const assignmentRng = random(ruleHash(seeds.shots, 'speed'));
     const skip: Partial<Record<SpeedSkip, number>> = {};
     const skipped = (k: SpeedSkip) => { skip[k] = (skip[k] ?? 0) + 1; };
     plan.speedSkip = skip;
-    const enabled = new Set(speedOptions.variants);
     const regions = new Map<string, { t0: number; t1: number }[]>();
     const regionOf = new Map<PlanShot, { t0: number; t1: number }>();
     const strongTransitions = new Set(['tr-whip', 'tr-zoomblur', 'tr-crashzoom', 'tr-flash', 'tr-rgbsplit', 'tr-glitch']);
@@ -722,16 +733,22 @@ function speed(ctx: Context) {
     let lastEnd = -Infinity;
     for (let i = 0; i < plan.shots.length; i++) {
       const shot = plan.shots[i];
+      if (ctx.board?.speeds?.some((pin) => Math.abs(pin.b0 - shot.b0) < 1e-6)) continue;
       if (shot.speed) { lastEnd = shot.b1; continue; }
       const item = media.find((m) => m.id === shot.mediaId);
       if (inZone('noSpeed', shot.b0, shot.b1)) continue;
+      const peak = music.level[Math.floor(shot.b0)] === 2 && !ctx.zoneAt(shot.b0)?.manual ? ctx.settings.peak?.speed : undefined;
+      const local = peak ? { variants: peak.variants, per32: speedOptions?.per32 ?? 0, intensity: peak.intensity } : speedOptions;
+      const everyShot = peak ? peak.every : every;
+      if (!local?.variants.length || (!everyShot && local.per32 <= 0)) continue;
+      const enabled = new Set(local.variants);
       const nextFixed = reserveReverse ? plan.shots.slice(i + 1).find((s) => !!s.speed) : undefined;
       if (item?.kind !== 'video') continue;
-      if (!every && (shot.b0 - lastEnd < 4 || nextFixed && nextFixed.b0 - shot.b1 < 4)) { skipped('spacing'); continue; }
+      if (!everyShot && (shot.b0 - lastEnd < 4 || nextFixed && nextFixed.b0 - shot.b1 < 4)) { skipped('spacing'); continue; }
       const bucket = Math.floor((shot.b0 - start) / 32);
       if (!speedBudget.has(bucket)) speedBudget.set(bucket,
-        Math.floor(speedOptions.per32) + (assignmentRng() < speedOptions.per32 % 1 ? 1 : 0));
-      if (!every && (speedCounts.get(bucket) ?? 0) >= speedBudget.get(bucket)!) { skipped('spacing'); continue; }
+        Math.floor(local.per32) + (assignmentRng() < local.per32 % 1 ? 1 : 0));
+      if (!everyShot && (speedCounts.get(bucket) ?? 0) >= speedBudget.get(bucket)!) { skipped('spacing'); continue; }
       const level = music.level[Math.floor(shot.b0)] ?? 1;
       const length = shot.b1 - shot.b0;
       const hits = [...new Set([...music.accents, ...beats.flatMap((beat, b) => beat.down ? [b] : [])])]
@@ -752,7 +769,7 @@ function speed(ctx: Context) {
       if (enabled.has('drift') && level === 0 && length >= 4) candidates.push({ variant: 'drift' });
       if (enabled.has('holdHit') && level === 2 && length >= 3 && hits.length)
         candidates.push({ variant: 'holdHit', hitBeat: hits[Math.floor(assignmentRng() * hits.length)] });
-      if (!reserveReverse && enabled.has('rewindToCut') && (every ? length >= 1 : level >= 1 && length >= 3 &&
+      if ((!reserveReverse || peak) && enabled.has('rewindToCut') && (everyShot ? length >= 1 : level >= 1 && length >= 3 &&
         (boundaryEnd && !plan.shots[i + 1]?.transition || nextStrong))) candidates.push({ variant: 'rewindToCut' });
       if (!reserveReverse && enabled.has('reverseForwardB') && level >= 1 && length >= 3 &&
         (boundaryStart || ownStrong) && !reveal.has(shot.b0)) candidates.push({ variant: 'reverseForwardB' });
@@ -769,7 +786,7 @@ function speed(ctx: Context) {
       if (!candidates.length) { skipped('kind'); continue; }
       const pick = candidates[Math.floor(assignmentRng() * candidates.length)];
       const raw = speedCurve(pick.variant, shot.b0, shot.b1, (b) => beatTime(beats, b),
-        speedOptions.intensity, { hitBeat: pick.hitBeat });
+         local.intensity, { hitBeat: pick.hitBeat });
       if (!raw) { skipped('kind'); continue; }
       // 加速後素材不夠長：這個鏡頭不加速
       let speed = boostSpeed(raw, boost);
@@ -784,7 +801,7 @@ function speed(ctx: Context) {
         ? bestIn(item.info, window, level / 2, prior, assignmentRng, item.highlights, item.ban)
         : assignmentRng() * Math.max(0, latest + speed.sourceMin);
       // 動作最大的那格對準曲線的重點（剪前倒抽 = 開始倒帶那一刻）
-      const w0 = alignPeak(item, pick0, window, speedFocus(speed, shot.b0, shot.b1, (b) => beatTime(beats, b)) - speed.sourceMin, prior, every);
+      const w0 = alignPeak(item, pick0, window, speedFocus(speed, shot.b0, shot.b1, (b) => beatTime(beats, b)) - speed.sourceMin, prior, everyShot);
       const sourceEnd = w0 + window;
       const margin = reverseVariants.has(pick.variant) ? (item.info?.step ?? 0.2) / 2 : 0.1;
       const meanMotion = item.info ? item.info.motion
@@ -793,7 +810,7 @@ function speed(ctx: Context) {
       const why: SpeedSkip | null = !(w0 >= -1e-8 && sourceEnd <= item.duration - 0.02 + 1e-8) ? 'short'
         : banned(item.ban, w0, sourceEnd) ? 'ban'
           : item.info?.cuts.some((cut) => w0 < cut + margin && sourceEnd > cut - margin) ? 'cut'
-            : !every && (reverseVariants.has(pick.variant) || pick.variant === 'beatStutter') && meanMotion < 0.15 ? 'motion' : null;
+            : !everyShot && (reverseVariants.has(pick.variant) || pick.variant === 'beatStutter') && meanMotion < 0.15 ? 'motion' : null;
       if (why) {
         skipped(why);
         prior.push(regionOf.get(shot)!);
@@ -805,6 +822,17 @@ function speed(ctx: Context) {
       speedCounts.set(bucket, (speedCounts.get(bucket) ?? 0) + 1);
       lastEnd = shot.b1;
     }
+  }
+  for (const pin of ctx.board?.speeds ?? []) {
+    const shot = plan.shots.find((s) => Math.abs(s.b0 - pin.b0) < 1e-6);
+    if (!shot) continue;
+    if (pin.variant === null) { delete shot.speed; continue; }
+    const item = media.find((m) => m.id === shot.mediaId);
+    if (item?.kind !== 'video') continue;
+    const raw = speedCurve(pin.variant, shot.b0, shot.b1, (b) => beatTime(beats, b), pin.intensity ?? speedOptions?.intensity ?? 0.5);
+    if (!raw || raw.sourceMax - raw.sourceMin > item.duration - 0.02) continue;
+    shot.speed = raw;
+    shot.in = Math.max(-raw.sourceMin, Math.min(shot.in, item.duration - 0.02 - raw.sourceMax));
   }
 }
 

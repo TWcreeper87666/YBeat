@@ -2,7 +2,7 @@ import { useSession } from '../../sessionStore';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { blocksOf } from '../../engine/takes';
 import { confirmDialog } from '../uiStore';
-import { Activity, ArrowLeftRight, Magnet, ArrowRightLeft, ChevronDown, Dices, Eye, EyeOff, Film, Gauge, LayoutPanelLeft, Music, Plus, Redo2, Scissors, Sparkles, Undo2, Wand2 } from 'lucide-react';
+import { Activity, ArrowLeftRight, Magnet, ArrowRightLeft, ChevronDown, Dices, Eye, EyeOff, Film, Gauge, LayoutPanelLeft, Lock, Music, Plus, Redo2, Scissors, Sparkles, Undo2, Unlock, Wand2 } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { makeClip, projectDuration, uid, useStore } from '../../store';
 import { snapFrame } from '../../engine/rulerTicks';
@@ -10,7 +10,7 @@ import { setScrubbing } from '../../engine/audio';
 import { generateAutoEdit, songSource, useAutoEditRun, zoneTime } from '../../engine/autoEditApply';
 import { snapActive } from '../snapKey';
 import { openTake, useAutoEdit } from '../../engine/autoEditSettings';
-import { applySettings, applyZones, editBoard, ensurePrep, loadBoardMusic, setBoardVisible, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, cutsLocked, editBoard, ensurePrep, loadBoardMusic, rowLocked, toggleBoardLock, setBoardVisible, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { redo, undo, useHistory } from '../../engine/history';
 import { groupsIn } from '../dockTree';
 import { useDock } from '../Dock';
@@ -228,7 +228,7 @@ export function AeBoardPanel() {
           toolbar={toolbar}
           rows={labels.map((row, i) => { const on = isOn(row.id); return { id: row.id, height: row.id === 'ruler' ? defaults.ruler : heights[row.id] ?? heights.fx,
             className: on === false ? 'off' : '',
-            labelClassName: selection?.kind === 'track' && selection.id === row.id ? 'on' : '',
+            labelClassName: `${selection?.kind === 'track' && selection.id === row.id ? 'on' : ''} ${rowLocked(board, row.id) ? 'locked' : ''}`,
             resizable: row.id !== 'add' && row.id !== 'ruler', marquee: row.id === 'cuts' || row.id === 'zones',
             // 尺規跟主時間軸一樣：左邊是空的角落
             content: contents[i], label: row.id === 'ruler' ? null : row.id === 'add'
@@ -236,16 +236,19 @@ export function AeBoardPanel() {
               : <div className="aeb-row-label"
               onClick={() => select({ kind: 'track', id: row.id })}
               onContextMenu={(e) => { if (!rules.some((r) => r.id === row.id)) return; e.preventDefault();
-                openMenu(e.clientX, e.clientY, [{ label: $t('刪除'), action: () => {
+                openMenu(e.clientX, e.clientY, [{ label: $t('刪除'), disabled: rowLocked(board, row.id), action: () => {
                   const st = useAutoEdit.getState();
                   applySettings({ rules: st.rules.filter((r) => r.id !== row.id), recipe: 'custom',
                     params: { ...st.params, id: 'custom' } }, 'fx'); select(null);
                 } }]); }}>
             <span className="tl-name" title={$t(row.name)}>{row.icon} <span className="aeb-label-name">{$t(row.name)}</span></span>
-            {(on !== undefined || row.roll) && <span className="track-btns" onClick={(e) => e.stopPropagation()}>
-              {row.roll && <button title={$t('重抽')} onClick={() => reroll(row.roll!)}><Dices size={13} /></button>}
+            {(on !== undefined || row.roll || ['cuts', 'tr', 'shots', 'pops', 'speed'].includes(row.id)) && <span className="track-btns" onClick={(e) => e.stopPropagation()}>
+              {row.roll && <button title={$t('重抽')} disabled={row.id === 'cuts' ? cutsLocked(board) : rowLocked(board, row.id)} onClick={() => reroll(row.roll!)}><Dices size={13} /></button>}
               {on !== undefined && <button className={on ? '' : 'off'} title={$t('顯示 / 隱藏')} onClick={() => void setOn(row.id, !on)}>
                 {on ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
+              {(['cuts', 'tr', 'shots', 'pops', 'speed'].includes(row.id) || rules.some((r) => r.id === row.id)) &&
+                <button title={$t(rowLocked(board, row.id) ? '解鎖' : '鎖住')} onClick={() => toggleBoardLock(row.id)}>
+                  {rowLocked(board, row.id) ? <Lock size={13} /> : <Unlock size={13} />}</button>}
             </span>}
             </div> }; })}
           view={view} total={n} units="beats" label={(b) => b + 1}

@@ -644,7 +644,7 @@ function readTimeline(s: S, a: Record<string, unknown>) {
     clips: cut(clips).map((c) => {
       const m = media.get(c.mediaId);
       const remap = c.remap.moduleId !== 'remap-none' && (c.remap.moduleId !== 'remap-speed' || (c.remap.params.speed ?? 1) !== 1)
-        ? { module: c.remap.moduleId, ...pv(c.remap.params) } : undefined;
+        ? { module: c.remap.moduleId, ...pv(c.remap.params), ...(c.remap.beat ? { variant: c.remap.beat.variant, intensity: c.remap.beat.intensity, beats: c.remap.beat.beatTimes.length - 1 } : {}) } : undefined;
       const fx = (c.effects ?? []).filter((f) => !f.base).map((f) => ({ id: f.id, module: f.moduleId, ...pv(f.params) }));
       return {
         id: c.id, track: c.track, start: r3(c.start), end: r3(c.start + c.duration),
@@ -773,7 +773,7 @@ export function projectSnapshot(s: S = useStore.getState()): string {
       } else if (k.type === 'clip') {
         const c = s.clips.find((x) => x.id === k.id);
         if (!c) continue;
-        L.push(`- clip ${c.id} ${r3(c.start)}-${r3(c.start + c.duration)}; remap ${c.remap.moduleId} params: ${paramLine(s, c.remap.moduleId, c.remap.params) || '-'}`);
+        L.push(`- clip ${c.id} ${r3(c.start)}-${r3(c.start + c.duration)}; remap ${c.remap.moduleId}${c.remap.beat ? ` ${c.remap.beat.variant} intensity ${c.remap.beat.intensity}` : ''} params: ${paramLine(s, c.remap.moduleId, c.remap.params) || '-'}`);
         for (const f of (c.effects ?? []).filter((x) => !x.base)) L.push(`  - clip_fx fxId=${f.id} ${f.moduleId} params: ${paramLine(s, f.moduleId, f.params, f.follow) || '-'}${animLine(f.keys)}; active: ${timingLine(f.timing)}`);
       } else L.push(`- ${k.type} ${k.id}`);
     }

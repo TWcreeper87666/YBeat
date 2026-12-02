@@ -1,11 +1,13 @@
 /** 自動剪輯的內建風格：鏡頭節奏、特效層和固定的轉場語彙。 */
 import type { FxRule, RecipeId, RuleWhen } from './autoEdit';
+import type { SpeedVariant } from './speedRamp';
 
 export interface StyleDef {
   rules: FxRule[];
   trWeights: Record<string, number>;
   /** 跟拍變速（沒有 = 不動面板上的設定） */
   speed?: { per32: number; intensity: number };
+  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: SpeedVariant[]; every: boolean; intensity: number } };
 }
 
 const r = (id: string, moduleId: string, when: RuleWhen, levels: (0 | 1 | 2)[], chance: number, x: Pick<FxRule, 'every' | 'beats' | 'drive'> = {}): FxRule =>
@@ -65,6 +67,15 @@ export const STYLES: Record<RecipeId, StyleDef> = {
       r('strobe', 'fx-strobe', 'drop', [0, 1, 2], 1, { beats: 2 }),
       r('blur', 'fx-blurpulse', 'beat', [2], 0.6, { every: 1 })],
     trWeights: transition('tr-flash'),
+  },
+  burst: {
+    rules: [VIGNETTE, FLICKER, SHAKE,
+      r('pulse', 'fx-zoompulse', 'beat', [1, 2], 1, { every: 2 }),
+      r('rgb', 'fx-rgb', 'accent', [1, 2], 0.5),
+      r('drop', 'fx-flash', 'drop', [0, 1, 2], 1)],
+    trWeights: transition('tr-push'),
+    peak: { trWeights: transition('tr-crashzoom'), trRate: 1,
+      speed: { variants: ['rewindToCut'], every: true, intensity: 0.75 } },
   },
 };
 

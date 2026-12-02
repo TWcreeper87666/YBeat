@@ -8,6 +8,7 @@ import { categoryOf, CATEGORIES } from '../modules/categories';
 import type { Module } from '../modules/builtin';
 import { type Recipe, type RecipeId } from '../engine/autoEdit';
 import { STYLE_IDS } from '../engine/autoEditStyles';
+import { SPEED_NAMES, SPEED_VARIANTS } from '../engine/speedRamp';
 import { deleteMyStyle, myStyleSettings, renameMyStyle, saveMyStyle, styleSettings, type StyleKey } from '../engine/autoEditSettings';
 import { presample } from '../engine/mediaSampler';
 import { aeFootage, aeSong, footage, generateAutoEdit, songSource, useAutoEdit, useAutoEditRun, type AutoEditSettings } from '../engine/autoEditApply';
@@ -31,7 +32,7 @@ const set = (p: Partial<AutoEditSettings>, mode?: 'fresh' | 'tr' | 'fx') => { pa
 /** 改特效層 / 轉場權重 = 風格變「自訂」（數字照舊） */
 const setCustom = (p: Partial<AutoEditSettings>) => {
   const st = useAutoEdit.getState();
-  set({ ...p, recipe: 'custom', params: { ...st.params, id: 'custom' } }, 'trWeights' in p ? 'tr' : 'fx');
+  set({ ...p, recipe: 'custom', params: { ...st.params, id: 'custom' } }, 'peak' in p ? 'fresh' : 'trWeights' in p ? 'tr' : 'fx');
 };
 
 /** 加料的一項：標題 + 開關，打開才展開設定 */
@@ -98,7 +99,7 @@ export function WeightList({ groups, weight: w, setW, open, toggle, onPick, swit
 }
 
 const styleName = (v: RecipeId) => ({
-  calm: $t('穩'), rhythm: $t('節奏'), hype: $t('炸'), velocity: $t('速度感'), glitch: $t('故障'), flash: $t('閃光'),
+  calm: $t('穩'), rhythm: $t('節奏'), hype: $t('炸'), velocity: $t('速度感'), glitch: $t('故障'), flash: $t('閃光'), burst: $t('爆發'),
 })[v];
 // ───────────── 面板 ─────────────
 
@@ -277,6 +278,21 @@ export function AutoEditPanel() {
                     setW={(ids, v) => setCustom({ trWeights: { ...trWeights, ...Object.fromEntries(ids.map((id) => [id, v])) } })}
                     open={open} toggle={toggle} onPick={previewModule} />
                 </div>
+              </Addon>
+              <Addon title={$t('高潮')} on={!!st.peak} right={<Switch v={!!st.peak} on={(v) => setCustom({ peak: v ? { trWeights: { '*': 0, 'tr-crashzoom': 1 }, trRate: 1,
+                speed: { variants: ['rewindToCut'], every: true, intensity: 0.75 } } : undefined })} />}>
+                <div className="ae-grid3">
+                  {knob($t('轉場頻率'), pct(st.peak?.trRate ?? 1, (v) => setCustom({ peak: { ...st.peak, trRate: v } })))}
+                  {knob($t('變速強度'), pct(st.peak?.speed?.intensity ?? 0.5, (v) => setCustom({ peak: { ...st.peak, speed: { variants: st.peak?.speed?.variants ?? [], every: st.peak?.speed?.every ?? false, intensity: v } } })))}
+                  {knob($t('每個鏡頭'), <Switch v={!!st.peak?.speed?.every} on={(v) => setCustom({ peak: { ...st.peak, speed: { variants: st.peak?.speed?.variants ?? [], intensity: st.peak?.speed?.intensity ?? 0.5, every: v } } })} />)}
+                </div>
+                <div className="ae-grid3">{SPEED_VARIANTS.map((v) => <Check key={v} v={!!st.peak?.speed?.variants.includes(v)} on={(on) => setCustom({ peak: { ...st.peak,
+                  speed: { variants: on ? [...(st.peak?.speed?.variants ?? []), v] : (st.peak?.speed?.variants ?? []).filter((x) => x !== v),
+                    intensity: st.peak?.speed?.intensity ?? 0.5, every: st.peak?.speed?.every ?? false } } })}>{$t(SPEED_NAMES[v])}</Check>)}</div>
+                <div className="ec plain ae-weights"><WeightList groups={moduleGroups('transition', trMods)}
+                  weight={(id) => trWeight(st.peak?.trWeights ?? {}, id)}
+                  setW={(ids, v) => setCustom({ peak: { ...st.peak, trWeights: { ...st.peak?.trWeights, ...Object.fromEntries(ids.map((id) => [id, v])) } } })}
+                  open={open} toggle={toggle} onPick={previewModule} /></div>
               </Addon>
             </div>
           )}

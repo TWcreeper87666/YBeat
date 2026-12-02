@@ -62,7 +62,7 @@ ok(list.length === 0, '失敗的提議不加進清單');
 const before = S().clips;
 ok(run('set_transitions', { moduleId: 'tr-iris', track: 0, scope: 'cuts', duration: 0.5 }, list).ok, '提議轉場');
 ok(run('add_effects', { moduleId: 'fx-shake', blocks: [{ start: 0, duration: 4 }], trigger: 'bar' }, list).ok, '提議特效方塊');
-ok(run('set_remap', { moduleId: 'remap-boomerang', clipIds: ['c'] }, list).ok, '提議變速');
+ok(run('set_remap', { moduleId: 'remap-ramp', clipIds: ['c'] }, list).ok, '提議變速');
 ok(run('add_clip_effects', { moduleId: 'fx-rgb', clipIds: ['a', 'b'] }, list).ok, '提議片段特效');
 ok(run('remove', { targets: [{ kind: 'effect', id: 'e1' }] }, list).ok, '提議刪除');
 ok(S().clips === before && S().effects.length === 1 && list.length === 5, '提議階段專案沒有變');
@@ -91,7 +91,7 @@ ok(S().clips === before && S().effects.length === 1 && S().effects[0].id === 'e1
 // ── 套用時目標已經不見 → 跳過 ──
 reset();
 const l2: Proposal[] = [];
-run('set_remap', { moduleId: 'remap-boomerang', clipIds: ['a', 'c'] }, l2);
+run('set_remap', { moduleId: 'remap-ramp', clipIds: ['a', 'c'] }, l2);
 useStore.setState({ clips: S().clips.filter((c) => c.id !== 'c') });
 const r2 = applyProposals(l2);
 ok(r2.done === 1 && r2.skipped === 1, '刪掉的片段跳過');

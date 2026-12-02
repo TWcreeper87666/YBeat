@@ -1,5 +1,8 @@
 /** 英文對照：key = 介面原文（中文） */
 export const EN: Record<string, string> = {
+  '跟拍': 'Beat sync',
+  '對齊節拍': 'Align beats',
+  '轉成曲線': 'Convert to curve',
   '專案欄位錯誤：{0}': 'Invalid project field: {0}',
   '人聲偵測': 'Speech detection',
   '自動字幕': 'Auto subtitles',
@@ -1989,4 +1992,6 @@ export const EN: Record<string, string> = {
   '未對齊節拍': 'Off beat',
   '連結': 'Linked',
   '群組': 'Grouped',
+  '爆發': 'Burst',
+  '變速強度': 'Speed intensity',
 };

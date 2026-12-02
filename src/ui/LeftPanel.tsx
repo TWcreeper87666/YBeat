@@ -41,6 +41,8 @@ import { useFavList, useFavorites } from './favorites';
 import { applyToAllCaptions, type CaptionPart } from '../engine/subtitles';
 import { tc } from '../engine/rulerTicks';
 import { CURVE_ID, curveCode, defaultCurveKeys, keysToCurve } from '../engine/remapCurve';
+import { SPEED_NAMES, SPEED_VARIANTS, type SpeedVariant } from '../engine/speedRamp';
+import { alignBeatRemap, bakeBeatRemap, beatModuleId, beatRemapAligned } from '../engine/beatRemap';
 
 /** 混合模式選單（函式：語言在載入時決定） */
 export const BLENDS = (): Record<BlendMode, string> => ({
@@ -500,7 +502,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
   const [q, setQ] = useState('');
 
   const favSet = new Set(favorites);
-  const ofKind = all.filter((m) => m.kind === kind);
+  const ofKind = all.filter((m) => m.kind === kind && m.id !== 'remap-beat');
   const inCat = (m: Module, c: string) =>
     c === 'all' || (c === 'project' ? !!m.embedded : c === 'custom' ? !m.embedded && !m.builtin : c === 'fav' ? favSet.has(m.id) : c === 'hit' ? isHitFx(m) : c === 'hold' ? !isHitFx(m) : c === 'face' ? canFollow(m) : categoryOf(m) === c);
   const filtered = ofKind.filter((m) => match(m.name, q) && inCat(m, cat));
@@ -723,10 +725,10 @@ function RemapPick({ clip }: { clip: Clip }) {
     <button
       className="shape-pick"
       title={$t('選擇速度模式')}
-      onClick={(e) => openPicker(e.currentTarget, $t('變速'), () => <RemapPickerBody clipId={clip.id} />)}
+      onClick={(e) => openPicker(e.currentTarget, $t('變速'), (close) => <RemapPickerBody clipId={clip.id} close={close} />)}
     >
       {m && <RemapThumb m={m} />}
-      <span className="shape-pick-name">{m ? displayName(m.name) : ''}</span>
+      <span className="shape-pick-name">{clip.remap.beat ? $t(SPEED_NAMES[clip.remap.beat.variant]) : m ? displayName(m.name) : ''}</span>
       <ChevronDown size={12} />
     </button>
   );
@@ -735,9 +737,9 @@ function RemapThumb({ m }: { m: Module }) {
   const url = useModuleThumb(m);
   return <span className="remap-pick-thumb" style={url ? { backgroundImage: `url(${url})` } : undefined} />;
 }
-function RemapPickerBody({ clipId }: { clipId: string }) {
-  const cur = useStore((s) => s.clips.find((c) => c.id === clipId)?.remap.moduleId);
-  return <ModuleLibrary kind="remap" current={cur} onPick={(id) => useStore.getState().setRemap(clipId, id)} />;
+function RemapPickerBody({ clipId, close }: { clipId: string; close: () => void }) {
+  const cur = useStore((s) => { const r = s.clips.find((c) => c.id === clipId)?.remap; return r?.beat ? beatModuleId(r.beat.variant) : r?.moduleId; });
+  return <ModuleLibrary kind="remap" current={cur} onPick={(id) => { useStore.getState().setRemap(clipId, id); close(); }} />;
 }
 
 // ───────────────────────── 屬性（效果控制） ─────────────────────────
@@ -1103,6 +1105,7 @@ function ClipInspector({ id }: { id: string }) {
   const clip = useStore((s) => s.clips.find((c) => c.id === id));
   const media = useStore((s) => s.media.find((m) => m.id === clip?.mediaId));
   const remapMod = useStore((s) => s.modules.find((m) => m.id === clip?.remap.moduleId));
+  useBeatVersion();
   const time = useSession((s) => s.time);
   const modules = useStore((s) => s.modules);
   // 連結的音訊也要訂閱：只改音訊（音量、保持音調…）時片段本身沒變，不訂閱的話面板不會重畫
@@ -1262,7 +1265,21 @@ function ClipInspector({ id }: { id: string }) {
     });
   }
 
-  if (isVideo && remapMod && clip.remap.moduleId === CURVE_ID) {
+  if (isVideo && clip.remap.moduleId === 'remap-beat' && clip.remap.beat) {
+    const beat = clip.remap.beat;
+    sections.push({
+      id: 'speed', title: $t('變速'), rows: [
+        { label: $t('種類'), node: <select value={beat.variant} onChange={(e) => updateClip(clip.id, { remap: { ...clip.remap, beat: { ...beat, variant: e.target.value as SpeedVariant, hitBeat: undefined, boost: undefined } } })}>
+          {SPEED_VARIANTS.map((v) => <option key={v} value={v}>{$t(SPEED_NAMES[v])}</option>)}
+        </select> },
+        { label: $t('強度'), node: <DragNumber value={Math.round(beat.intensity * 100)} min={0} max={100} step={1} suffix="%" def={50}
+          onChange={(v) => updateClip(clip.id, { remap: { ...clip.remap, beat: { ...beat, intensity: v / 100 } } })} /> },
+        { label: '', node: <button className="btn" onClick={() => updateClip(clip.id, { remap: alignBeatRemap(clip) })}>{$t('對齊節拍')}</button> },
+        { label: '', node: <button className="btn" onClick={() => updateClip(clip.id, { remap: bakeBeatRemap(clip) })}>{$t('轉成曲線')}</button> },
+        ...(!beatRemapAligned(clip) ? [{ label: '', node: <span className="muted small">{$t('未對齊節拍')}</span> }] : []),
+      ],
+    });
+  } else if (isVideo && remapMod && clip.remap.moduleId === CURVE_ID) {
     // 曲線模式：素材時間本身是一條關鍵影格曲線（往上正播、往下倒播、平的定格）
     const saveCurve = async () => {
       const keys = useStore.getState().clips.find((c) => c.id === clip.id)?.remap.keys ?? [];

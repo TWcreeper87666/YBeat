@@ -3,6 +3,7 @@ import type { Clip, Media, Module } from '../store';
 import { parseParams, resolveParams, type ParamValues } from './params';
 import { evalKeys } from './keyframes';
 import { CURVE_ID, evalCurve, type CurvePoint } from './remapCurve';
+import { beatRemapKeys } from './beatRemap';
 
 type Fn = (x: number) => number;
 export const ease: Record<string, Fn> & { clamp: (x: number, a?: number, b?: number) => number } = {
@@ -67,7 +68,7 @@ export function plainSpeed(clip: Clip, modules: Map<string, Module>): number | n
 export function clipSource(clip: Clip, local: number, media: Media, modules: Map<string, Module>) {
   const maxT = Math.max(0, media.duration - 0.02);
   // 曲線模式：素材時間直接由關鍵影格決定（不吃整體速率）
-  const keys = clip.remap.moduleId === CURVE_ID ? clip.remap.keys : undefined;
+  const keys = clip.remap.moduleId === CURVE_ID ? clip.remap.keys : clip.remap.moduleId === 'remap-beat' ? beatRemapKeys(clip.remap, clip.duration) : undefined;
   if (keys?.length) {
     const at = (t: number) => Math.min(maxT, Math.max(0, clip.in + evalKeys(keys, Math.min(clip.duration, Math.max(0, t)))));
     const dt = 1 / 60;

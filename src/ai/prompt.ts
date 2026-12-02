@@ -11,7 +11,7 @@ import { builtinCatalog } from './tools';
 const LANG_NAME: Record<string, string> = { zh: 'Traditional Chinese (Taiwan)', en: 'English', ja: 'Japanese' };
 
 /** 當範例的內建模組（短、各有代表性） */
-const EXAMPLES = ['fx-rgb', 'fx-shake', 'fx-zoompulse', 'tr-iris', 'tr-scaleout', 'remap-boomerang'];
+const EXAMPLES = ['fx-rgb', 'fx-shake', 'fx-zoompulse', 'tr-iris', 'tr-scaleout', 'remap-ramp'];
 
 const SPEC = `
 ## Module format

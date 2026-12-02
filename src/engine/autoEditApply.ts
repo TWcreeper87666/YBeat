@@ -277,8 +277,17 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
       } else c.keys = facePush(sh.face, dims, aspect, duration);
     }
     if (sp) {
-      const tb = (beat: number) => beatTimeF(T, beat) - start;
-      c.remap = { moduleId: 'remap-curve', params: {}, keys: sp.knots.map((k) => newKey(Math.min(duration, Math.max(0, tb(k.beat))), k.source, k.ease)) };
+      const n = sh.b1 - sh.b0;
+      const origin = sh.b0 - Math.floor(sh.b0);
+      const boundaries: number[] = [];
+      for (let b = Math.floor(sh.b0) + 1; b < sh.b1 - 1e-8; b++) boundaries.push(beatTimeF(T, b) - start);
+      c.remap = { moduleId: 'remap-beat', params: {}, beat: {
+        variant: sp.variant, intensity: sp.intensity ?? 0.5,
+        beatTimes: [0, ...boundaries, duration],
+        ...(!origin && Number.isInteger(n) ? {} : { spanBeats: n, beatOrigin: origin }),
+        ...(sp.hitBeat === undefined ? {} : { hitBeat: sp.hitBeat - sh.b0 }),
+        ...(sp.boost === undefined ? {} : { boost: sp.boost }),
+      } };
     }
     if (sh.motion) {
       const { from: a, to: b } = sh.motion;
@@ -585,6 +594,7 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
     if (b1 - b0 < 0.25) continue;
     out.push({
       b0, b1,
+      manual: !z.id.startsWith('auto:'),
       ...(z.tr !== undefined ? { transitions: z.tr === null ? null : transitionOpts(st, s, z.tr) } : {}),
       ...(z.trRate !== undefined ? { transitionRate: z.trRate } : {}),
       ...(z.fxRate !== undefined ? { fxRate: z.fxRate } : {}),
@@ -605,12 +615,14 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
 /** 設定 → 編排器的選項（只留目前存在的模組 / 組合） */
 export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): PlanOptions {
   const tr = transitionOpts(st, s);
+  for (const m of s.modules.filter((m) => m.kind === 'transition' && st.peak?.trWeights && trWeight(st.peak.trWeights, m.id) > 0))
+    if (!tr.some((t) => t.id === m.id)) tr.push({ ...transitionOpt(m), weight: 0 });
   // 第幾條特效層 = 設定裡的順序（關掉的那層空著，下面的不會往上擠）
   // 關掉（隱藏）的特效層 / 跳出 / 變速照樣編排，只是不放進這一版（見 planHide）：開關不會讓其他東西跟著變
   const rules = st.rules.map((r, lane): RuleOpt | null => { const o = ruleOpt({ ...r, on: true }, st, s); return o && { ...o, lane }; }).filter((r): r is RuleOpt => !!r);
   const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText } : undefined;
   const speed = st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
-  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: st.order, pops, speed };
+  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: st.order, pops, speed, peak: st.peak };
 }
 
 /** 這一版的片段、特效、音樂、動畫（那一版自己的時間，0 = 歌的開頭） */
@@ -886,18 +898,20 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
   if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
   const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
-    pins ? { cuts: pins.cuts, keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans } : undefined, seeds);
+    pins ? { cuts: pins.cuts, keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans, tr: pins.tr, speeds: pins.speeds } : undefined, seeds);
   const pinnedCuts = pins?.cuts.filter((c) => c.pin) ?? [];
   // 切點 = 每個鏡頭的開頭 + 鎖住的範圍的邊界（鎖住的片段不在 plan 裡，下次重抽才不會把那裡的切點弄丟）
   const bounds = [...plan.shots.map((shot) => shot.b0), ...(locked?.shots.flat() ?? [])]
     .filter((b) => b > 1e-6 && b < prep.n - 1e-6).sort((a, b) => a - b)
     .filter((b, i, l) => !i || b - l[i - 1] > 1e-6);
-  const next: AeBoard = { n: prep.n, seeds, cuts: bounds.map((b) =>
+  const next: AeBoard = { n: prep.n, seeds, ...(valid?.locks?.length ? { locks: valid.locks } : {}), cuts: bounds.map((b) =>
     ({ b, ...(pinnedCuts.some((c) => Math.abs(c.b - b) < 1e-6) ? { pin: true as const } : {}) })),
     shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
       plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [],
     ...(pins?.pops ? { pops: pins.pops } : {}), ...(pins?.overlays?.length ? { overlays: pins.overlays } : {}),
-    ...(pins?.trSpans?.length ? { trSpans: pins.trSpans } : {}) };
+    ...(pins?.trSpans?.length ? { trSpans: pins.trSpans } : {}),
+    ...(pins?.tr?.length ? { tr: pins.tr.filter((t) => bounds.some((b) => Math.abs(b - t.b) < 1e-6)) } : {}),
+    ...(pins?.speeds?.length ? { speeds: pins.speeds.filter((t) => plan.shots.some((s) => Math.abs(s.b0 - t.b0) < 1e-6)) } : {}) };
   return { plan, board: next };
 }
 
@@ -959,7 +973,7 @@ export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force
     nfx = effects.length;
     // 變速：實際套用了幾個鏡頭（曲線有在動的）/ 可以套的影片鏡頭
     if (st.speedOn && st.speedVariants.length) {
-      ramps = clips.filter((c) => c.remap?.moduleId === 'remap-curve' && c.remap.keys?.some((k) => k.ease !== 'hold')).length;
+      ramps = clips.filter((c) => c.remap?.moduleId === 'remap-beat').length;
       rampable = plan.shots.filter((x) => media.find((m) => m.id === x.mediaId)?.kind === 'video').length;
       speedSkip = plan.speedSkip;
     }

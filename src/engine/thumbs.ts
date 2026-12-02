@@ -4,6 +4,8 @@ import type { Module } from '../modules/builtin';
 import { Renderer } from './renderer';
 import { parseDuration, parseParams, resolveParams } from './params';
 import { remapLib } from './remap';
+import { beatRemapKeys, beatVariantOf } from './beatRemap';
+import { evalKeys } from './keyframes';
 
 /**
  * 特效 / 轉場 / 變速的預覽縮圖：閒置時一張一張算，依程式碼快取；算好的存在瀏覽器（IndexedDB `ybeat-thumbs`），
@@ -111,7 +113,11 @@ function remapThumb(m: Module): string {
     g.beginPath(); g.moveTo(0, (THUMB_H * i) / 4); g.lineTo(THUMB_W, (THUMB_H * i) / 4); g.stroke();
   }
   try {
-    const fn = new Function('ease', `"use strict";\n${m.code}\n;return typeof remap === 'function' ? remap : null;`)(remapLib);
+    // 跟拍變速：畫 4 拍長的片段（強度 50%）
+    const variant = beatVariantOf(m.id);
+    const beatKeys = variant ? beatRemapKeys({ moduleId: 'remap-beat', params: {}, beat: { variant, intensity: 0.5, beatTimes: [0, .25, .5, .75, 1] } }, 1) : null;
+    const fn = beatKeys ? (t: number) => evalKeys(beatKeys, t)
+      : new Function('ease', `"use strict";\n${m.code}\n;return typeof remap === 'function' ? remap : null;`)(remapLib);
     if (fn) {
       const p = resolveParams(parseParams(m.code), {});
       const info = { dur: 1, srcDur: 10, in: 0 };

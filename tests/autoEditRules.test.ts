@@ -25,6 +25,31 @@ const plan = (rules: RuleOpt[], changes: Partial<PlanOptions> = {}, request: Par
   planEdit({ ...input, ...request, options: { ...DEFAULT_OPTIONS, transitions: [], accents: [], dropHit: null, rules, ...changes } });
 const noLane = <T extends { lane?: number }>(list: T[]) => list.map(({ lane: _l, ...rest }) => rest);
 
+{
+  const peakMusic: MusicInfo = { ...music, level: [...Array(12).fill(1), ...Array(12).fill(2), ...Array(8).fill(1)],
+    sections: [{ b0: 0, b1: 12, energy: .5, kind: 'body' }, { b0: 12, b1: 24, energy: .9, kind: 'drop' },
+      { b0: 24, b1: 32, energy: .5, kind: 'body' }] };
+  const base = BUILTIN_MODULES.filter((m) => m.kind === 'transition' && ['tr-push', 'tr-crashzoom'].includes(m.id)).map(transitionOpt);
+  const burst = planEdit({ ...input, music: peakMusic, recipe: RECIPES.burst, options: { ...DEFAULT_OPTIONS,
+    transitions: base, accents: [], dropHit: null, peak: STYLES.burst.peak,
+    speed: { variants: [], per32: 0, intensity: .5 } } });
+  const hot = burst.shots.filter((s) => s.b0 >= 12 && s.b0 < 24 && s.b0 > 0);
+  ok(hot.length > 0 && hot.every((s) => s.transition?.moduleId === 'tr-crashzoom' && s.speed?.variant === 'rewindToCut'),
+    '爆發風格高能量切點全用 Crash Zoom，鏡頭全用剪前倒抽');
+  ok(burst.shots.filter((s) => s.b0 < 12 || s.b0 >= 24).every((s) => !s.speed && s.transition?.moduleId !== 'tr-crashzoom'),
+    '爆發風格不影響其他能量');
+  const zoneOpts = { ...DEFAULT_OPTIONS, transitions: base, accents: [], dropHit: null, peak: STYLES.burst.peak,
+    speed: { variants: [], per32: 0, intensity: .5 } };
+  const autoPeak = planEdit({ ...input, music: peakMusic, recipe: RECIPES.burst, options: { ...zoneOpts,
+    zones: [{ b0: 12, b1: 24, transitionRate: 0, manual: false }] } });
+  ok(autoPeak.shots.filter((s) => s.b0 >= 12 && s.b0 < 24).every((s) => s.transition?.moduleId === 'tr-crashzoom' && s.speed?.variant === 'rewindToCut'),
+    '自動分段中的高潮照樣套用風格');
+  const manualPeak = planEdit({ ...input, music: peakMusic, recipe: RECIPES.burst, options: { ...zoneOpts,
+    zones: [{ b0: 12, b1: 24, manual: true, transitions: null, transitionRate: 0, noSpeed: true }] } });
+  ok(manualPeak.shots.filter((s) => s.b0 >= 12 && s.b0 < 24).every((s) => !s.transition && !s.speed),
+    '手動分段蓋過高潮轉場與變速');
+}
+
 // 內建風格：高潮逐拍換鏡、段落固定轉場、每個切點震動、氛圍整段鋪著。
 {
   const fastBeats = Array.from({ length: 32 }, (_, i) => ({ t: i * 60 / 170, down: i % 4 === 0 }));

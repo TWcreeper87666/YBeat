@@ -23,8 +23,8 @@ const stretchedNone = stretchPatch('clip', clip({ remap: { moduleId: 'remap-none
 ok(stretchedNone.remap?.moduleId === 'remap-speed' && near(stretchedNone.remap.params.speed, 2), '無：拖曳縮短片段後切到 2× 變速');
 
 // 正播後倒播（內建）套用 → 曲線模式
-const pp = BUILTIN_MODULES.find((m) => m.id === 'remap-pingpong')!;
-const r = remapFor(clip(), pp.id, BUILTIN_MODULES);
+const pp = { id: 'test-pingpong', code: curveCode([[0, 0, [0.42, 0, 0.58, 1]], [0.5, 0.5, [0.42, 0, 0.58, 1]], [1, 0, [0, 0, 1, 1]]]) };
+const r = remapFor(clip(), pp.id, [...BUILTIN_MODULES, pp as any]);
 ok(r.moduleId === CURVE_ID && r.keys?.length === 3, '套用素材庫的曲線 → 曲線模式、展開成 3 個關鍵影格');
 const c = clip({ remap: r });
 ok(near(clipSource(c, 0, media, modules).src, 2), '開頭：素材時間 = in');

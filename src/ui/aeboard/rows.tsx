@@ -16,8 +16,10 @@ import { pickBoardShot } from '../../engine/aeSwap';
 import { lockZone, zoneLocked, zoneSummary } from '../AeZones';
 import { dropSong, openSongRange, revealInAutoEdit } from '../AeSegments';
 import { revealMedia, useDock } from '../Dock';
+import { animName } from '../PopPicker';
+import { SPEED_NAMES, SPEED_VARIANTS } from '../../engine/speedRamp';
 import { overlaysForLane } from './trackLayout';
-import { applySettings, applyZones, editBoard, moveBoardCut, snapBeat, type BoardSelection, type BoardView } from '../../engine/aeBoardEdit';
+import { applySettings, applyZones, cutsLocked, editBoard, moveBoardCut, rowLocked, snapBeat, useAeBoardEdit, type BoardSelection, type BoardView } from '../../engine/aeBoardEdit';
 import { beginHistoryTransaction, endHistoryTransaction } from '../../engine/history';
 import { openMenu, useDrag, useLayout } from '../uiStore';
 import { beatSeconds, beatTimelineTime, pixelBeat, secondsBeat, timelineTimeBeat } from './beatView';
@@ -42,6 +44,7 @@ type Pt = { clientX: number; clientY: number; altKey: boolean };
 
 export function BoardRows(p: RowProps) {
   const { data, board, plan, view, width, selection } = p;
+  const locked = (id: string) => rowLocked(board, id);
   const dropShot = useDrag((s) => s.drag?.target?.kind === 'aeShot' ? s.drag.target.b0 : null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const [zoneDrag, setZoneDrag] = useState<{ id: string; edge: 0 | 1; b: number } | null>(null);
@@ -93,6 +96,7 @@ export function BoardRows(p: RowProps) {
   };
   const nameOf = (id: string) => useStore.getState().modules.find((m) => m.id === id)?.name ?? id;
   const swap = (index: number) => {
+    if (locked('shots')) return;
     const shot = plan.shots[index], st = useAutoEdit.getState();
     const seconds = source ? beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0) : 0;
     const picked = pickBoardShot(plan.shots, index, data.media, seconds, st.direction);
@@ -199,6 +203,7 @@ export function BoardRows(p: RowProps) {
   const cutDown = (e: React.PointerEvent, from: number) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation(); pick('cut', from, e);
+    if (cutsLocked(board)) return;
     let grab = 0;
     // 切點不能貼在歌的頭尾（最少 1/8 拍）
     const to = (_ev: Pt, beat: number) => {
@@ -245,6 +250,8 @@ export function BoardRows(p: RowProps) {
     commit: (b0: number, b1: number) => void, edges: number[] = []) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    const row = key.startsWith('tr:') ? 'tr' : key.startsWith('pop:') ? 'pops' : key.startsWith('ov:') ? rules[Number(key.split(':')[1])]?.id : '';
+    if (locked(row ?? '')) return;
     const len = b1 - b0;
     let grab = 0;
     const calc = (_ev: Pt, beat: number): [number, number] => {
@@ -367,6 +374,7 @@ export function BoardRows(p: RowProps) {
       })}
     </div>
     <div className="aeb-row aeb-cuts" onDoubleClick={(e) => {
+      if (cutsLocked(board)) return;
       if ((e.target as HTMLElement).closest('.aeb-cut')) return;
       const b = snapBeat(at(e.clientX, e.currentTarget), n, p.snap, !snapActive());
       if (board.cuts.every((c) => Math.abs(c.b - b) >= .125)) {
@@ -375,18 +383,19 @@ export function BoardRows(p: RowProps) {
     }}>
       {board.cuts.filter((c) => visible(c.b)).map((c) => <div key={c.b}
         className={`aeb-cut ${c.pin ? 'pin' : ''} ${selection?.kind === 'cut' && selection.beats.includes(c.b) ? 'on' : ''}`}
-        style={{ left: x(drag?.from === c.b ? drag.to : c.b) }} onPointerDown={(e) => cutDown(e, c.b)}
+        style={{ left: x(drag?.from === c.b ? drag.to : c.b), '--cut-color': plan.shots.find((s) => s.b0 === c.b)?.transition ? 'var(--tr)' : 'var(--text)' } as React.CSSProperties} onPointerDown={(e) => cutDown(e, c.b)}
         onContextMenu={(e) => {
           e.preventDefault(); p.select({ kind: 'cut', beats: [c.b] });
           openMenu(e.clientX, e.clientY, [
-            { label: $t('指定'), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { ...v, pin: true } : v) }) },
-            { label: $t('改回自動'), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { b: v.b } : v) }) },
-            { label: $t('刪除'), action: () => void editBoard({ ...board, cuts: board.cuts.filter((v) => v.b !== c.b) }) },
+            { label: $t('指定'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { ...v, pin: true } : v) }) },
+            { label: $t('改回自動'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { b: v.b } : v) }) },
+            { label: $t('刪除'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.filter((v) => v.b !== c.b), tr: board.tr?.filter((v) => v.b !== c.b), speeds: board.speeds?.filter((v) => v.b0 !== c.b) }) },
           ]);
         }}>{c.pin && <Pin size={9} />}</div>)}
     </div>
     <div className="aeb-row aeb-tr"
       onDoubleClick={(e) => {
+        if (locked('tr')) return;
         if (e.target !== e.currentTarget) return;
         // 雙擊空白 = 新增一段轉場區塊（到下一個區塊前，最長 8 拍）
         const b = Math.floor(snapBeat(at(e.clientX, e.currentTarget), n, p.snap || 1, !snapActive()));
@@ -413,8 +422,8 @@ export function BoardRows(p: RowProps) {
           style={{ ...box(s0, s1), ...look.style }} data-narrow={narrow(d?.b0 ?? t.b0, d?.b1 ?? t.b1) || undefined}
           onPointerDown={(e) => { grab(e, { kind: 'tr', beats: [t.b0] }, t.b0, t.b1); dragBlock(e, key, t.b0, t.b1, 'move', lo, hi, commit, edges); }}
           onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'tr', beats: [t.b0] }); openMenu(e.clientX, e.clientY, [
-            { label: $t('重抽'), disabled: !t.ids.length, action: () => rerollTrBlock(t) },
-            { label: $t('改回自動'), disabled: !!t.auto, action: () => { setTrSpans((board.trSpans ?? []).filter((x) => x.b0 !== t.b0 || x.b1 !== t.b1)); p.select(null); } },
+            { label: $t('重抽'), disabled: locked('tr') || !t.ids.length, action: () => rerollTrBlock(t) },
+            { label: $t('改回自動'), disabled: locked('tr') || !!t.auto, action: () => { setTrSpans((board.trSpans ?? []).filter((x) => x.b0 !== t.b0 || x.b1 !== t.b1)); p.select(null); } },
           ]); }}>
           {cuts.map((v) => <i key={v.b0} className="fx-trig" style={{ left: x(v.b0) - x(s0) }} />)}
           <span className="aeb-edge" onPointerDown={(e) => dragBlock(e, key, t.b0, t.b1, 'l', lo, hi, commit, edges)} />
@@ -436,9 +445,9 @@ export function BoardRows(p: RowProps) {
             e.preventDefault(); p.select({ kind: 'shot', beats: [shot.b0] });
             openMenu(e.clientX, e.clientY, [
               { label: $t('在自動剪輯清單顯示'), action: clip ? () => revealInAutoEdit(clip) : undefined },
-              { label: $t('換一個'), action: () => swap(index) },
+              { label: $t('換一個'), disabled: locked('shots'), action: () => swap(index) },
               { label: $t(clip?.locked ? '解鎖' : '鎖住'), action: () => lockShot(shot.b0) },
-              { label: $t('改回自動'), action: () => void editBoard({
+              { label: $t('改回自動'), disabled: locked('shots'), action: () => void editBoard({
               ...board, shots: board.shots.filter((v) => v.b0 !== shot.b0),
             }) }]);
           }}>
@@ -465,7 +474,19 @@ export function BoardRows(p: RowProps) {
         </div>;
       })}
     </div>
-    <div className="aeb-row aeb-pops">
+    <div className="aeb-row aeb-pops" onDoubleClick={(e) => {
+      if (locked('pops') || e.target !== e.currentTarget) return;
+      const b0 = Math.floor(snapBeat(at(e.clientX, e.currentTarget), n, p.snap || 1, !snapActive()));
+      const b1 = Math.min(n, b0 + 4);
+      if (plan.pops.some((pop) => b0 < pop.b1 && pop.b0 < b1)) return;
+      const extra = useAeBoardEdit.getState().prep?.extra;
+      const subject = data.media.find((m) => m.kind === 'image' && extra?.get(m.id)?.pop?.ok);
+      const pop = subject && extra?.get(subject.id)?.pop;
+      if (!subject || !pop) return;
+      setPops([...plan.pops, { b0, b1, variant: 'step', mediaId: subject.id, cx: pop.cx, cy: pop.cy,
+        ...(pop.path ? { path: pop.path } : {}) }], [b0, b1]);
+      p.select({ kind: 'pop', beats: [b0] });
+    }}>
       {plan.pops.filter((v) => visible(v.b0, v.b1)).map((pop, i) => {
         const d = blockDrag?.key === `pop:${pop.b0}` ? blockDrag : null;
         const thumb = (id?: string) => id ? media.find((m) => m.id === id)?.thumb : undefined;
@@ -479,7 +500,7 @@ export function BoardRows(p: RowProps) {
               p.select({ kind: 'pop', beats: [b0] });
             }, plan.pops.filter((x) => x !== pop).flatMap((x) => [x.b0, x.b1])); }}
           onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'pop', beats: [pop.b0] }); openMenu(e.clientX, e.clientY, [
-            { label: $t('換一個'), action: () => {
+            { label: $t('換一個'), disabled: locked('pops'), action: () => {
               // 換成設定裡勾的另一種（要揭露素材的種類：這個跳出本來就有才換得過去）
               const needReveal = ['crossShot', 'silhouetteWindow', 'subjectHole'];
               const pool = useAutoEdit.getState().popVariants.filter((v) => v !== pop.variant && (pop.revealMediaId || !needReveal.includes(v)) && v !== 'textBehind');
@@ -490,22 +511,50 @@ export function BoardRows(p: RowProps) {
               setPops(plan.pops.map((x) => x === pop ? { ...x, variant, b0, edit: undefined, ...(variant === 'fly' ? { side: x.side ?? 1 } : {}) } : x), [b0]);
             } },
             // 屬性面板改過的內容拿掉，照範本重新產生
-            { label: $t('重設'), disabled: !pop.edit, action: () => setPops(plan.pops.map((x) => x === pop ? { ...x, edit: undefined } : x)) },
-            { label: $t('刪除'), action: () => setPops(plan.pops.filter((x) => x !== pop)) },
-            { label: $t('改回自動'), disabled: !board.pops, action: () => setPops(undefined) },
+            { label: $t('重設'), disabled: locked('pops') || !pop.edit, action: () => setPops(plan.pops.map((x) => x === pop ? { ...x, edit: undefined } : x)) },
+            { label: $t('刪除'), disabled: locked('pops'), action: () => setPops(plan.pops.filter((x) => x !== pop)) },
+            { label: $t('改回自動'), disabled: locked('pops') || !board.pops, action: () => setPops(undefined) },
           ]); }}>
           {thumb(pop.mediaId) && <img src={thumb(pop.mediaId)} alt="" />}
           {thumb(pop.revealMediaId) && <img src={thumb(pop.revealMediaId)} alt="" />}
-          <span>{pop.variant}</span></div>;
+          <span>{animName(pop.variant)}</span></div>;
       })}
     </div>
-    <div className="aeb-row aeb-speed">
+    <div className="aeb-row aeb-speed" onContextMenu={(e) => {
+      if (e.target !== e.currentTarget) return;
+      const b = at(e.clientX, e.currentTarget);
+      const shot = plan.shots.find((s) => s.b0 <= b && b < s.b1);
+      const pin = shot && board.speeds?.find((x) => x.b0 === shot.b0);
+      if (!pin) return;
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, [{ label: $t('改回自動'), disabled: locked('speed'), action: () =>
+        void editBoard({ ...board, speeds: board.speeds?.filter((x) => x.b0 !== shot!.b0) }) }]);
+    }} onDoubleClick={(e) => {
+      if (locked('speed') || e.target !== e.currentTarget) return;
+      const b = at(e.clientX, e.currentTarget);
+      const shot = plan.shots.find((s) => s.b0 <= b && b < s.b1 && !s.speed && data.media.some((m) => m.id === s.mediaId && m.kind === 'video'));
+      if (!shot) return;
+      void editBoard({ ...board, speeds: [...(board.speeds ?? []).filter((x) => x.b0 !== shot.b0),
+        { b0: shot.b0, variant: useAutoEdit.getState().speedVariants[0] ?? 'beatPulse', intensity: useAutoEdit.getState().speedIntensity }] });
+      p.select({ kind: 'speed', beats: [shot.b0] });
+    }}>
       {plan.shots.filter((v) => v.speed && visible(v.b0, v.b1)).map((shot) =>
         <div key={shot.b0} className={`aeb-block speed ${selection?.kind === 'speed' && selection.beats[0] === shot.b0 ? 'on' : ''}`}
-          style={box(shot.b0, shot.b1)} data-narrow={narrow(shot.b0, shot.b1) || undefined} onPointerDown={(e) => grab(e, { kind: 'speed', beats: [shot.b0] }, shot.b0, shot.b1)}>
+          style={box(shot.b0, shot.b1)} data-narrow={narrow(shot.b0, shot.b1) || undefined} onPointerDown={(e) => grab(e, { kind: 'speed', beats: [shot.b0] }, shot.b0, shot.b1)}
+          onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'speed', beats: [shot.b0] });
+            const pin = board.speeds?.find((x) => x.b0 === shot.b0);
+            const set = (variant: typeof SPEED_VARIANTS[number] | null, intensity = pin?.intensity ?? useAutoEdit.getState().speedIntensity) => void editBoard({ ...board, speeds: [...(board.speeds ?? []).filter((x) => x.b0 !== shot.b0), { b0: shot.b0, variant, intensity }] });
+            openMenu(e.clientX, e.clientY, [
+              ...SPEED_VARIANTS.map((v) => ({ label: $t(SPEED_NAMES[v]), disabled: locked('speed'), action: () => set(v) })),
+              ...[.25, .5, .75, 1].map((v) => ({ label: `${$t('強度')} ${Math.round(v * 100)}%`, disabled: locked('speed'), action: () => set(pin?.variant ?? shot.speed!.variant, v) })),
+              { label: $t('換一個'), disabled: locked('speed'), action: () => { const pool = SPEED_VARIANTS.filter((v) => v !== shot.speed?.variant); if (pool.length) set(pool[Math.floor(Math.random() * pool.length)]); } },
+              { label: $t('移除'), disabled: locked('speed'), action: () => set(null) },
+              { label: $t('改回自動'), disabled: locked('speed') || !pin, action: () => void editBoard({ ...board, speeds: board.speeds?.filter((x) => x.b0 !== shot.b0) }) },
+            ]);
+          }}>
           {/* 變速就是那個鏡頭：拖邊緣 = 移動切點 */}
           {shot.b0 > 0 && <span className="aeb-edge" onPointerDown={(e) => cutDown(e, shot.b0)} />}
-          <span>{shot.speed?.variant}</span>
+          <span>{shot.speed && $t(SPEED_NAMES[shot.speed.variant])}</span>
           {shot.b1 < n && <span className="aeb-edge end" onPointerDown={(e) => cutDown(e, shot.b1)} />}</div>)}
     </div>
     {rules.map((rule, lane) => {
@@ -513,13 +562,14 @@ export function BoardRows(p: RowProps) {
       const edited = board.overlays?.some((o) => o.rule === rule.id);
       return <div key={rule.id} className="aeb-row aeb-overlay"
         onDoubleClick={(e) => {
+          if (locked(rule.id)) return;
           if (e.target !== e.currentTarget) return;
           const b = Math.floor(snapBeat(at(e.clientX, e.currentTarget), n, p.snap || 1, !snapActive()));
           if (list.some((o) => b < o.b1 && o.b0 < b + 1)) return;
           setSpans(rule.id, [...list.map((o): [number, number] => [o.b0, o.b1]), [b, Math.min(n, b + 1)]]);
         }}
         onContextMenu={(e) => { if (e.target !== e.currentTarget) return; e.preventDefault();
-          openMenu(e.clientX, e.clientY, [{ label: $t('改回自動'), disabled: !edited, action: () => setSpans(rule.id, undefined) }]); }}>
+          openMenu(e.clientX, e.clientY, [{ label: $t('改回自動'), disabled: locked(rule.id) || !edited, action: () => setSpans(rule.id, undefined) }]); }}>
         {list.filter((v) => visible(v.b0, v.b1)).map((overlay, i) => {
           const key = `ov:${lane}:${overlay.b0}`, d = blockDrag?.key === key ? blockDrag : null;
           const lo = 0, hi = n, edges = list.filter((o) => o !== overlay).flatMap((o) => [o.b0, o.b1]);
@@ -534,9 +584,9 @@ export function BoardRows(p: RowProps) {
             style={{ ...box(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1), ...look.style }} data-narrow={narrow(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1) || undefined}
             onPointerDown={(e) => { grab(e, { kind: 'overlay', beats: [overlay.b0], lane }, overlay.b0, overlay.b1); dragBlock(e, key, overlay.b0, overlay.b1, 'move', lo, hi, commit, edges); }}
             onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'overlay', beats: [overlay.b0], lane }); openMenu(e.clientX, e.clientY, [
-              { label: $t('重設'), disabled: !overlay.edit, action: () => clearOverlayEdit(rule.id, overlay.b0) },
-              { label: $t('刪除'), action: () => setSpans(rule.id, list.filter((o) => o !== overlay).map((o): [number, number] => [o.b0, o.b1])) },
-              { label: $t('改回自動'), disabled: !edited, action: () => setSpans(rule.id, undefined) },
+              { label: $t('重設'), disabled: locked(rule.id) || !overlay.edit, action: () => clearOverlayEdit(rule.id, overlay.b0) },
+              { label: $t('刪除'), disabled: locked(rule.id), action: () => setSpans(rule.id, list.filter((o) => o !== overlay).map((o): [number, number] => [o.b0, o.b1])) },
+              { label: $t('改回自動'), disabled: locked(rule.id) || !edited, action: () => setSpans(rule.id, undefined) },
             ]); }}>
             {/* 拖曳中線不跟著動：照拖到的範圍重算觸發點 */}
             {overlayMarks({ ...overlay, ...(overlay.edit ? { trigger: overlay.edit.trigger as PlanOverlay['trigger'], everyBeat: undefined } : {}),

@@ -20,6 +20,7 @@ export const CATEGORIES: Record<ModuleKind, { id: string; label: string }[]> = {
     { id: 'style', label: $t('風格化') },
   ],
   remap: [
+    { id: 'beat', label: $t('跟拍') },
     { id: 'speed', label: $t('變速') },
     { id: 'curve', label: $t('曲線') },
     { id: 'special', label: $t('特殊') },
@@ -109,9 +110,7 @@ const MAP: Record<string, string> = {
   'remap-reverse': 'speed',
   'remap-strobe': 'special',
   'remap-curve': 'curve',
-  'remap-pingpong': 'curve',
-  'remap-reverse-forward': 'curve',
-  'remap-boomerang': 'curve',
+  'remap-beat': 'curve',
   'remap-freeze': 'curve',
   'remap-ramp': 'speed',
   'remap-easein': 'speed',
@@ -121,5 +120,6 @@ const MAP: Record<string, string> = {
 /** 模組的分類 id；自訂模組回傳 'custom' */
 export function categoryOf(m: Module): string {
   if (!m.builtin) return 'custom';
+  if (m.id.startsWith('remap-beat-')) return 'beat';
   return MAP[m.id] ?? 'other';
 }

@@ -34,6 +34,7 @@ export interface AutoEditSettings {
   rules: FxRule[];
   /** 轉場權重：0 = 不用；沒列的 = 1 */
   trWeights: Record<string, number>;
+  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: SpeedVariant[]; every: boolean; intensity: number } };
   /** 密度：所有特效層的機率一起乘（1 = 照設定） */
   density: number;
   /** 強度 0..1：特效的主要參數（見 autoEditPools 的 INTENSITY） */
@@ -82,7 +83,7 @@ export interface AutoEditSettings {
 }
 export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
-export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number }
+export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak'] }
 
 /** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
 /** 一版自動剪輯：自己的一條小時間軸（時間從 0 開始，0 = 歌的開頭） */
@@ -96,7 +97,7 @@ export type AeTake = Timeline & {
 
 /** 每一版各自記住的設定（風格、特效層、跳出 / 變速、能量曲線） */
 export const TAKE_STYLE = [
-  'recipe', 'params', 'rules', 'trWeights', 'density', 'intensity', 'kenBurns', 'order',
+  'recipe', 'params', 'rules', 'trWeights', 'peak', 'density', 'intensity', 'kenBurns', 'order',
   'popOn', 'popVariants', 'popsPer32', 'popText', 'speedOn', 'speedVariants', 'speedsPer32', 'speedIntensity', 'speedEvery', 'speedBoost', 'shape',
 ] as const satisfies readonly (keyof AutoEditSettings)[];
 export type TakeStyle = Partial<Pick<AutoEditSettings, typeof TAKE_STYLE[number]>>;
@@ -105,6 +106,7 @@ const styleOf = (s: AutoEditSettings): TakeStyle => Object.fromEntries(TAKE_STYL
 export interface AeSong { mediaId: string; a: number; b: number; zones?: AeZone[]; board?: AeBoard; plan?: EditPlan }
 
 export interface AeBoard {
+  locks?: string[];
   /** 產生這一版時的歌（拍數）：不一樣 = 作廢 */
   n: number;
   seeds: { cuts: number; shots: number; tr: number; fx: number };
@@ -118,6 +120,8 @@ export interface AeBoard {
   overlays?: BoardOverlay[];
   /** 轉場區塊（拍號範圍、用哪些轉場、頻率、長度；「重抽」保留） */
   trSpans?: TrSpan[];
+  tr?: { b: number; moduleId: string | null; beats?: number }[];
+  speeds?: { b0: number; variant: SpeedVariant | null; intensity?: number }[];
 }
 
 /**
@@ -180,13 +184,13 @@ export const styleFields = (id: RecipeId): Pick<AutoEditSettings, 'rules' | 'trW
 /** 選風格：鏡頭節奏、特效層、轉場權重都換成風格的；穩關閉變速，速度感加強變速。 */
 export function styleSettings(id: RecipeId): Partial<AutoEditSettings> {
   const sp = STYLES[id].speed;
-  return { recipe: id, params: { ...RECIPES[id] }, ...styleFields(id),
-    ...(id === 'calm' ? { speedOn: false } : sp ? { speedOn: true, speedsPer32: sp.per32, speedIntensity: sp.intensity } : {}) };
+  return { recipe: id, params: { ...RECIPES[id] }, ...styleFields(id), peak: STYLES[id].peak ? structuredClone(STYLES[id].peak) : undefined,
+    ...(id === 'calm' ? { speedOn: false } : sp ? { speedOn: true, speedsPer32: sp.per32, speedIntensity: sp.intensity } : id === 'burst' ? { speedOn: true } : {}) };
 }
 
 /** 選自己的風格 */
 export function myStyleSettings(m: MyStyle): Partial<AutoEditSettings> {
-  return { recipe: `my:${m.id}`, params: { ...m.params }, rules: structuredClone(m.rules), trWeights: { ...m.trWeights }, density: m.density, intensity: m.intensity };
+  return { recipe: `my:${m.id}`, params: { ...m.params }, rules: structuredClone(m.rules), trWeights: { ...m.trWeights }, peak: m.peak ? structuredClone(m.peak) : undefined, density: m.density, intensity: m.intensity };
 }
 
 /** 把目前的設定存成自己的風格（同名 = 覆蓋），並選中它 */
@@ -197,7 +201,7 @@ export function saveMyStyle(name: string) {
   const old = st.myStyles.find((x) => x.name === nm);
   const m: MyStyle = {
     id: old?.id ?? uid(), name: nm, params: { ...st.params }, rules: structuredClone(st.rules), trWeights: { ...st.trWeights },
-    density: st.density, intensity: st.intensity,
+    density: st.density, intensity: st.intensity, peak: st.peak ? structuredClone(st.peak) : undefined,
   };
   st.set({ myStyles: old ? st.myStyles.map((x) => (x.id === m.id ? m : x)) : [...st.myStyles, m], recipe: `my:${m.id}` });
 }
@@ -215,14 +219,14 @@ export function deleteMyStyle(id: string) {
 }
 
 const DEFAULTS = (): Omit<AutoEditSettings, 'analysis' | 'direction' | 'myStyles'> => ({
-  song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null, recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), density: 1, intensity: 0.5,
+  song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null, recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), peak: undefined, density: 1, intensity: 0.5,
   kenBurns: true, order: 'library', analyze: true, director: false, directorNote: '', shape: FLAT_SHAPE(),
   popOn: true, popVariants: ['step'], popsPer32: 1, popText: '',
   speedOn: true, speedVariants: ['beatPulse'], speedsPer32: 2, speedIntensity: 0.5, speedEvery: false, speedBoost: 1,
 });
 /** 存在 localStorage 的欄位（個人口味）；音樂、範圍、素材勾選、能量曲線跟專案 / 歌曲有關，不存 */
 const PERSISTED = [
-  'recipe', 'params', 'rules', 'trWeights', 'density', 'intensity', 'kenBurns', 'order',
+  'recipe', 'params', 'rules', 'trWeights', 'peak', 'density', 'intensity', 'kenBurns', 'order',
   'popOn', 'popVariants', 'popsPer32', 'popText', 'speedOn', 'speedVariants', 'speedsPer32', 'speedIntensity', 'speedEvery', 'speedBoost',
   'analyze', 'director', 'directorNote', 'myStyles',
 ] as const satisfies readonly (keyof AutoEditSettings)[];

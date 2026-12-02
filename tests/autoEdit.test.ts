@@ -112,6 +112,12 @@ ok(withOptions(options({ transitions: [] })).shots.every((s) => !s.transition), 
   const inA = sp.shots.filter((s) => s.b0 >= 4 && s.b0 < 16), inB = sp.shots.filter((s) => s.b0 >= 16 && s.b0 < 28);
   ok(inA.every((s) => s.transition?.moduleId === 'special' && s.transition.beats === 2), '轉場區塊：指定一種 100% = 每個切點都用它');
   ok(inB.every((s) => !s.transition), '轉場區塊：沒選轉場 = 這段全部硬切');
+  const perCut = planEdit({ ...input, options: options({ transitions: tr }), board: { cuts, keepCuts: true,
+    trSpans: [{ b0: 4, b1: 16, ids: ['special'], rate: 1 }],
+    tr: [{ b: 8, moduleId: 'hard', beats: 1.5 }, { b: 12, moduleId: null }] } });
+  ok(perCut.shots.find((s) => s.b0 === 8)?.transition?.moduleId === 'hard' &&
+    perCut.shots.find((s) => s.b0 === 8)?.transition?.beats === 1.5 &&
+    !perCut.shots.find((s) => s.b0 === 12)?.transition, '單切點指定蓋過轉場區塊，null 硬切');
   // 權重：區塊自己的權重蓋過風格（0 = 不用）
   const weighted = planEdit({ ...input, options: options({ transitions: tr }), board: { cuts, keepCuts: true,
     trSpans: [{ b0: 4, b1: 28, ids: ['soft', 'hard'], rate: 1, w: { soft: 0 } }] } });
@@ -305,6 +311,12 @@ const speedRecipe: Recipe = { ...RECIPES.rhythm, beatsPerShot: [4, 4, 4], jitter
 const speedSettings = options({ speed: { variants: SPEED_VARIANTS, per32: 3.5, intensity: 0.7 } });
 const speedMedia: PlanMedia[] = [{ id: 'speedVideo', kind: 'video', duration: 80 }, { id: 'speedImage', kind: 'image', duration: 0 }];
 const speedInput = { ...input, recipe: speedRecipe, media: speedMedia };
+const pinnedSpeed = planEdit({ ...speedInput, options: options({ speed: { variants: ['beatPulse'], per32: 0, intensity: 0.4 } }),
+  board: { cuts: [{ b: 4, pin: true }, { b: 8, pin: true }], keepCuts: true,
+    shots: [{ b0: 0, mediaId: 'speedVideo' }, { b0: 4, mediaId: 'speedVideo' }],
+    speeds: [{ b0: 0, variant: 'rewindToCut', intensity: 0.8 }, { b0: 4, variant: null }] } });
+ok(pinnedSpeed.shots.find((s) => s.b0 === 0)?.speed?.variant === 'rewindToCut' &&
+  !pinnedSpeed.shots.find((s) => s.b0 === 4)?.speed, '變速指定可使用未啟用種類，null 移除');
 const speedPlan = planEdit({ ...speedInput, options: speedSettings });
 const plainSpeedPlan = planEdit({ ...speedInput, options: options({}) });
 ok(JSON.stringify(plainSpeedPlan) === JSON.stringify(planEdit({ ...speedInput, options: options({ speed: undefined }) })) &&

@@ -6,11 +6,14 @@ import { usePrefs } from '../src/prefs';
 import { DEFAULT_OPTIONS, RECIPES } from '../src/engine/autoEdit';
 import { planBoard, songSource, type MusicSource, type Prep } from '../src/engine/autoEditApply';
 import { buildTake, putTake, takeById } from '../src/engine/takes';
-import { songClip, useAutoEdit } from '../src/engine/autoEditSettings';
-import { editBoard, refreshBoardView, stablePlan, useAeBoardEdit } from '../src/engine/aeBoardEdit';
+import { songClip, TAKE_STYLE, useAutoEdit } from '../src/engine/autoEditSettings';
+import { editBoard, moveBoardCut, refreshBoardView, stablePlan, useAeBoardEdit } from '../src/engine/aeBoardEdit';
 import { resetHistory, undo } from '../src/engine/history';
 import { beatSeconds, secondsBeat, beatTimelineTime, timelineTimeBeat, beatRulerSteps } from '../src/ui/aeboard/beatView';
 import { overlaysForLane, readRowHeights, replaceBoardShot } from '../src/ui/aeboard/trackLayout';
+import { preserveOverlayLanes, preserveTransitions, splitTrSpan, splitZone } from '../src/engine/aeBoardSplit';
+import { packProject } from '../src/engine/project';
+import { validateProject } from '../src/engine/projectValidate';
 
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); console.log(`PASS ${message}`); };
 const fake = { beats: Array.from({ length: 16 }, () => ({})), time: (i: number) => i * .5 } as MusicSource;
@@ -48,6 +51,14 @@ async function main() {
     frames: [], extra: new Map(), opts: { ...DEFAULT_OPTIONS, transitions: [], accents: [], dropHit: null,
       kenBurns: false, rules: [], pops: undefined, speed: undefined }, popWhy: {}, recipe: RECIPES.rhythm, n } as Prep;
   const initial = planBoard(prep);
+  const moved = moveBoardCut({ ...initial.board, cuts: [{ b: 4, pin: true }], tr: [{ b: 4, moduleId: 'tr-crashzoom', beats: 2 }],
+    speeds: [{ b0: 4, variant: 'rewindToCut' }] }, 4, 5);
+  const cutRemoved = planBoard(prep, { ...moved!, cuts: [], tr: moved!.tr }).board;
+  assert(!cutRemoved.tr?.length, 'planning a deleted cut drops its transition pin');
+  assert(moved?.tr?.[0].b === 5 && moved.speeds?.[0].b0 === 5, '切點移動帶著轉場與變速指定');
+  const speedPinned = { ...initial.board, speeds: [{ b0: initial.plan.shots[0].b0, variant: null as null }] };
+  assert(planBoard(prep, speedPinned, { shots: true }).board.speeds?.[0].variant === null &&
+    !planBoard(prep, speedPinned, { all: true }).board.speeds, '一般重抽保留變速指定，全部重抽清掉');
   const replaced = replaceBoardShot(initial.board, initial.plan.shots[0].b0, image('b'), 2);
   assert(replaced?.shots.some((shot) => shot.b0 === initial.plan.shots[0].b0 && shot.mediaId === 'b' && shot.in === 0) &&
     initial.board.shots !== replaced.shots && !replaceBoardShot(initial.board, 0, songMedia, 2),
@@ -83,6 +94,74 @@ async function main() {
   assert(useAutoEdit.getState().song?.board === beforeBoard && useAutoEdit.getState().song?.plan === beforePlan &&
     useAeBoardEdit.getState().plan === beforePlan && JSON.stringify(takeById('old')?.clips.map((c) => c.mediaId)) === beforeClips,
     '一次復原同時還原 board、plan 與那一版');
+
+  const locked = { ...initial.board, locks: ['cuts', 'shots', 'tr', 'fx-locked'] };
+  const oldPlan = useAeBoardEdit.getState().plan!;
+  const oldBoard = useAeBoardEdit.getState().board!;
+  for (const flags of [{ cuts: true, shots: true, tr: true, fx: true }, { all: true }]) {
+    assert(await editBoard(locked, flags), '鎖定後可重抽');
+    const result = useAeBoardEdit.getState();
+    assert(JSON.stringify(result.board?.cuts) === JSON.stringify(oldBoard.cuts) &&
+      JSON.stringify(result.plan?.shots) === JSON.stringify(oldPlan.shots), '重抽保留鎖定切點與鏡頭');
+    assert(JSON.stringify(result.plan?.shots.map((s) => s.transition)) === JSON.stringify(oldPlan.shots.map((s) => s.transition)) &&
+      result.board?.locks?.includes('fx-locked'), '重抽保留轉場與鎖定狀態');
+  }
+
+  const speedLock = { ...initial.board, locks: ['speed'], speeds: [{ b0: initial.plan.shots[0].b0, variant: null as null }] };
+  useAutoEdit.setState({ song: { ...song, board: speedLock, plan: initial.plan } });
+  useAeBoardEdit.setState({ board: speedLock, plan: initial.plan, prep });
+  assert(await editBoard(speedLock, { all: true }) && useAeBoardEdit.getState().board?.speeds?.[0].variant === null,
+    '全部重抽保留鎖住的變速列指定');
+
+  for (const row of ['tr', 'speed', 'pops'] as const) {
+    const board = { ...initial.board, locks: [row], tr: [{ b: 4, moduleId: 'tr-crashzoom', beats: 1 }],
+      speeds: [{ b0: 4, variant: null as null }], pops: [] };
+    useAutoEdit.setState({ song: { ...song, board, plan: initial.plan } });
+    useAeBoardEdit.setState({ board, plan: initial.plan, prep });
+    const change = row === 'tr' ? { tr: [{ b: 4, moduleId: 'tr-push', beats: 1 }] } :
+      row === 'speed' ? { speeds: [{ b0: 4, variant: 'rewindToCut' as const }] } :
+        { pops: [{ b0: 0, b1: 4, variant: 'step' as const, mediaId: 'a', cx: .5, cy: .5 }] };
+    assert(!await editBoard({ ...board, ...change }) && useAeBoardEdit.getState().board === board,
+      `locked ${row} row rejects direct edits`);
+  }
+
+  const rule = (id: string) => ({ id, moduleId: 'fx-shake', on: true, when: 'beat' as const,
+    every: 1 as const, levels: [0 as const, 1 as const, 2 as const], chance: 1 });
+  const fxRules = [rule('fx-a'), { ...rule('fx-b'), moduleId: 'fx-vignette' }];
+  useAutoEdit.setState({ rules: fxRules });
+  const fxInitial = planBoard(prep);
+  assert(fxInitial.plan.overlays.some((o) => o.lane === 0) && fxInitial.plan.overlays.some((o) => o.lane === 1),
+    `測試版產生兩層特效 ${JSON.stringify(fxInitial.plan.overlays.map((o) => o.lane))}`);
+  const fxBoard = { ...fxInitial.board, locks: ['fx-a'] };
+  useAutoEdit.setState({ song: { ...song, board: fxBoard, plan: fxInitial.plan }, rules: [fxRules[0], { ...fxRules[1], chance: 0 }] });
+  useAeBoardEdit.setState({ board: fxBoard, plan: fxInitial.plan, prep });
+  for (const flags of [{ cuts: true, shots: true, tr: true, fx: true }, { all: true }]) {
+    assert(await editBoard(fxBoard, flags), '特效鎖定後可重抽');
+    const overlays = useAeBoardEdit.getState().plan!.overlays;
+    assert(JSON.stringify(overlays.filter((o) => o.lane === 0)) === JSON.stringify(fxInitial.plan.overlays.filter((o) => o.lane === 0)) &&
+      overlays.every((o) => o.lane !== 1), '兩種重抽都保留鎖定特效層並更新未鎖定層');
+  }
+  const saved = packProject(useStore.getState());
+  const newBoard = { ...useAutoEdit.getState().song!.board!, tr: [{ b: 4, moduleId: 'tr-crashzoom', beats: 1 }],
+    speeds: [{ b0: 0, variant: null as null }, { b0: 4, variant: 'rewindToCut' as const, intensity: 0.6 }],
+    locks: ['tr', 'speed', 'pops'] };
+  useAutoEdit.setState({ song: { ...useAutoEdit.getState().song!, board: newBoard } });
+  const beatClip = makeClip({ id: 'saved-beat', mediaId: 'a', start: 0, duration: 2,
+    remap: { moduleId: 'remap-beat', params: {}, beat: { variant: 'rewindToCut', intensity: .7, beatTimes: [0, .5, 1, 1.5, 2] } } });
+  useStore.setState({ clips: [...useStore.getState().clips, beatClip] });
+  const withPins = packProject(useStore.getState());
+  const loadedPins = validateProject(JSON.parse(JSON.stringify({ ...withPins, clips: [beatClip],
+    autoEdit: { ...withPins.autoEdit, takes: [], lastTake: null } })));
+  assert(JSON.stringify(loadedPins.autoEdit?.song?.board?.locks) === JSON.stringify(newBoard.locks) &&
+    JSON.stringify(loadedPins.clips.find((c) => c.id === beatClip.id)?.remap.beat) === JSON.stringify(beatClip.remap.beat),
+    'project round-trip keeps board locks and clip beat remap');
+  // 高潮設定跟其他風格設定一樣跟著每一版存（AeTake.style）
+  assert((TAKE_STYLE as readonly string[]).includes('peak'), '高潮設定跟著每一版存');
+  assert(JSON.stringify(loadedPins.autoEdit?.song?.board?.tr) === JSON.stringify(newBoard.tr) &&
+    JSON.stringify(loadedPins.autoEdit?.song?.board?.speeds) === JSON.stringify(newBoard.speeds), '單切點轉場與變速指定專案存讀');
+  const loaded = validateProject(JSON.parse(JSON.stringify({ ...saved, clips: [],
+    autoEdit: { ...saved.autoEdit, takes: [], lastTake: null } })));
+  assert(loaded.autoEdit?.song?.board?.locks?.[0] === 'fx-a', '專案存讀保留編排列鎖');
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; });
 
@@ -97,4 +176,27 @@ main().catch((e) => { console.error(e); process.exitCode = 1; });
   const rerolled = stablePlan(plan(['a', 'b', 'c']) as any, plan(['p', 'X', 'q']) as any, ob as any, nb as any, { shots: true });
   if (rerolled.shots.map((s) => s.mediaId).join() !== 'p,X,q') throw new Error('重抽鏡頭照新的');
   console.log('PASS 只改動到的鏡頭，其他照舊');
+}
+
+{
+  const zone = { id: 'zone-a', t0: 0, t1: 8, tr: ['fade'], trRate: .5, fxRate: .75,
+    rules: [{ id: 'fx-a', moduleId: 'fx-shake', on: true, when: 'beat' as const, every: 1 as const,
+      levels: [1 as const], chance: .5 }] };
+  const [left, right] = splitZone(zone, 4, 'zone-b', () => 'fx-b');
+  assert(left.t1 === right.t0 && right.id === 'zone-b' && right.tr === zone.tr && right.trRate === zone.trRate &&
+    right.rules?.[0].id === 'fx-b' && left.rules?.[0].id === 'fx-a', '分段分割保留設定並更新第二段 id');
+  const span = { b0: 0, b1: 8, ids: ['fade'], rate: .5, beats: 2, w: { fade: 3 }, seed: 11 };
+  const [a, b] = splitTrSpan(span, 4);
+  assert(a.b1 === b.b0 && b.b1 === 8 && b.ids === span.ids && b.rate === span.rate && b.beats === span.beats &&
+    b.w === span.w && b.seed === span.seed, '轉場分割保留全部設定');
+  const old = { shots: [{ b0: 0, transition: undefined }, { b0: 4, transition: { moduleId: 'fade' } }], overlays: [{ lane: 0, b0: 0, b1: 8 }] } as any;
+  const replanned = { shots: [{ b0: 0, transition: { moduleId: 'wipe' } }, { b0: 4, transition: undefined }], overlays: [] } as any;
+  const kept = preserveTransitions(old, replanned, [0, 8]);
+  assert(JSON.stringify(kept.shots.map((s) => s.transition)) === JSON.stringify(old.shots.map((s: any) => s.transition)) &&
+    kept.overlays === old.overlays, '分割區間保留已畫出的轉場與特效');
+  const oldFx = { overlays: [{ lane: 0, b0: 0, b1: 4, moduleId: 'a' }, { lane: 1, b0: 0, b1: 4, moduleId: 'b' }] } as any;
+  const newFx = { overlays: [{ lane: 0, b0: 4, b1: 8, moduleId: 'a' }, { lane: 1, b0: 4, b1: 8, moduleId: 'b' }] } as any;
+  const mixed = preserveOverlayLanes(oldFx, newFx, [{ id: 'locked-fx' }, { id: 'open-fx' }], ['locked-fx']);
+  assert(mixed.overlays[0] === oldFx.overlays[0] && mixed.overlays[1] === newFx.overlays[1],
+    '鎖定特效層保留方塊，未鎖定層仍可重抽');
 }
