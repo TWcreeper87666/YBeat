@@ -56,9 +56,13 @@ export async function loadDemo() {
     if (m) media.push(m);
   }
   const trs = [null, 'tr-crashzoom', 'tr-whip', 'tr-spin', 'tr-diagonal', 'tr-iris'];
+  while (useStore.getState().tracks.video.length < 2) useStore.getState().addTrack('video');
+  while (useStore.getState().tracks.fx.length < 2) useStore.getState().addTrack('fx');
+  const tracks = useStore.getState().tracks;
   const clips: Clip[] = media.map((m, i) =>
     makeClip({
       mediaId: m.id,
+      trackId: tracks.video[0].id,
       start: i,
       duration: 1,
       transitionIn: trs[i] ? { moduleId: trs[i]!, params: {}, duration: 0.4 } : null,
@@ -69,14 +73,14 @@ export async function loadDemo() {
     }),
   );
   // 上層軌：子母畫面示範
-  clips.push(makeClip({ mediaId: media[0].id, track: 1, start: 2, duration: 2, fit: 'contain', transform: { x: 0.22, y: -0.3, scaleX: 0.35, scaleY: 0.35, rotation: 6, opacity: 1 } }));
+  clips.push(makeClip({ mediaId: media[0].id, trackId: tracks.video[1].id, start: 2, duration: 2, fit: 'contain', transform: { x: 0.22, y: -0.3, scaleX: 0.35, scaleY: 0.35, rotation: 6, opacity: 1 } }));
   const effects: FxItem[] = [
-    { id: uid(), moduleId: 'fx-entrance', params: {}, start: 0, duration: 0.6, track: 1 },
-    { id: uid(), moduleId: 'fx-speedlines', params: {}, start: 2.35, duration: 0.6, track: 0 },
+    { id: uid(), moduleId: 'fx-entrance', params: {}, start: 0, duration: 0.6, trackId: tracks.fx[1].id },
+    { id: uid(), moduleId: 'fx-speedlines', params: {}, start: 2.35, duration: 0.6, trackId: tracks.fx[0].id },
   ];
   for (let k = 1; k < 6; k++) {
-    effects.push({ id: uid(), moduleId: 'fx-shake', params: {}, start: k, duration: 0.3, track: 0 });
-    effects.push({ id: uid(), moduleId: k % 2 ? 'fx-flash' : 'fx-rgb', params: {}, start: k, duration: 0.3, track: 1 });
+    effects.push({ id: uid(), moduleId: 'fx-shake', params: {}, start: k, duration: 0.3, trackId: tracks.fx[0].id });
+    effects.push({ id: uid(), moduleId: k % 2 ? 'fx-flash' : 'fx-rgb', params: {}, start: k, duration: 0.3, trackId: tracks.fx[1].id });
   }
   useStore.setState(() => ({
     clips,

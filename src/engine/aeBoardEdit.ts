@@ -384,7 +384,7 @@ onTakeAnimEdit((take, anim) => {
   const at = (p: PlanPop) => Math.abs(src.time(p.b0) - anim.start) < 1e-3;
   const pop = song.plan.pops.find(at);
   if (!pop) return;
-  const { id: _i, start: _s, duration: _d, track: _t, group: _g, take: _k, beatTimes: _b, ...edit } = anim;
+  const { id: _i, start: _s, duration: _d, trackId: _t, group: _g, take: _k, beatTimes: _b, ...edit } = anim;
   const put = (list: PlanPop[]) => list.map((p) => (at(p) ? { ...p, edit } : p));
   st.set({ song: { ...song, board: { ...song.board, pops: put(song.board.pops ?? song.plan.pops) }, plan: { ...song.plan, pops: put(song.plan.pops) } } });
 });
@@ -402,7 +402,7 @@ onTakeFxEdit((take, fx) => {
   const rule = target && st.rules[target.lane];
   if (st.lastTake?.id !== take.id || !song?.board || !song.plan || !target || !rule) return;
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
-  const { id: _i, start: _s, duration: _d, track: _t, take: _k, group: _g, locked: _l, link: _n, ...edit } = fx as typeof fx & { group?: string; locked?: boolean; link?: string };
+  const { id: _i, start: _s, duration: _d, trackId: _t, take: _k, group: _g, locked: _l, link: _n, ...edit } = fx as typeof fx & { group?: string; locked?: boolean; link?: string };
   const fxEdit = edit as OverlayFxEdit;
   const lane = song.plan.overlays.filter((o) => o.lane === target.lane);
   const old = song.board.overlays?.find((o) => o.rule === rule.id);

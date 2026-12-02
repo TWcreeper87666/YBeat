@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).window = globalThis;
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 
@@ -39,7 +40,7 @@ async function main() {
   const image = (id: string): Media => ({ id, name: id, kind: 'image', url: '', width: 1920, height: 1080,
     duration: 0, thumb: '', hasAudio: false });
   const song = { mediaId: 'music', a: 0, b: 16 };
-  useStore.setState({ media: [songMedia, image('a'), image('b')], clips: [], audios: [], effects: [],
+  setTrackFixture({ media: [songMedia, image('a'), image('b')], clips: [], audios: [], effects: [],
     tracks: { video: [{}], fx: [{}], audio: [{}] } });
   useAutoEdit.setState({ song, pick: 'all', popOn: false, speedOn: false });
   const source = songSource(useStore.getState(), song);
@@ -74,9 +75,9 @@ async function main() {
     '影片必須足夠覆蓋鏡頭且從零開始');
   // 一版 = 自己的小時間軸；主時間軸上一塊指向它
   useAutoEdit.setState({ takes: [] });
-  putTake(buildTake('old', 'v', { clips: [makeClip({ mediaId: 'a', start: 0, duration: 1, track: 0 })], effects: [],
+  putTake(buildTake('old', 'v', { clips: [makeClip({ mediaId: 'a', start: 0, duration: 1, trackId: 'video-0' })], effects: [],
     audios: [songClip(song, 0, 'old-audio')], anims: [] }, 0));
-  useStore.setState({ clips: [makeClip({ mediaId: '', nest: 'old', start: 10, duration: 1, track: 0 })], audios: [] });
+  setTrackFixture({ clips: [makeClip({ mediaId: '', nest: 'old', start: 10, duration: 1, track: 0 })], audios: [] });
   useAutoEdit.setState({ song: { ...song, board: initial.board, plan: initial.plan }, lastTake: { id: 'old', sig: '' } });
   useAeBoardEdit.setState({ prep: null, view: null, board: null, plan: null });
   refreshBoardView();
@@ -155,9 +156,9 @@ async function main() {
   useAutoEdit.setState({ song: { ...useAutoEdit.getState().song!, board: newBoard } });
   const beatClip = makeClip({ id: 'saved-beat', mediaId: 'a', start: 0, duration: 2,
     remap: { moduleId: 'remap-beat', params: {}, beat: { variant: 'rewindToCut', intensity: .7, beatTimes: [0, .5, 1, 1.5, 2] } } });
-  useStore.setState({ clips: [...useStore.getState().clips, beatClip] });
+  setTrackFixture({ clips: [...useStore.getState().clips, beatClip] });
   const withPins = packProject(useStore.getState());
-  const loadedPins = validateProject(JSON.parse(JSON.stringify({ ...withPins, clips: [beatClip],
+  const loadedPins = validateProject(JSON.parse(JSON.stringify({ ...withPins, clips: [useStore.getState().clips.find((c) => c.id === beatClip.id)!],
     autoEdit: { ...withPins.autoEdit, takes: [], lastTake: null } })));
   assert(JSON.stringify(loadedPins.autoEdit?.song?.board?.locks) === JSON.stringify(newBoard.locks) &&
     JSON.stringify(loadedPins.clips.find((c) => c.id === beatClip.id)?.remap.beat) === JSON.stringify(beatClip.remap.beat),

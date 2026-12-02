@@ -5,7 +5,7 @@ import { audioSignal, fromKey, randomSignal, type AudioSignal } from './audioRea
 import { holdScrub, scrubFrameAt } from './scrubCache';
 import { previewUrl } from './proxy';
 import { ensureReverseFrames, reverseFrameAt } from './reverseCache';
-import { fxLevel, makeClip, type AnimItem, type BlendMode, type TransitionRef, type AudioClip, type AudioDrive, type AudioFrom, type Clip, type FxItem, type Media, type Module, type Tracks } from '../store';
+import { fxLevel, trackIndex, makeClip, type AnimItem, type BlendMode, type TransitionRef, type AudioClip, type AudioDrive, type AudioFrom, type Clip, type FxItem, type Media, type Module, type Tracks } from '../store';
 import { animBeatAtTime, animBeatLen, animLayers, animMaskAt, animMatrix, animSecAt, animTransformAt, layerMaskAt, layerMaskToScreen, type AnimDrawLayer } from './animation';
 import { clipEdit, EDIT_SIZE, editedMatte, editKey, slotEdit, type CutoutEdit } from './cutoutEdit';
 import { traceMatte } from './subjectPop';
@@ -65,7 +65,7 @@ function animClip(item: AnimItem, draw: AnimDrawLayer, media?: Media, frameAspec
   const cropX = crop?.x ?? 0, cropY = crop?.y ?? 0;
   const x = matrix && frameAspect ? draw.x + (matrix[0] * cropX * frameAspect + matrix[2] * cropY) / frameAspect : draw.x + cropX * draw.scaleX;
   const y = matrix && frameAspect ? draw.y + matrix[1] * cropX * frameAspect + matrix[3] * cropY : draw.y + cropY * draw.scaleY;
-  const clip = makeClip({ id: `anim:${item.id}:${s.id}:${draw.id}`, mediaId: s.mediaId!, track: item.track,
+  const clip = makeClip({ id: `anim:${item.id}:${s.id}:${draw.id}`, mediaId: s.mediaId!, trackId: item.trackId,
     start: item.start, duration: item.duration, in: s.sourceTime, rate: 0,
     aiMatte: s.cutout?.mode === 'auto', matteEdit: s.cutout?.edit, blend: draw.layer.blend,
     transform: { x, y,
@@ -833,11 +833,11 @@ export class Renderer {
   private updateChains(ctx: RenderCtx) {
     if (this.chain.clips === ctx.clips) return;
     const root = new Map<string, string>();
-    const byTrack = new Map<number, Clip[]>();
+    const byTrack = new Map<string, Clip[]>();
     for (const c of ctx.clips) {
       if (!c.mediaId || c.text) continue;
-      if (!byTrack.has(c.track)) byTrack.set(c.track, []);
-      byTrack.get(c.track)!.push(c);
+      if (!byTrack.has(c.trackId)) byTrack.set(c.trackId, []);
+      byTrack.get(c.trackId)!.push(c);
     }
     for (const list of byTrack.values()) {
       list.sort((a, b) => a.start - b.start);
@@ -874,7 +874,7 @@ export class Renderer {
       for (let i = 0; i < list.length; i++) {
         for (let j = i + 1; j < list.length; j++) {
           const a = list[i], b = list[j];
-          if (a.c.track === b.c.track) continue;
+          if (a.c.trackId === b.c.trackId) continue;
           if (Math.abs(a.sp - b.sp) > 1e-6 || Math.abs(a.off - b.off) > 1e-3) continue;
           const overlap = Math.min(a.c.start + a.c.duration, b.c.start + b.c.duration) - Math.max(a.c.start, b.c.start);
           if (overlap <= 0) continue;
@@ -1493,8 +1493,8 @@ export class Renderer {
     // 作用中的特效，依所在層（下面有幾條影片軌）分組
     const fxByLevel = new Map<number, FxItem[]>();
     for (const e of ctx.effects) {
-      if (t < e.start || t >= e.start + e.duration || ctx.tracks.fx[e.track]?.hidden) continue;
-      const lv = fxLevel(ctx.tracks, e.track);
+      if (t < e.start || t >= e.start + e.duration || ctx.tracks.fx.find((tr) => tr.id === e.trackId)?.hidden) continue;
+      const lv = fxLevel(ctx.tracks, trackIndex(ctx.tracks, 'fx', e.trackId));
       if (!fxByLevel.has(lv)) fxByLevel.set(lv, []);
       fxByLevel.get(lv)!.push(e);
     }
@@ -1504,11 +1504,11 @@ export class Renderer {
       const idx = cutTracks(fx, ctx.tracks);
       const key = idx.join(',');
       let pts = cutCache.get(key);
-      if (!pts) cutCache.set(key, (pts = cutPoints(ctx.clips, idx)));
+      if (!pts) cutCache.set(key, (pts = cutPoints(ctx.clips, idx, ctx.tracks)));
       return pts;
     };
     const runFx = (lv: number) => {
-      const list = (fxByLevel.get(lv) ?? []).sort((a, b) => a.track - b.track || a.start - b.start);
+      const list = (fxByLevel.get(lv) ?? []).sort((a, b) => trackIndex(ctx.tracks, 'fx', a.trackId) - trackIndex(ctx.tracks, 'fx', b.trackId) || a.start - b.start);
       for (const fx of list) {
         // 觸發：特效內時間從最近一次觸發開始算
         const tr = fx.trigger;
@@ -1583,7 +1583,7 @@ export class Renderer {
         }
       }
       for (const item of ctx.anims) {
-        if (item.track !== ti) continue;
+        if (item.trackId !== ctx.tracks.video[ti]?.id) continue;
         // 整體遮罩：每個圖層先照平常疊好，再依遮罩跟疊之前的畫面混（遮罩外 = 沒疊這個圖層）
         const beat = animBeatAtTime(item, t, animBeatTime(item, this.beatScope));
         const whole = item.mask ? animMaskAt(item, beat) : null;
@@ -1864,7 +1864,7 @@ const ctxCache = { key: [] as unknown[], ctx: null as RenderCtx | null };
  * clips 要是同一條軌道、排序過；回傳新的陣列（有改的片段是複製的，store 裡的不動）
  */
 export function applyTransitionBlocks(clips: Clip[], track: number, blocks: FxItem[], tracks: Tracks): Clip[] {
-  const mine = blocks.filter((b) => !tracks.fx[b.track]?.hidden && cutTracks(b, tracks).includes(track));
+  const mine = blocks.filter((b) => !tracks.fx.find((tr) => tr.id === b.trackId)?.hidden && cutTracks(b, tracks).includes(track));
   if (!mine.length) return clips;
   return clips.map((c, i) => {
     if (i === 0 || c.transitionIn || !adjacent(clips[i - 1], c)) return c;
@@ -1877,7 +1877,7 @@ type CtxInput = { clips: Clip[]; effects: FxItem[]; modules: Module[]; media: Me
 function buildCtx(s: CtxInput, modules = new Map(s.modules.map((m) => [m.id, m])), media = new Map(s.media.map((m) => [m.id, m]))): RenderCtx {
   // 轉場方塊（特效軌上的轉場）：不當特效渲染，而是套到範圍內每個剪接點上
   const blocks = s.effects.filter((e) => modules.get(e.moduleId)?.kind === 'transition');
-  const videoTracks = s.tracks.video.map((_, i) => applyTransitionBlocks(sortClips(s.clips.filter((c) => c.track === i)), i, blocks, s.tracks));
+  const videoTracks = s.tracks.video.map((tr, i) => applyTransitionBlocks(sortClips(s.clips.filter((c) => c.trackId === tr.id)), i, blocks, s.tracks));
   return {
     clips: s.clips,
     audios: s.audios ?? [],

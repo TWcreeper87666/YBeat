@@ -4,7 +4,7 @@ import { useSession } from '../sessionStore';
  * 修改不會馬上執行：先驗證、收集成操作清單，聊天裡按「套用」才一次執行（一步復原）。
  */
 import { $t, displayName } from '../i18n';
-import { defaultTiming, parseKey, remapFor, srcAvail, uid, useStore, type AnimItem, type AudioClip, type Clip, type FxItem, type Module, type ModuleKind, type TrSide } from '../store';
+import { defaultTiming, parseKey, remapFor, srcAvail, trackAt, trackIndex, uid, useStore, type AnimItem, type AudioClip, type Clip, type FxItem, type Module, type ModuleKind, type TrSide } from '../store';
 import { parseParams, parsePointCh, type ParamValue, type ParamValues } from '../engine/params';
 import { newKey, sortKeys, type Keyframe } from '../engine/keyframes';
 import { normalizeHits, type FxTiming } from '../engine/trigger';
@@ -21,6 +21,9 @@ import { beginHistoryTransaction, endHistoryTransaction } from '../engine/histor
 import type { ToolDecl } from './gemini';
 
 type S = ReturnType<typeof useStore.getState>;
+type NumberTrack<T> = Omit<T, 'trackId'> & { track: number };
+type AddItem<T> = T | NumberTrack<T>;
+const trackNumber = (s: S, kind: 'video' | 'fx' | 'audio', id: string) => trackIndex(s.tracks, kind, id);
 
 /** 一次最多回傳幾個項目 / 節拍、一個操作最多幾個目標 */
 const MAX_ITEMS = 300;
@@ -246,7 +249,7 @@ export type Op =
    * 一批新片段 / 特效方塊 / 音樂 / 動畫（自動剪輯）：clip.track、anim.track = 第幾層（0 = 基本層，1 以上疊在上面）。
    * 每層放一條這段時間空著的影片軌（比這段時間有東西的軌道都高，沒有就新增）；effect.track = 第幾層特效，放在影片軌上方空著的特效軌；音樂放第一條空著的音訊軌
    */
-  | { op: 'add_items'; clips: Clip[]; effects: FxItem[]; audios?: AudioClip[]; anims?: AnimItem[] }
+  | { op: 'add_items'; clips: AddItem<Clip>[]; effects: AddItem<FxItem>[]; audios?: AddItem<AudioClip>[]; anims?: AddItem<AnimItem>[] }
   /** 換動畫的圖片（每一項 = 一個圖片位置；media null = 清空；at = 影片用哪一秒那一格） */
   | { op: 'set_anim_slots'; animId: string; items: { slotId: string; mediaId: string | null; at: number }[] };
 
@@ -336,8 +339,8 @@ function targetModule(s: S, t: Target): string | undefined {
 }
 
 /** 剪接點 / 開頭 / 結尾 → 實際的片段與邊（跟 applyTransitions 同一套規則） */
-export function scopeTargets(clips: Clip[], track: number, scope: string): { clipId: string; side: TrSide }[] {
-  const sorted = clips.filter((c) => c.track === track).sort((a, b) => a.start - b.start);
+export function scopeTargets(clips: Clip[], trackId: string, scope: string): { clipId: string; side: TrSide }[] {
+  const sorted = clips.filter((c) => c.trackId === trackId).sort((a, b) => a.start - b.start);
   const adj = (a: Clip | undefined, b: Clip | undefined) => !!a && !!b && Math.abs(a.start + a.duration - b.start) <= 0.01;
   const out: { clipId: string; side: TrSide }[] = [];
   sorted.forEach((c, i) => {
@@ -392,7 +395,7 @@ function propose(name: string, a: Record<string, unknown>, s: S): { p: Proposal;
       at = ids.map((id) => ({ clipId: clipOf(s, id).id, side }));
     } else {
       if (!isNum(a.track) || !s.tracks.video[a.track]) fail('give clipIds, or a video track index with scope');
-      at = scopeTargets(s.clips, a.track as number, String(a.scope ?? 'cuts'));
+      at = scopeTargets(s.clips, trackAt(s.tracks, 'video', a.track as number), String(a.scope ?? 'cuts'));
     }
     if (!m) at = at.filter((x) => { const c = clipOf(s, x.clipId); return !!(x.side === 'out' ? c.transitionOut : c.transitionIn); });
     if (!at.length) fail('no matching clips');
@@ -553,7 +556,7 @@ function propose(name: string, a: Record<string, unknown>, s: S): { p: Proposal;
     const sub = (id: unknown) => {
       const c = clipOf(s, String(id ?? ''));
       if (!c.text) fail(`clip ${c.id} is not a subtitle (text clip)`);
-      if (s.tracks.video[c.track]?.locked) fail(`clip ${c.id} is on a locked track`);
+      if (s.tracks.video.find((t) => t.id === c.trackId)?.locked) fail(`clip ${c.id} is on a locked track`);
       return c;
     };
     const txt = (v: unknown) => (typeof v === 'string' ? v.replace(/\\n/g, '\n').trim() : undefined);
@@ -573,7 +576,7 @@ function propose(name: string, a: Record<string, unknown>, s: S): { p: Proposal;
         const c = clipOf(s, i.clipId);
         const me = span.get(c.id)!;
         for (const o of s.clips) {
-          if (o.id === c.id || o.track !== c.track) continue;
+          if (o.id === c.id || o.trackId !== c.trackId) continue;
           const os = span.get(o.id) ?? { st: o.start, en: o.start + o.duration };
           if (me.st < os.en - 1e-4 && os.st < me.en - 1e-4) fail(`subtitle ${c.id} would overlap clip ${o.id} on the same track`);
         }
@@ -630,9 +633,9 @@ function readTimeline(s: S, a: Record<string, unknown>) {
   const media = new Map(s.media.map((m) => [m.id, m]));
   const pv = (p: ParamValues) => (withP && Object.keys(p).length ? { params: p } : {});
   const tr = (t: Clip['transitionIn']) => t && { module: t.moduleId, duration: r3(t.duration), ...pv(t.params) };
-  const clips = s.clips.filter((c) => inRange(c.start, c.duration, from, to)).sort((x, y) => x.track - y.track || x.start - y.start);
-  const effects = s.effects.filter((e) => inRange(e.start, e.duration, from, to)).sort((x, y) => x.track - y.track || x.start - y.start);
-  const audios = s.audios.filter((c) => inRange(c.start, c.duration, from, to)).sort((x, y) => x.track - y.track || x.start - y.start);
+  const clips = s.clips.filter((c) => inRange(c.start, c.duration, from, to)).sort((x, y) => trackNumber(s, 'video', x.trackId) - trackNumber(s, 'video', y.trackId) || x.start - y.start);
+  const effects = s.effects.filter((e) => inRange(e.start, e.duration, from, to)).sort((x, y) => trackNumber(s, 'fx', x.trackId) - trackNumber(s, 'fx', y.trackId) || x.start - y.start);
+  const audios = s.audios.filter((c) => inRange(c.start, c.duration, from, to)).sort((x, y) => trackNumber(s, 'audio', x.trackId) - trackNumber(s, 'audio', y.trackId) || x.start - y.start);
   const anims = s.anims.filter((x) => inRange(x.start, x.duration, from, to)).sort((x, y) => x.start - y.start);
   const end = Math.max(0, ...[...s.clips, ...s.effects, ...s.audios].map((x) => x.start + x.duration));
   const cut = <T,>(l: T[]) => l.slice(0, MAX_ITEMS);
@@ -647,7 +650,7 @@ function readTimeline(s: S, a: Record<string, unknown>) {
         ? { module: c.remap.moduleId, ...pv(c.remap.params), ...(c.remap.beat ? { variant: c.remap.beat.variant, intensity: c.remap.beat.intensity, beats: c.remap.beat.beatTimes.length - 1 } : {}) } : undefined;
       const fx = (c.effects ?? []).filter((f) => !f.base).map((f) => ({ id: f.id, module: f.moduleId, ...pv(f.params) }));
       return {
-        id: c.id, track: c.track, start: r3(c.start), end: r3(c.start + c.duration),
+        id: c.id, track: trackNumber(s, 'video', c.trackId), start: r3(c.start), end: r3(c.start + c.duration),
         name: c.name ?? (c.text ? c.text.text.slice(0, 40) : m?.name),
         type: c.text ? 'text' : m?.kind ?? 'missing',
         ...(c.transitionIn ? { transitionIn: tr(c.transitionIn) } : {}),
@@ -657,15 +660,15 @@ function readTimeline(s: S, a: Record<string, unknown>) {
       };
     }),
     effects: cut(effects).map((e) => ({
-      id: e.id, track: e.track, start: r3(e.start), end: r3(e.start + e.duration), module: e.moduleId,
+      id: e.id, track: trackNumber(s, 'fx', e.trackId), start: r3(e.start), end: r3(e.start + e.duration), module: e.moduleId,
       ...(e.trigger ? { trigger: (e.trigger.kind === 'beat' ? `every ${e.trigger.every} beat` : e.trigger.kind === 'hits' ? `manual, ${e.trigger.hits.length} hits` : 'cut') + (e.trigger.chance !== undefined && e.trigger.chance < 1 ? ` (${Math.round(e.trigger.chance * 100)}%)` : '') } : {}),
       ...(e.stack?.length ? { stacked: e.stack.map((f) => f.moduleId) } : {}),
       ...pv(e.params),
     })),
-    audios: cut(audios).map((c) => ({ id: c.id, track: c.track, start: r3(c.start), end: r3(c.start + c.duration), name: c.name ?? media.get(c.mediaId)?.name })),
+    audios: cut(audios).map((c) => ({ id: c.id, track: trackNumber(s, 'audio', c.trackId), start: r3(c.start), end: r3(c.start + c.duration), name: c.name ?? media.get(c.mediaId)?.name })),
     // 動畫：多張圖組成的現成動畫（主體跳出）；圖片用 set_anim_slots 換
     ...(anims.length ? { animations: cut(anims).map((x) => ({
-      id: x.id, track: x.track, start: r3(x.start), end: r3(x.start + x.duration), template: x.presetId, ...(x.name ? { name: x.name } : {}), ...(x.locked ? { locked: true } : {}),
+      id: x.id, track: trackNumber(s, 'video', x.trackId), start: r3(x.start), end: r3(x.start + x.duration), template: x.presetId, ...(x.name ? { name: x.name } : {}), ...(x.locked ? { locked: true } : {}),
       slots: x.slots.filter((sl) => sl.role !== 'other').map((sl) => ({ id: sl.id, role: sl.role, media: sl.mediaId, ...(sl.mediaId ? { name: media.get(sl.mediaId)?.name, at_sec: r3(sl.sourceTime) } : {}) })),
     })) } : {}),
     ...(clips.length > MAX_ITEMS || effects.length > MAX_ITEMS || audios.length > MAX_ITEMS ? { note: `truncated to ${MAX_ITEMS} per list; use from/to` } : {}),
@@ -697,7 +700,7 @@ function readSubtitles(s: S, a: Record<string, unknown>) {
   const list = captionList(s.clips, s.tracks).filter((c) => inRange(c.start, c.duration, from, to));
   return {
     count: list.length,
-    subtitles: list.slice(0, MAX_ITEMS).map((c) => ({ id: c.id, track: c.track, start: r3(c.start), end: r3(c.start + c.duration), text: c.text!.text })),
+    subtitles: list.slice(0, MAX_ITEMS).map((c) => ({ id: c.id, track: trackNumber(s, 'video', c.trackId), start: r3(c.start), end: r3(c.start + c.duration), text: c.text!.text })),
     ...(list.length > MAX_ITEMS ? { note: `truncated to ${MAX_ITEMS}; use from/to` } : {}),
   };
 }
@@ -811,7 +814,7 @@ export function projectSnapshot(s: S = useStore.getState()): string {
     L.push('subtitles (id track start-end text):');
     for (const c of subs.slice(0, SNAP_SUBS)) {
       const x = c.text!.text.replace(/\n/g, '\\n');
-      L.push(`${c.id} v${c.track} ${r3(c.start)}-${r3(c.start + c.duration)} "${x.length > SUB_CHARS ? x.slice(0, SUB_CHARS) + '…' : x}"`);
+      L.push(`${c.id} v${trackNumber(s, 'video', c.trackId)} ${r3(c.start)}-${r3(c.start + c.duration)} "${x.length > SUB_CHARS ? x.slice(0, SUB_CHARS) + '…' : x}"`);
     }
     if (subs.length > SNAP_SUBS || subs.some((c) => c.text!.text.length > SUB_CHARS)) L.push(`… ${subs.length} subtitles in total, long ones cut; use get_subtitles for full text`);
   }
@@ -852,7 +855,7 @@ export function runProjectTool(name: string, args: Record<string, unknown>, prop
 function freeFxTrack(start: number, dur: number, prefer?: number): number {
   const s = useStore.getState();
   const spans = spansOf(s);
-  const free = (i: number) => !s.tracks.fx[i]?.locked && Math.abs(fitStart(spans, laneOf('effect', i), start, dur) - start) < 1e-6;
+  const free = (i: number) => !s.tracks.fx[i]?.locked && Math.abs(fitStart(spans, laneOf('effect', trackAt(s.tracks, 'fx', i)), start, dur) - start) < 1e-6;
   if (prefer != null && free(prefer)) return prefer;
   for (let i = 0; i < s.tracks.fx.length; i++) if (free(i)) return i;
   s.addTrack('fx');
@@ -895,15 +898,21 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
       const all = [...clips, ...effects, ...audios, ...anims];
       const t0 = Math.min(...all.map((x) => x.start)), t1 = Math.max(...all.map((x) => x.start + x.duration));
       // 差不到 1 毫秒不算重疊（接在時間軸最後面時，開頭對齊格線會比最後一個片段的結尾早一點點）
-      const busy = (items: { track: number; start: number; duration: number }[], i: number) => items.some((x) => x.track === i && x.start < t1 - 1e-3 && x.start + x.duration > t0 + 1e-3);
+      const busy = (items: { trackId: string; start: number; duration: number }[], kind: 'video' | 'fx' | 'audio', i: number) => items.some((x) => x.trackId === trackAt(s.tracks, kind, i) && x.start < t1 - 1e-3 && x.start + x.duration > t0 + 1e-3);
       // 影片軌：每一層一條；用比這段時間有東西的軌道都高的空軌（層的上下順序不變），不夠再新增
       let s = useStore.getState();
-      const layerOf = (c: { track: number }) => Math.max(0, Math.round(c.track));
+      const videoLayers = new Map<string, number>();
+      const layerOf = (c: { track?: number; trackId?: string }) => {
+        if (typeof c.track === 'number') return Math.max(0, Math.round(c.track));
+        const id = c.trackId ?? '';
+        if (!videoLayers.has(id)) videoLayers.set(id, videoLayers.size);
+        return videoLayers.get(id)!;
+      };
       const layers = clips.length || anims.length ? Math.max(...[...clips, ...anims].map(layerOf)) + 1 : 0;
       const vts: number[] = [];
       if (layers) {
         let floor = -1;
-        s.tracks.video.forEach((t, i) => { if (t.locked || busy(s.clips, i) || busy(s.anims, i)) floor = i; });
+        s.tracks.video.forEach((t, i) => { if (t.locked || busy(s.clips, 'video', i) || busy(s.anims, 'video', i)) floor = i; });
         for (let i = floor + 1; i < s.tracks.video.length && vts.length < layers; i++) vts.push(i);
         while (vts.length < layers) {
           st.addTrack('video', useStore.getState().tracks.video.length);
@@ -914,11 +923,18 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
       // 特效軌：effect.track = 第幾層（每層一條，層號小的先套用），放在所有影片軌上方；這段時間空著的先用
       const fts: number[] = [];
       // 層號可能跳號（0、2）：照順序對到連續的特效軌
-      const layerIdx = [...new Set(effects.map((e) => Math.max(0, Math.round(e.track))))].sort((a, b) => a - b);
+      const fxLayers = new Map<string, number>();
+      const effectLayer = (e: { track?: number; trackId?: string }) => {
+        if (typeof e.track === 'number') return Math.max(0, Math.round(e.track));
+        const id = e.trackId ?? '';
+        if (!fxLayers.has(id)) fxLayers.set(id, fxLayers.size);
+        return fxLayers.get(id)!;
+      };
+      const layerIdx = [...new Set(effects.map(effectLayer))].sort((a, b) => a - b);
       if (effects.length) {
         const top = s.tracks.video.length;
         s.tracks.fx.forEach((t, i) => {
-          if (fts.length < layerIdx.length && !t.locked && fxLevel(s.tracks, i) >= top && !busy(s.effects, i)) fts.push(i);
+          if (fts.length < layerIdx.length && !t.locked && fxLevel(s.tracks, i) >= top && !busy(s.effects, 'fx', i)) fts.push(i);
         });
         while (fts.length < layerIdx.length) {
           st.addTrack('fx', useStore.getState().tracks.fx.length, top);
@@ -929,17 +945,17 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
       s = useStore.getState();
       let at = -1;
       if (audios.length) {
-        at = s.tracks.audio.findIndex((t, i) => !t.locked && !busy(s.audios, i));
+        at = s.tracks.audio.findIndex((t, i) => !t.locked && !busy(s.audios, 'audio', i));
         if (at < 0) {
           st.addTrack('audio');
           at = useStore.getState().tracks.audio.length - 1;
         }
       }
       useStore.setState((x) => ({
-        clips: [...x.clips, ...clips.map((c) => ({ ...c, track: vts[layerOf(c)] }))],
-        effects: [...x.effects, ...effects.map((e) => ({ ...e, track: fts[layerIdx.indexOf(Math.max(0, Math.round(e.track)))] }))],
-        ...(audios.length ? { audios: [...x.audios, ...audios.map((a) => ({ ...a, track: at }))] } : {}),
-        ...(anims.length ? { anims: [...x.anims, ...anims.map((a) => ({ ...a, track: vts[layerOf(a)] }))] } : {}),
+        clips: [...x.clips, ...clips.map((item) => { const i = layerOf(item); const { track: _track, trackId: _id, ...c } = item as Clip & { track?: number }; return { ...c, trackId: trackAt(x.tracks, 'video', vts[i]) }; })],
+        effects: [...x.effects, ...effects.map((item) => { const i = effectLayer(item); const { track: _track, trackId: _id, ...e } = item as FxItem & { track?: number }; return { ...e, trackId: trackAt(x.tracks, 'fx', fts[layerIdx.indexOf(i)]) }; })],
+        ...(audios.length ? { audios: [...x.audios, ...audios.map((item) => { const { track: _track, trackId: _id, ...a } = item as AudioClip & { track?: number }; return { ...a, trackId: trackAt(x.tracks, 'audio', at) }; })] } : {}),
+        ...(anims.length ? { anims: [...x.anims, ...anims.map((item) => { const i = layerOf(item); const { track: _track, trackId: _id, ...a } = item as AnimItem & { track?: number }; return { ...a, trackId: trackAt(x.tracks, 'video', vts[i]) }; })] } : {}),
       }));
       return clips.length + effects.length + audios.length + anims.length;
     }
@@ -949,7 +965,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
       for (const b of op.blocks) {
         const track = freeFxTrack(b.start, b.duration, op.track);
         const fx: FxItem = {
-          id: uid(), moduleId: op.moduleId, params: { ...op.params }, start: b.start, duration: b.duration, track,
+          id: uid(), moduleId: op.moduleId, params: { ...op.params }, start: b.start, duration: b.duration, trackId: trackAt(useStore.getState().tracks, 'fx', track),
           ...(op.trigger ? { trigger: op.trigger } : {}),
           ...(isTr ? { trDur: transDur() } : {}),
         };
@@ -1114,7 +1130,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
         // 跟字幕清單的「分割」一樣用 splitAtTimes（轉場、關鍵影格、片段特效都會照規則分）
         useStore.setState({ selection: { type: 'clip', id: c.id }, selected: [`clip:${c.id}`] });
         useStore.getState().splitAtTimes(times);
-        const pieces = useStore.getState().clips.filter((x) => x.track === c.track && x.text && x.start >= c.start - 1e-4 && x.start < end - 1e-4).sort((p, q) => p.start - q.start);
+        const pieces = useStore.getState().clips.filter((x) => x.trackId === c.trackId && x.text && x.start >= c.start - 1e-4 && x.start < end - 1e-4).sort((p, q) => p.start - q.start);
         if (pieces.length !== i.parts.length) continue;
         const text = new Map(pieces.map((x, k) => [x.id, i.parts[k]]));
         useStore.setState((s) => ({ clips: s.clips.map((x) => (text.has(x.id) ? { ...x, text: { ...x.text!, text: text.get(x.id)! } } : x)) }));
@@ -1125,7 +1141,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
       const src = op.items.map((i) => ({ i, c: useStore.getState().clips.find((x) => x.id === i.clipId) })).filter((x): x is { i: typeof x.i; c: Clip } => !!x.c?.text);
       if (!src.length) return 0;
       // 新軌道放在來源字幕最上面那條軌的正上方
-      const at = Math.max(...src.map((x) => x.c.track)) + 1;
+      const at = Math.max(...src.map((x) => trackNumber(useStore.getState(), 'video', x.c.trackId))) + 1;
       useStore.getState().addTrack('video', at);
       const fh = useStore.getState().format.h || 1080;
       const copies: Clip[] = src.map(({ i, c: old }) => {
@@ -1135,7 +1151,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
         return {
           ...structuredClone(c),
           id: uid(),
-          track: at,
+          trackId: trackAt(useStore.getState().tracks, 'video', at),
           name: undefined,
           text: { ...c.text!, text: i.text },
           // 畫面上放在原字幕上方，不會疊在一起

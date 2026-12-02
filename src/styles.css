@@ -1404,8 +1404,18 @@ body.rotating, body.rotating * { cursor: var(--cursor-rotate) !important; }
 .aeb-row { position: relative; overflow: hidden; width: 100%; height: 100%; border-bottom: 1px solid var(--line); background: var(--panel); }
 .aeb-sections { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; pointer-events: none; }
 .aeb-sections > div { position: absolute; height: 100%; pointer-events: auto; }
-.aeb-cut { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: var(--panel); border: 2px solid var(--cut-color, var(--text)); transform: rotate(45deg); cursor: ew-resize; z-index: 2; }
-.aeb-cut.pin { background: var(--cut-color, var(--text)); }
+.aeb-cut { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: var(--panel); border: 2px dashed var(--muted); transform: rotate(45deg); cursor: pointer; z-index: 2; }
+.aeb-cut.pin { border-style: solid; border-color: var(--text); }
+/* 有轉場的切點：填轉場的顏色；硬切 = 空心 */
+.aeb-cut.has-tr { background: #ffb02e; border-color: #ffb02e; }
+/* 自動 / 指定統一：自動 = 虛線外框、淡一點；指定 = 實線外框 + 圖釘（各列方塊、鏡頭、切點都一樣） */
+.aeb-block:not(.zone):not(.pin), .aeb-shot:not(.pin) { border-style: dashed; }
+.aeb-block:not(.zone):not(.pin):not(.on) > span, .aeb-shot:not(.pin):not(.on) .aeb-shot-name { opacity: .8; }
+.aeb-cut:not(.pin) { opacity: .75; }
+/* 鎖住的列：跟主時間軸鎖住的軌道一樣變暗 */
+.tlf-row.locked .tlf-cell { background: var(--sunken); }
+.tlf-row.locked .aeb-block, .tlf-row.locked .aeb-shot, .tlf-row.locked .aeb-cut { filter: brightness(.55); }
+:root[data-theme="light"] .tlf-row.locked .aeb-block, :root[data-theme="light"] .tlf-row.locked .aeb-shot, :root[data-theme="light"] .tlf-row.locked .aeb-cut { filter: none; opacity: .55; }
 .aeb-cut.on { outline: 2px solid var(--sel-outline); outline-offset: 2px; }
 .aeb-cut svg { position: absolute; top: 0; left: 1px; }
 .aeb-shots { display: block; }

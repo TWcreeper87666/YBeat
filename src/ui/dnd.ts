@@ -6,7 +6,7 @@ import { stopLibraryPreview } from './SourcePanel';
 import { openLeadDialog } from './LeadDialog';
 import { $t, displayName } from '../i18n';
 import type React from 'react';
-import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
+import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, trackAt, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
 import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
 import { showPendingPlacement } from './Timeline';
 import { parseDuration } from '../engine/params';
@@ -197,7 +197,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     if (!clip) return null;
     if (payload.moduleKind === 'transition') {
       // 放在片段後段、而且後面沒有緊貼的片段 → 轉出（轉到透明）；其他 → 進場（前面沒片段就從透明轉入）
-      const next = s.clips.find((c) => c.track === clip.track && c.id !== clip.id && Math.abs(clip.start + clip.duration - c.start) < 0.01);
+      const next = s.clips.find((c) => c.trackId === clip.trackId && c.id !== clip.id && Math.abs(clip.start + clip.duration - c.start) < 0.01);
       const r = clipEl!.getBoundingClientRect();
       if (!next && (x - r.left) / r.width > 0.6) return { kind: 'clip', clipId: clip.id, action: 'transitionOut', valid: true };
       return { kind: 'clip', clipId: clip.id, action: 'transition', valid: true };
@@ -219,7 +219,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   // 按住 Alt：圖片 / 影片 / 色板拖到影片或圖片片段上 → 直接取代那個片段的素材（文字片段、音訊素材不算）
   if (alt && clip && !clip.text && (payload.kind === 'media' || payload.kind === 'color')) {
     const nm = payload.kind === 'media' ? s.media.find((x) => x.id === payload.id) : undefined;
-    if (payload.kind === 'color' || (mediaUsable(nm) && nm.kind !== 'audio')) return { kind: 'clip', clipId: clip.id, action: 'replace', valid: !s.tracks.video[clip.track]?.locked };
+    if (payload.kind === 'color' || (mediaUsable(nm) && nm.kind !== 'audio')) return { kind: 'clip', clipId: clip.id, action: 'replace', valid: !s.tracks.video.find((t) => t.id === clip.trackId)?.locked };
   }
 
   return laneTarget();
@@ -233,6 +233,8 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const lane = laneEl.dataset.laneKind as TrackKind;
   const idx = Number(laneEl.dataset.laneIdx);
   if (s.tracks[lane][idx]?.locked) return null;
+  // 方塊的 lane key 用軌道 id（laneOf）
+  const tid = trackAt(s.tracks, lane, idx);
   const info = laneDuration(payload);
   if (!info || !info.accepts(lane)) return null;
 
@@ -257,14 +259,14 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   }
   // 素材 / 色板：放在游標位置；跟其他片段重疊時，放開後再選覆蓋、取代、插入…
   if (payload.kind === 'media' || payload.kind === 'color') {
-    const lk = `${lane}:${idx}`;
+    const lk = `${lane}:${tid}`;
     const spans = spansOf(s).filter((o) => o.lane === lk);
     const hits = spans.filter((o) => time < o.start + o.duration - 1e-4 && o.start < time + info.dur - 1e-4);
     if (!hits.length) return { kind: 'lane', lane, idx, time, duration: info.dur, label: info.label };
     const nm = payload.kind === 'media' ? s.media.find((m) => m.id === payload.id) : undefined;
     let replaceId: string | undefined;
     if (lane === 'video' && nm?.kind !== 'audio') {
-      const cands = s.clips.filter((c) => c.track === idx && !c.text && time < c.start + c.duration - 1e-4 && c.start < time + info.dur - 1e-4);
+      const cands = s.clips.filter((c) => c.trackId === tid && !c.text && time < c.start + c.duration - 1e-4 && c.start < time + info.dur - 1e-4);
       const overlapLen = (c: Clip) => Math.min(c.start + c.duration, time + info.dur) - Math.max(c.start, time);
       replaceId = (clip && cands.includes(clip) ? clip : cands.sort((a, b) => overlapLen(b) - overlapLen(a))[0])?.id;
     }
@@ -275,12 +277,12 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   }
   // 特效 / 轉場方塊：放在游標位置；跟其他方塊重疊時，放開後再選覆蓋、插入…（游標下的方塊可以取代）
   if (payload.kind === 'module' && lane === 'fx') {
-    const lk = `${lane}:${idx}`;
+    const lk = `${lane}:${tid}`;
     const spans = spansOf(s).filter((o) => o.lane === lk);
     const hits = spans.filter((o) => time < o.start + o.duration - 1e-4 && o.start < time + info.dur - 1e-4);
     if (!hits.length) return { kind: 'lane', lane, idx, time, duration: info.dur, label: info.label };
     const tr = payload.moduleKind === 'transition';
-    const replaceId = fxUnder && fxUnder.track === idx && isTrBlock(fxUnder) === tr ? fxUnder.id : undefined;
+    const replaceId = fxUnder && fxUnder.trackId === tid && isTrBlock(fxUnder) === tr ? fxUnder.id : undefined;
     let gap = Infinity;
     for (const o of spans) if (o.start + o.duration > time + 1e-4) gap = Math.min(gap, Math.max(0, o.start - time));
     const fit = gap >= 0.05 && gap < info.dur - 1e-4 ? { duration: gap, speed: false } : null;
@@ -295,7 +297,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   }
   // 同一軌不能重疊：放到最近的空位；圖片 / 色板 / 文字放進空隙時縮短到剛好填滿
   const flexible = payload.kind === 'text';
-  const fit = flexible ? fitInGap(spansOf(s), `${lane}:${idx}`, time, info.dur) : { start: fitStart(spansOf(s), `${lane}:${idx}`, time, info.dur), duration: info.dur };
+  const fit = flexible ? fitInGap(spansOf(s), `${lane}:${tid}`, time, info.dur) : { start: fitStart(spansOf(s), `${lane}:${tid}`, time, info.dur), duration: info.dur };
   return { kind: 'lane', lane, idx, time: fit.start, duration: fit.duration, label: info.label };
   }
 }

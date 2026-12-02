@@ -9,7 +9,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { flushSync } from 'react-dom';
 import { axisAligned, gridSnapLines, rotatedHalf, snapMoveAxis, snapScaleAxis } from '../engine/snap';
-import { makeClip, makeTextClip, projectDuration, remapFor, srcAvail, useStore, type Clip, type FxItem, type Media } from '../store';
+import { makeClip, makeTextClip, projectDuration, remapFor, srcAvail, trackIndex, useStore, type Clip, type FxItem, type Media } from '../store';
 import { fxCombo, stillDur, usePrefs } from '../prefs';
 import { getRenderer, Renderer, computeFrame, makeCtx, setRenderer, takeCtx } from '../engine/renderer';
 import { clipSource, setRemapErrorReporter } from '../engine/remap';
@@ -175,10 +175,11 @@ export function Preview() {
         const fxSel = usePreviewFx.getState().fx;
         const combo = fxSel && !useSession.getState().playing ? fxCombo(fxSel.moduleId) : undefined;
         if (combo && fxSel) {
-          if (trialCombo?.key !== combo) trialCombo = { key: combo, item: { ...structuredClone(combo.fx), id: 'trial-combo', start: 0, track: 0 } };
-          const it = trialCombo.item;
+          if (trialCombo?.key !== combo) trialCombo = { key: combo, item: { ...structuredClone(combo.fx), id: 'trial-combo', start: 0, trackId: 'trial-combo' } };
+          const it = trialCombo!.item;
           const el = ((now - fxSel.t0) / 1000) % (it.duration + 0.6);
-          ctx = { ...ctx, effects: [...ctx.effects, { ...it, track: ctx.tracks.fx.length, start: ft - Math.min(el, it.duration - 1e-3) }] };
+          // 試看的組合放在最上面一條暫時的特效軌
+          ctx = { ...ctx, tracks: { ...ctx.tracks, fx: [...ctx.tracks.fx, { id: 'trial-combo' }] }, effects: [...ctx.effects, { ...it, trackId: 'trial-combo', start: ft - Math.min(el, it.duration - 1e-3) }] };
         } else trialCombo = null;
         // 素材庫點選的特效 / 轉場：循環預覽
         let extra;
@@ -192,7 +193,7 @@ export function Preview() {
           : m.kind === 'transition'
             ? sample
               ? trialTransitionAt(ctx, sample.cut, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1)
-              : trialTransitionAt(ctx, t, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1, st.activeTrack?.kind === 'video' ? st.activeTrack.idx : undefined)
+              : trialTransitionAt(ctx, t, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1, st.activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', st.activeTrack.id) : undefined)
             : m.kind === 'remap'
               ? trialRemap(st, ctx, m.id, t)
               : null;
@@ -409,7 +410,7 @@ function SubjectOverlay({ W, H }: { W: number; H: number }) {
   const modules = new Map(modulesList.map((m) => [m.id, m]));
   const c = clips.find((x) => x.id === sel.id);
   const m = c && media.get(c.mediaId);
-  if (!c || !m || !tracking(c) || c.text || m.missing || (m.kind !== 'video' && m.kind !== 'image') || tracks.video[c.track]?.hidden || time < c.start || time >= c.start + c.duration) return null;
+  if (!c || !m || !tracking(c) || c.text || m.missing || (m.kind !== 'video' && m.kind !== 'image') || tracks.video.find((t) => t.id === c.trackId)?.hidden || time < c.start || time >= c.start + c.duration) return null;
   requestSubject(c, m, modules);
   const s = c.subject!;
   const key = s.kind === 'box' ? trackKey(m.id, s.anchors) : m.id;
@@ -692,7 +693,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
   useMatte((m) => m.ver);
   const layerBoxes = anim ? animLayerBoxes(anim, time, W, H) : [];
   const animMedia = { width: W || 1, height: H || 1 } as Media;
-  const animBoxClip = anim ? makeClip({ id: anim.id, mediaId: '', track: anim.track, start: anim.start,
+  const animBoxClip = anim ? makeClip({ id: anim.id, mediaId: '', trackId: anim.trackId, start: anim.start,
     duration: anim.duration, in: 0, fit: 'contain', scaleUnlinked: true,
     transform: animTransformAt(anim, animBeatAt(anim, Math.max(0, time - anim.start))) }) : null;
   const local = clip ? time - clip.start : -1;

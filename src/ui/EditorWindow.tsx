@@ -74,7 +74,7 @@ function scopeOf(s: ScopeState): { a: number; b: number } | null {
     const { clipId, side } = parseTrSel(sel.id);
     const c = s.clips.find((x) => x.id === clipId);
     if (!c) return null;
-    const sorted = sortClips(s.clips.filter((x) => x.track === c.track));
+    const sorted = sortClips(s.clips.filter((x) => x.trackId === c.trackId));
     const i = sorted.findIndex((x) => x.id === c.id);
     const w = transitionWindow(sorted[i - 1], c, side, sorted[i + 1]);
     return w ? { a: w.t0, b: w.t0 + w.d } : null;

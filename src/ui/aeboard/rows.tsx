@@ -21,7 +21,7 @@ import { SPEED_NAMES, SPEED_VARIANTS } from '../../engine/speedRamp';
 import { overlaysForLane } from './trackLayout';
 import { applySettings, applyZones, cutsLocked, editBoard, moveBoardCut, rowLocked, snapBeat, useAeBoardEdit, type BoardSelection, type BoardView } from '../../engine/aeBoardEdit';
 import { beginHistoryTransaction, endHistoryTransaction } from '../../engine/history';
-import { openMenu, useDrag, useLayout } from '../uiStore';
+import { openMenu, toast, useDrag, useLayout } from '../uiStore';
 import { beatSeconds, beatTimelineTime, pixelBeat, secondsBeat, timelineTimeBeat } from './beatView';
 import { ClipBars } from '../clipBars';
 import { carve, clearOverlayEdit, newTrSpan, placeTrBlock, rerollTrBlock, setBoardPops, setLaneSpans, setTrSpans, trBlocks } from './focus';
@@ -67,7 +67,7 @@ export function BoardRows(p: RowProps) {
   const take = useAutoEdit((s) => s.lastTake);
   useAutoEdit((s) => s.takes); // 鎖住 / 解鎖只改 takes：要跟著重畫
   // 鎖住的鏡頭不在 plan 裡（重排時原封不動放回去）：照那一版的片段畫在鏡頭列
-  const lockedShots = source ? (takeById(take?.id)?.clips ?? []).filter((c) => c.locked && c.track === 0).map((c) => ({
+  const lockedShots = source ? (takeById(take?.id)?.clips ?? []).filter((c) => c.locked && c.trackId === takeById(take?.id)?.tracks.video[0]?.id).map((c) => ({
     clip: c, b0: secondsBeat(source, c.start), b1: secondsBeat(source, c.start + c.duration) }))
     .filter((l) => !plan.shots.some((shot) => Math.abs(shot.b0 - l.b0) < 1e-3)) : [];
   const shaped = data.music ? shapeMusic(data.music, shape).energy : [];
@@ -373,26 +373,6 @@ export function BoardRows(p: RowProps) {
           <span className="aeb-edge end" onPointerDown={(e) => zoneEdge(e, z.id, 1)} /></div>;
       })}
     </div>
-    <div className="aeb-row aeb-cuts" onDoubleClick={(e) => {
-      if (cutsLocked(board)) return;
-      if ((e.target as HTMLElement).closest('.aeb-cut')) return;
-      const b = snapBeat(at(e.clientX, e.currentTarget), n, p.snap, !snapActive());
-      if (board.cuts.every((c) => Math.abs(c.b - b) >= .125)) {
-        void editBoard({ ...board, cuts: [...board.cuts, { b, pin: true as const }].sort((a, z) => a.b - z.b) });
-      }
-    }}>
-      {board.cuts.filter((c) => visible(c.b)).map((c) => <div key={c.b}
-        className={`aeb-cut ${c.pin ? 'pin' : ''} ${selection?.kind === 'cut' && selection.beats.includes(c.b) ? 'on' : ''}`}
-        style={{ left: x(drag?.from === c.b ? drag.to : c.b), '--cut-color': plan.shots.find((s) => s.b0 === c.b)?.transition ? 'var(--tr)' : 'var(--text)' } as React.CSSProperties} onPointerDown={(e) => cutDown(e, c.b)}
-        onContextMenu={(e) => {
-          e.preventDefault(); p.select({ kind: 'cut', beats: [c.b] });
-          openMenu(e.clientX, e.clientY, [
-            { label: $t('指定'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { ...v, pin: true } : v) }) },
-            { label: $t('改回自動'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { b: v.b } : v) }) },
-            { label: $t('刪除'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.filter((v) => v.b !== c.b), tr: board.tr?.filter((v) => v.b !== c.b), speeds: board.speeds?.filter((v) => v.b0 !== c.b) }) },
-          ]);
-        }}>{c.pin && <Pin size={9} />}</div>)}
-    </div>
     <div className="aeb-row aeb-tr"
       onDoubleClick={(e) => {
         if (locked('tr')) return;
@@ -418,7 +398,7 @@ export function BoardRows(p: RowProps) {
         const s0 = d?.b0 ?? t.b0, s1 = d?.b1 ?? t.b1;
         const cuts = plan.shots.filter((v) => v.transition && v.b0 > 0 && v.b0 >= s0 && v.b0 < s1);
         const look = dragLook(key, 'tr:', s0, s1);
-        return <div key={key} className={`aeb-block tr ${t.auto ? 'auto' : ''} ${look.cls} ${selection?.kind === 'tr' && selection.beats[0] === t.b0 ? 'on' : ''}`}
+        return <div key={key} className={`aeb-block tr ${t.auto ? '' : 'pin'} ${look.cls} ${selection?.kind === 'tr' && selection.beats[0] === t.b0 ? 'on' : ''}`}
           style={{ ...box(s0, s1), ...look.style }} data-narrow={narrow(d?.b0 ?? t.b0, d?.b1 ?? t.b1) || undefined}
           onPointerDown={(e) => { grab(e, { kind: 'tr', beats: [t.b0] }, t.b0, t.b1); dragBlock(e, key, t.b0, t.b1, 'move', lo, hi, commit, edges); }}
           onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'tr', beats: [t.b0] }); openMenu(e.clientX, e.clientY, [
@@ -431,6 +411,26 @@ export function BoardRows(p: RowProps) {
           <span>{label}{t.ids.length && (t.rate ?? 1) < 1 ? ` · ${Math.round((t.rate ?? 1) * 100)}%` : ''}</span>
           <span className="aeb-edge end" onPointerDown={(e) => dragBlock(e, key, t.b0, t.b1, 'r', lo, hi, commit, edges)} /></div>;
       })}
+    </div>
+    <div className="aeb-row aeb-cuts" onDoubleClick={(e) => {
+      if (cutsLocked(board)) return;
+      if ((e.target as HTMLElement).closest('.aeb-cut')) return;
+      const b = snapBeat(at(e.clientX, e.currentTarget), n, p.snap, !snapActive());
+      if (board.cuts.every((c) => Math.abs(c.b - b) >= .125)) {
+        void editBoard({ ...board, cuts: [...board.cuts, { b, pin: true as const }].sort((a, z) => a.b - z.b) });
+      }
+    }}>
+      {board.cuts.filter((c) => visible(c.b)).map((c) => <div key={c.b}
+        className={`aeb-cut ${c.pin || board.tr?.some((v) => Math.abs(v.b - c.b) < 1e-6) ? 'pin' : ''} ${plan.shots.find((s) => s.b0 === c.b)?.transition ? 'has-tr' : ''} ${selection?.kind === 'cut' && selection.beats.includes(c.b) ? 'on' : ''}`}
+        style={{ left: x(drag?.from === c.b ? drag.to : c.b) } as React.CSSProperties} onPointerDown={(e) => cutDown(e, c.b)}
+        onContextMenu={(e) => {
+          e.preventDefault(); p.select({ kind: 'cut', beats: [c.b] });
+          openMenu(e.clientX, e.clientY, [
+            { label: $t('指定'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { ...v, pin: true } : v) }) },
+            { label: $t('改回自動'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.map((v) => v.b === c.b ? { b: v.b } : v) }) },
+            { label: $t('刪除'), disabled: cutsLocked(board), action: () => void editBoard({ ...board, cuts: board.cuts.filter((v) => v.b !== c.b), tr: board.tr?.filter((v) => v.b !== c.b), speeds: board.speeds?.filter((v) => v.b0 !== c.b) }) },
+          ]);
+        }} />)}
     </div>
     <div className="aeb-row aeb-shots">
       {plan.shots.map((shot, index) => {
@@ -481,10 +481,15 @@ export function BoardRows(p: RowProps) {
       const b0 = Math.floor(snapBeat(at(e.clientX, e.currentTarget), n, p.snap || 1, !snapActive()));
       const b1 = Math.min(n, b0 + 4);
       if (plan.pops.some((pop) => b0 < pop.b1 && pop.b0 < b1)) return;
-      const extra = useAeBoardEdit.getState().prep?.extra;
-      const subject = data.media.find((m) => m.kind === 'image' && extra?.get(m.id)?.pop?.ok);
-      const pop = subject && extra?.get(subject.id)?.pop;
-      if (!subject || !pop) return;
+      // 主體候選跟編排器一樣：圖片和影片抽出的畫面，分析過可以去背的（ok 優先、loose 也可以），沒用過的優先
+      const prep = useAeBoardEdit.getState().prep;
+      const pool = prep ? [...prep.media, ...prep.frames].filter((m) => m.kind === 'image') : [];
+      const used = new Set(plan.pops.map((x) => x.mediaId));
+      const ok = (m: { id: string }) => prep?.extra.get(m.id)?.pop;
+      const subject = [...pool.filter((m) => ok(m)?.ok), ...pool.filter((m) => !ok(m)?.ok && ok(m)?.loose)]
+        .sort((x, y) => Number(used.has(x.id)) - Number(used.has(y.id)))[0];
+      const pop = subject && ok(subject);
+      if (!subject || !pop) { toast($t('沒有可以跳出的主體'), 'error'); return; }
       setPops([...plan.pops, { b0, b1, variant: 'step', mediaId: subject.id, cx: pop.cx, cy: pop.cy,
         ...(pop.path ? { path: pop.path } : {}) }], [b0, b1]);
       p.select({ kind: 'pop', beats: [b0] });
@@ -493,7 +498,7 @@ export function BoardRows(p: RowProps) {
         const d = blockDrag?.key === `pop:${pop.b0}` ? blockDrag : null;
         const thumb = (id?: string) => id ? media.find((m) => m.id === id)?.thumb : undefined;
         const look = dragLook(`pop:${pop.b0}`, 'pop:', d?.b0 ?? pop.b0, d?.b1 ?? pop.b1);
-        return <div key={pop.b0} className={`aeb-block pop ${look.cls} ${selection?.kind === 'pop' && selection.beats[0] === pop.b0 ? 'on' : ''}`}
+        return <div key={pop.b0} className={`aeb-block pop ${board.pops ? 'pin' : ''} ${look.cls} ${selection?.kind === 'pop' && selection.beats[0] === pop.b0 ? 'on' : ''}`}
           style={{ ...box(d?.b0 ?? pop.b0, d?.b1 ?? pop.b1), ...look.style }} data-narrow={narrow(d?.b0 ?? pop.b0, d?.b1 ?? pop.b1) || undefined}
           onPointerDown={(e) => { grab(e, { kind: 'pop', beats: [pop.b0] }, pop.b0, pop.b1);
             // 長度固定；蓋到的其他跳出拿掉
@@ -519,7 +524,7 @@ export function BoardRows(p: RowProps) {
           ]); }}>
           {thumb(pop.mediaId) && <img src={thumb(pop.mediaId)} alt="" />}
           {thumb(pop.revealMediaId) && <img src={thumb(pop.revealMediaId)} alt="" />}
-          <span>{animName(pop.variant)}</span></div>;
+          {board.pops && <Pin size={10} className="link-ico" />}<span>{animName(pop.variant)}</span></div>;
       })}
     </div>
     <div className="aeb-row aeb-speed" onContextMenu={(e) => {
@@ -541,7 +546,7 @@ export function BoardRows(p: RowProps) {
       p.select({ kind: 'speed', beats: [shot.b0] });
     }}>
       {plan.shots.filter((v) => v.speed && visible(v.b0, v.b1)).map((shot) =>
-        <div key={shot.b0} className={`aeb-block speed ${selection?.kind === 'speed' && selection.beats[0] === shot.b0 ? 'on' : ''}`}
+        <div key={shot.b0} className={`aeb-block speed ${board.speeds?.some((v) => v.b0 === shot.b0) ? 'pin' : ''} ${selection?.kind === 'speed' && selection.beats[0] === shot.b0 ? 'on' : ''}`}
           style={box(shot.b0, shot.b1)} data-narrow={narrow(shot.b0, shot.b1) || undefined} onPointerDown={(e) => grab(e, { kind: 'speed', beats: [shot.b0] }, shot.b0, shot.b1)}
           onContextMenu={(e) => { e.preventDefault(); p.select({ kind: 'speed', beats: [shot.b0] });
             const pin = board.speeds?.find((x) => x.b0 === shot.b0);
@@ -556,7 +561,7 @@ export function BoardRows(p: RowProps) {
           }}>
           {/* 變速就是那個鏡頭：拖邊緣 = 移動切點 */}
           {shot.b0 > 0 && <span className="aeb-edge" onPointerDown={(e) => cutDown(e, shot.b0)} />}
-          <span>{shot.speed && $t(SPEED_NAMES[shot.speed.variant])}</span>
+          {board.speeds?.some((v) => v.b0 === shot.b0) && <Pin size={10} className="link-ico" />}<span>{shot.speed && $t(SPEED_NAMES[shot.speed.variant])}</span>
           {shot.b1 < n && <span className="aeb-edge end" onPointerDown={(e) => cutDown(e, shot.b1)} />}</div>)}
     </div>
     {rules.map((rule, lane) => {
@@ -581,7 +586,7 @@ export function BoardRows(p: RowProps) {
             p.select({ kind: 'overlay', beats: [b0], lane });
           };
           const look = dragLook(key, `ov:${lane}:`, d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1);
-          return <div key={`${overlay.b0}:${overlay.moduleId}`} className={`aeb-block ${look.cls} ${selection?.kind === 'overlay' &&
+          return <div key={`${overlay.b0}:${overlay.moduleId}`} className={`aeb-block ${edited ? 'pin' : ''} ${look.cls} ${selection?.kind === 'overlay' &&
             selection.lane === lane && selection.beats[0] === overlay.b0 ? 'on' : ''}`}
             style={{ ...box(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1), ...look.style }} data-narrow={narrow(d?.b0 ?? overlay.b0, d?.b1 ?? overlay.b1) || undefined}
             onPointerDown={(e) => { grab(e, { kind: 'overlay', beats: [overlay.b0], lane }, overlay.b0, overlay.b1); dragBlock(e, key, overlay.b0, overlay.b1, 'move', lo, hi, commit, edges); }}
@@ -594,7 +599,7 @@ export function BoardRows(p: RowProps) {
             {overlayMarks({ ...overlay, ...(overlay.edit ? { trigger: overlay.edit.trigger as PlanOverlay['trigger'], everyBeat: undefined } : {}),
               b0: d?.b0 ?? overlay.b0, b1: d?.b1 ?? overlay.b1 }).map((b) => <i key={b} className="fx-trig" style={{ left: x(b) - x(d?.b0 ?? overlay.b0) }} />)}
             <span className="aeb-edge" onPointerDown={(e) => dragBlock(e, key, overlay.b0, overlay.b1, 'l', lo, hi, commit, edges)} />
-            <span>{displayName(overlay.edit?.name ?? nameOf(overlay.edit?.moduleId ?? overlay.moduleId))}</span>
+            {edited && <Pin size={10} className="link-ico" />}<span>{displayName(overlay.edit?.name ?? nameOf(overlay.edit?.moduleId ?? overlay.moduleId))}</span>
             <span className="aeb-edge end" onPointerDown={(e) => dragBlock(e, key, overlay.b0, overlay.b1, 'r', lo, hi, commit, edges)} /></div>;
         })}
       </div>;

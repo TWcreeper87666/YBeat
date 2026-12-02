@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 import { strict as assert } from 'node:assert';
@@ -8,18 +9,18 @@ import type { AeTake } from '../src/engine/autoEditSettings';
 
 const media = (id: string) => ({ id, name: id, kind: 'image' as const, url: '', thumb: '', width: 1, height: 1, duration: 1, hasAudio: false });
 const module = (id: string) => ({ id, name: id, kind: 'effect' as const, code: '' });
-const tracks = { video: [{}], fx: [{}], audio: [{}] };
-const clip = makeClip({ id: 'c', mediaId: 'm1', remap: { moduleId: 'r', params: {} },
+const tracks = { video: [{ id: 'v0' }], fx: [{ id: 'f0' }], audio: [{ id: 'a0' }] };
+const clip = makeClip({ id: 'c', mediaId: 'm1', trackId: 'v0', remap: { moduleId: 'r', params: {} },
   transitionIn: { moduleId: 'ti', params: {}, duration: 1 }, transitionOut: { moduleId: 'to', params: {}, duration: 1 },
   effects: [{ id: 'cf', moduleId: 'cfm', params: {} }] });
-const effect: FxItem = { id: 'e', moduleId: 'em', params: {}, track: 0, start: 0, duration: 1,
+const effect: FxItem = { id: 'e', moduleId: 'em', params: {}, trackId: 'f0', start: 0, duration: 1,
   stack: [{ id: 'sf', moduleId: 'sm', params: {} }] };
-const audio = makeAudio({ id: 'a', mediaId: 'm2' });
-const anim: AnimItem = { id: 'n', track: 0, start: 0, duration: 1,
+const audio = makeAudio({ id: 'a', mediaId: 'm2', trackId: 'a0' });
+const anim: AnimItem = { id: 'n', trackId: 'v0', start: 0, duration: 1,
   slots: [{ id: 's', role: 'subject', label: '', mediaId: 'm3', sourceTime: 0 }],
   layers: [{ id: 'l', slotId: 's', fromBeat: 0, toBeat: 1, keys: {}, effects: [{ id: 'lf', moduleId: 'lm', params: {} }] }] };
 const take: AeTake = { id: 'take', name: 'take', duration: 1, tracks,
-  clips: [makeClip({ id: 'tc', mediaId: 'm4' })], effects: [], audios: [], anims: [],
+  clips: [makeClip({ id: 'tc', mediaId: 'm4', trackId: 'v0' })], effects: [], audios: [], anims: [],
 } as AeTake;
 const timeline = { clips: [clip], effects: [effect], audios: [audio], anims: [anim], tracks };
 

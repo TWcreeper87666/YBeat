@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 import { strict as assert } from 'node:assert';
@@ -10,10 +11,10 @@ import { writePack, readPack } from '../src/engine/ybeatPack';
 import { makeAudio, makeClip, useStore, type Media } from '../src/store';
 
 const media: Media = { id: 'm', name: 'm', kind: 'video', url: 'test', thumb: '', width: 16, height: 9, duration: 2, hasAudio: true, peaks: new Float32Array(200).fill(.8), peaksPerSec: 100 };
-const audio = makeAudio({ id: 'a', mediaId: 'm', duration: 2, volume: .7, muted: true,
+const audio = makeAudio({ id: 'a', mediaId: 'm', trackId: 'a0', duration: 2, volume: .7, muted: true,
   keys: { volume: [{ t: 0, v: 1 }, { t: 1, v: .5 }] } });
-const clip = makeClip({ id: 'c', mediaId: 'm', duration: 2, volume: .9, muted: true });
-const tracks = { video: [{}], fx: [{}], audio: [{}] };
+const clip = makeClip({ id: 'c', mediaId: 'm', trackId: 'v0', duration: 2, volume: .9, muted: true });
+const tracks = { video: [{ id: 'v0' }], fx: [{ id: 'f0' }], audio: [{ id: 'a0' }] };
 const state = { clips: [clip], audios: [audio], media: [media], tracks };
 assert.equal(audioPlan(state, new Map()).length, 0);
 assert.equal(audioSignal({ ...state, media: new Map([['m', media]]), linked: new Set() }, .5).level, 0);

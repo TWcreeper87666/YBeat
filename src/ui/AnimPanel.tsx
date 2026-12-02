@@ -9,7 +9,7 @@ import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, Crop as CropIcon, Eye, EyeOff, Play, Save, Scissors, Sparkles, Trash2, X } from 'lucide-react';
 import { $t } from '../i18n';
-import { mediaUsable, uid, useStore, type BlendMode } from '../store';
+import { mediaUsable, trackIndex, uid, useStore, type BlendMode } from '../store';
 import { DEFAULT_MASK } from '../engine/mask';
 import { CLIP_MASK_ID } from '../modules/extra';
 import { animMaskCh, animMaskKey, layerMaskCh, layerMaskKey, useMaskEdit } from './MaskEditor';
@@ -68,7 +68,7 @@ export function AnimPanel() {
   };
   const atPlayhead = (id: string) => {
     const s = useStore.getState();
-    const tr = s.activeTrack?.kind === 'video' ? s.activeTrack.idx : 0;
+    const tr = s.activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', s.activeTrack.id) : 0;
     if (!placeAnim(id, tr, useSession.getState().time)) toast($t('這裡不能放'), 'error');
   };
   const itemMenu = (e: React.MouseEvent, c: Card) => {
@@ -323,7 +323,7 @@ async function saveAnimPreset(a: AnimItem) {
   if (!name) return;
   const P = usePrefs.getState();
   const old = P.animPresets.find((p) => p.name === name);
-  const item: AnimItem = { ...structuredClone(a), id: 'preset', start: 0, track: 0, take: undefined, locked: undefined, group: undefined, link: undefined, name };
+  const item: AnimItem = { ...structuredClone(a), id: 'preset', start: 0, trackId: a.trackId, take: undefined, locked: undefined, group: undefined, link: undefined, name };
   const preset: AnimPreset = { id: old?.id ?? uid(), name, item };
   P.set({ animPresets: old ? P.animPresets.map((p) => (p.id === old.id ? preset : p)) : [...P.animPresets, preset] });
   toast($t('已存成我的動畫'));

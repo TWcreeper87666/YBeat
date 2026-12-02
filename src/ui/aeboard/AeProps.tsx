@@ -111,7 +111,7 @@ export function AeInspector() {
   if (overlay && selection.kind === 'overlay' && selection.lane !== undefined && selection.lane < st.rules.length) {
     const src = songSource(useStore.getState(), view.song);
     const track = overlayTrack(plan, selection.lane, planHide(st));
-    const fx = src && track >= 0 ? takeById(st.lastTake?.id)?.effects.find((f) => f.track === track && Math.abs(f.start - src.time(overlay.b0)) < 1e-3) : undefined;
+    const fx = src && track >= 0 ? takeById(st.lastTake?.id)?.effects.find((f) => f.trackId === takeById(st.lastTake?.id)?.tracks.fx[track]?.id && Math.abs(f.start - src.time(overlay.b0)) < 1e-3) : undefined;
     if (fx) {
       fxTargets.set(fx.id, { lane: selection.lane, b0: overlay.b0 });
       return <EffectInspector key={fx.id} id={fx.id} />;

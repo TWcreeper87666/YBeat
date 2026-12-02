@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { useSession } from '../sessionStore';
-import type { Clip } from '../store';
+import { useStore, type Clip } from '../store';
 
 /** 自動剪輯分頁的獨立播放頭；切回主時間軸時保留原本的時間。 */
 export const useTakeScope = create<{ id: string | null; time: number; times: Record<string, number>; setTime: (time: number) => void }>((set) => ({
@@ -15,8 +15,9 @@ export function setTakeScope(id: string | null, clips: Clip[]) {
   const times = s.id ? { ...s.times, [s.id]: s.time } : s.times;
   if (!id) { useTakeScope.setState({ id: null, times }); return; }
   const t = useSession.getState().time;
+  const order = useStore.getState().tracks.video.map((x) => x.id);
   const block = clips.filter((c) => c.nest === id && c.start <= t && t < c.start + c.duration)
-    .sort((a, b) => b.track - a.track)[0];
+    .sort((a, b) => order.indexOf(b.trackId) - order.indexOf(a.trackId))[0];
   useTakeScope.setState({ id, time: block ? block.in + (t - block.start) : times[id] ?? 0, times });
 }
 

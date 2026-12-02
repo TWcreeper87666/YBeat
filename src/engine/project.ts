@@ -13,6 +13,7 @@ import { pruneCaches } from './storageUsage';
 import { useAutoEdit } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
 import { validateProject } from './projectValidate';
+import { loadUpgradedLocalProject } from './localUpgrade';
 import { aeDocOf, docOf, embeddedModulesOf, emptyDoc, sameAeDoc, sameDoc, sameEmbeddedModules, type AeDoc, type ProjectDoc, type Timeline } from './projectDoc';
 import { ITEM_ORDER, ITEM_TYPES, LIST, type AnyItem } from './itemTypes';
 
@@ -178,7 +179,10 @@ export function restoreProject(): Promise<void> {
 
 async function loadProject() {
   try {
-    const data = await run<Saved | undefined>('project', 'readonly', (os) => os.get('current'));
+    const data = await loadUpgradedLocalProject(
+      () => run<Saved | undefined>('project', 'readonly', (os) => os.get('current')),
+      (project) => run('project', 'readwrite', (os) => os.put(project, 'current')),
+    );
     if (data) {
       // 復原紀錄不跨重新載入；清除先前自動隱藏、已無引用的素材 Blob。
       try {
@@ -220,7 +224,7 @@ async function loadProject() {
       useStore.setState({ ...docOf({ ...emptyDoc(), ...data, media,
         clips: (data.clips ?? []).map((c) => makeClip(c)), effects: data.effects ?? [],
         audios: (data.audios ?? []).map((a) => makeAudio(a)), anims: projectAnims(data),
-        markers: data.markers ?? [], tracks: data.tracks ?? DEFAULT_TRACKS, format: data.format ?? DEFAULT_FORMAT,
+        markers: data.markers ?? [], tracks: data.tracks ?? DEFAULT_TRACKS(), format: data.format ?? DEFAULT_FORMAT,
       }), modules: projectModulesForLoad(useStore.getState().modules, data.modules) });
       resetProjectSession();
       setAutoEditPart(data.autoEdit, media);

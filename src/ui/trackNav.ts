@@ -6,7 +6,7 @@ import { useSession } from '../sessionStore';
  * - Ctrl+Home / End：軌道上第一個 / 最後一個；加 Shift = 從目前的一路選到頭 / 尾
  * - Ctrl+↑ / ↓：換到上面 / 下面的軌道（選播放頭所在、或最接近播放頭的項目）
  */
-import { KIND_OF, LIST, attachedAudioIds, displayRows, keyOf, useStore, type AnyItem, type ItemType, type TrackKind } from '../store';
+import { KIND_OF, LIST, attachedAudioIds, displayRows, keyOf, trackAt, trackIndex, useStore, type AnyItem, type ItemType, type TrackKind } from '../store';
 import { revealSelection } from './uiStore';
 
 type S = ReturnType<typeof useStore.getState>;
@@ -20,7 +20,7 @@ function itemsOn(s: S, row: Row): Ref[] {
   const type = TYPE_OF[row.kind];
   const attached = type === 'audio' ? attachedAudioIds(s) : null;
   return (row.kind === 'video' ? (['clip', 'anim'] as ItemType[]) : [type]).flatMap((t) =>
-    (s[LIST[t]] as AnyItem[]).filter((x) => x.track === row.idx && !attached?.has(x.id))
+    (s[LIST[t]] as AnyItem[]).filter((x) => x.trackId === trackAt(s.tracks, row.kind, row.idx) && !attached?.has(x.id))
       .map((it) => ({ type: t, it })))
     .sort((a, b) => a.it.start - b.it.start);
 }
@@ -34,9 +34,9 @@ function currentRow(s: S): Row | null {
   const sel = s.selection;
   if (sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim')) {
     const it = find(s, sel.type, sel.id);
-    if (it) return { kind: KIND_OF[sel.type], idx: it.track };
+    if (it) return { kind: KIND_OF[sel.type], idx: trackIndex(s.tracks, KIND_OF[sel.type], it.trackId) };
   }
-  if (s.activeTrack) return s.activeTrack;
+  if (s.activeTrack) return { kind: s.activeTrack.kind, idx: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id) };
   return displayRows(s.tracks, useSession.getState().upperAt).find((r) => itemsOn(s, r).length) ?? null;
 }
 
@@ -47,7 +47,7 @@ let focus: { type: ItemType; id: string } | null = null;
 function pickOne(r: Ref) {
   const s = useStore.getState();
   s.select({ type: r.type, id: r.it.id });
-  s.setActiveTrack({ kind: KIND_OF[r.type], idx: r.it.track });
+  s.setActiveTrack({ kind: KIND_OF[r.type], id: r.it.trackId });
   if (useSession.getState().time < r.it.start || useSession.getState().time >= r.it.start + r.it.duration) useSession.getState().setTime(r.it.start);
   focus = { type: r.type, id: r.it.id };
   revealSelection(false);

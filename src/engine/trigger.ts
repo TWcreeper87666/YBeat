@@ -1,5 +1,5 @@
 import type { AudioClip, Clip, Tracks } from '../store';
-import { fxLevel } from './tracks';
+import { fxLevel, trackAt, trackIndex } from './tracks';
 
 /**
  * 特效方塊的「觸發」：方塊裡每遇到一個觸發點（節拍 / 剪接點）就從頭再播一次。
@@ -57,17 +57,17 @@ export function picked(t: FxTrigger, pts: number[], i: number): boolean {
 }
 
 /** 剪接點觸發看哪幾條影片軌 */
-export function cutTracks(fx: { track: number; trigger?: FxTrigger }, tracks: Tracks): number[] {
+export function cutTracks(fx: { trackId: string; trigger?: FxTrigger }, tracks: Tracks): number[] {
   if (fx.trigger?.kind === 'cut' && fx.trigger.tracks) return fx.trigger.tracks.filter((i) => i < tracks.video.length);
-  const lv = fxLevel(tracks, fx.track);
+  const lv = fxLevel(tracks, trackIndex(tracks, 'fx', fx.trackId));
   return tracks.video.map((_, i) => i).filter((i) => i < lv);
 }
 
 /** 這幾條影片軌的剪接點（片段開頭；adjacent = 只算前面緊貼著片段的），排序過 */
-export function cutPoints(clips: Clip[], idx: number[], adjacent = false): number[] {
+export function cutPoints(clips: Clip[], idx: number[], tracks: Tracks, adjacent = false): number[] {
   const set = new Set<number>();
   for (const i of idx) {
-    const list = clips.filter((c) => c.track === i);
+    const list = clips.filter((c) => c.trackId === trackAt(tracks, 'video', i));
     for (const c of list) if (!adjacent || list.some((p) => p !== c && Math.abs(p.start + p.duration - c.start) <= 0.01)) set.add(c.start);
   }
   return [...set].sort((a, b) => a - b);

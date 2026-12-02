@@ -236,6 +236,12 @@ export function planHide(st: AutoEditSettings): PlanHide {
 
 export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[] = [], hide: PlanHide = {}): { clips: Clip[]; effects: FxItem[]; anims: AnimItem[] } {
   const T = src.time;
+  const videoTrackId = uid(), popTrackId = uid();
+  const fxTrackIds = new Map<number, string>();
+  const fxTrackId = (index: number) => {
+    if (!fxTrackIds.has(index)) fxTrackIds.set(index, uid());
+    return fxTrackIds.get(index)!;
+  };
   // 指定片段是虛擬素材（見 aeFootage）：長度 = 片段長度，放上時間軸時換回原素材、入點加上片段起點
   const mediaOf = new Map<string, Footage>([...s.media.map((m) => [m.id, m] as const), ...feet.map((m) => [m.id, m] as const)]);
   const lin = [0, 0, 1, 1] as [number, number, number, number];
@@ -253,7 +259,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     // 變速：素材時間曲線（相對 in）；整條曲線都要在素材範圍內，不然改回常速
     const sp = m.kind === 'video' && sh.speed && !hide.speed && sh.in + sh.speed.sourceMin >= -1e-6 && sh.in + sh.speed.sourceMax <= m.duration - 0.02 + 1e-6 ? sh.speed : null;
     if (sp) inn = sh.in;
-    const c = makeClip({ mediaId: m.srcId ?? m.id, start, duration, in: inn + (m.from ?? 0), volume: 0 });
+    const c = makeClip({ mediaId: m.srcId ?? m.id, trackId: videoTrackId, start, duration, in: inn + (m.from ?? 0), volume: 0 });
     // 有主角：從主角的臉開始追（框選目標），不會跟到同框的別人
     // 有裁切：分析結果是框內座標，追蹤用的框要換回整個畫面
     let anchor = sh.focus ?? sh.anchor;
@@ -350,12 +356,12 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     const beatTimes = Array.from({ length: Math.floor(beats) + 1 }, (_, i) => T(p.b0 + i) - t0);
     // 屬性面板改過：照改過的內容放（關鍵影格是拍，拖長度照樣對得上）
     if (p.edit) {
-      anims.push({ ...structuredClone(p.edit), id: uid(), start: t0, duration: t1 - t0, track: 1, group, beatTimes });
+      anims.push({ ...structuredClone(p.edit), id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId, group, beatTimes });
       continue;
     }
     const subj = real(p.mediaId), rev = real(p.revealMediaId);
     if (!subj) continue;
-    const a = animTemplate(p.variant, { id: uid(), start: t0, duration: t1 - t0, track: 1, subject: subj.mediaId, reveal: rev?.mediaId ?? null,
+    const a = animTemplate(p.variant, { id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId, subject: subj.mediaId, reveal: rev?.mediaId ?? null,
       cx: p.cx, cy: p.cy, side: p.side, text: p.text, outline: p.path, beats });
     anims.push({
       ...a, group,
@@ -370,9 +376,10 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     const start = T(o.b0);
     let duration = T(o.b1) - start;
     const track = overlayTrack(plan, o.lane, hide);
+    const trackId = fxTrackId(track);
     // 屬性面板改過：照改過的內容放（時間照方塊）
     if (o.edit) {
-      if (duration >= 1 / 60) effects.push({ ...structuredClone(o.edit), id: uid(), start, duration, track });
+      if (duration >= 1 / 60) effects.push({ ...structuredClone(o.edit), id: uid(), start, duration, trackId });
       continue;
     }
     const trigger: FxTrigger | undefined = o.trigger
@@ -386,7 +393,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
       if (!main) continue;
       if (!trigger && !fx.trigger && isHitFx(main)) duration = Math.min(duration, fx.duration || parseDuration(main.code, 0.5));
       if (duration < 1 / 60) continue;
-      effects.push({ ...fx, name: displayName(combo.name), ...(trigger ? { trigger } : {}), stack: fx.stack?.map((x) => ({ ...x, id: uid() })), id: uid(), start, duration, track });
+      effects.push({ ...fx, name: displayName(combo.name), ...(trigger ? { trigger } : {}), stack: fx.stack?.map((x) => ({ ...x, id: uid() })), id: uid(), start, duration, trackId });
       continue;
     }
     const mod = s.modules.find((x) => x.id === o.moduleId);
@@ -397,8 +404,8 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     // 特效層指定的參數訊號：跟音量 / 節拍的只聽音樂那一軌；隨機的每個方塊換一個種子
     const audio = o.drive ? Object.fromEntries(Object.entries(o.drive).map(([k, d]) => [k, d.source === 'random'
       ? { ...d, seed: d.seed ?? Math.floor(Math.random() * 2 ** 31) }
-      : { ...d, ...(src.audio && !d.from ? { from: { audio: [src.audio.track] } } : {}) }])) : undefined;
-    effects.push({ id: uid(), moduleId: o.moduleId, params: { ...(o.params ?? {}) }, start, duration, track, ...(trigger ? { trigger } : {}), ...(audio ? { audio } : {}) });
+      : { ...d, ...(src.audio && !d.from ? { from: { audio: [src.audio.trackId] } } : {}) }])) : undefined;
+    effects.push({ id: uid(), moduleId: o.moduleId, params: { ...(o.params ?? {}) }, start, duration, trackId, ...(trigger ? { trigger } : {}), ...(audio ? { audio } : {}) });
   }
   return { clips, effects, anims };
 }
@@ -961,7 +968,7 @@ export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force
     putTake(prior ? { ...next, song: prior.song, style: prior.style } : next);
     if (!replace) {
       const at = snapFrame(projectDuration(useStore.getState()));
-      const block = makeClip({ mediaId: '', nest: take, name, start: at, duration: next.duration, track: 0, in: 0 });
+      const block = makeClip({ mediaId: '', nest: take, name, start: at, duration: next.duration, trackId: useStore.getState().tracks.video[0]?.id ?? '', in: 0 });
       useStore.setState((x) => ({ clips: [...x.clips, block] }));
     } else {
       // 這一版變短：指向它的片段不要超過結尾（長度壞掉的也一起修）

@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -23,7 +24,7 @@ const mk = (id: string, start: number, duration: number, track = 0) => ({
   keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, rate: 1, flipX: false,
 });
 const reset = () => {
-  useStore.setState({ media: media as any, clips: [mk('a', 0, 2), mk('b', 2, 2), mk('c', 5, 2)] as any, audios: [], effects: [{ id: 'e1', moduleId: 'fx-shake', params: {}, start: 0, duration: 1, track: 0 }], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
+  setTrackFixture({ media: media as any, clips: [mk('a', 0, 2), mk('b', 2, 2), mk('c', 5, 2)] as any, audios: [], effects: [{ id: 'e1', moduleId: 'fx-shake', params: {}, start: 0, duration: 1, track: 0 }], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
   useSession.setState({ leftTab: 'media' });
   resetHistory();
 };
@@ -40,8 +41,8 @@ ok(sel.selected[0].type === 'clip' && sel.selected[0].id === 'b', 'get_selection
 ok(run('get_beats', {}).note?.includes('no beats'), '沒有音樂 → 沒有節拍');
 
 // ── 剪接點規則 ──
-ok(JSON.stringify(scopeTargets(S().clips, 0, 'cuts')) === JSON.stringify([{ clipId: 'b', side: 'in' }]), '剪接點：只有緊貼的 a|b');
-ok(scopeTargets(S().clips, 0, 'all').length === 5, 'all：開頭 a、c + 剪接點 b + 結尾 b、c');
+ok(JSON.stringify(scopeTargets(S().clips, S().tracks.video[0].id, 'cuts')) === JSON.stringify([{ clipId: 'b', side: 'in' }]), '剪接點：只有緊貼的 a|b');
+ok(scopeTargets(S().clips, S().tracks.video[0].id, 'all').length === 5, 'all：開頭 a、c + 剪接點 b + 結尾 b、c');
 
 // ── 參數檢查 ──
 const code = '// @param amount: float = 1 (0..2) "A"\n// @param on: bool = true\nvec4 effect(vec2 uv){return tex(uv);}';
@@ -80,7 +81,7 @@ ok(b.transitionIn?.moduleId === 'tr-iris' && b.transitionIn.duration === 0.5, '�
 ok(!s.clips.find((c) => c.id === 'a')!.transitionIn, '非剪接點不動');
 const blk = s.effects.find((e) => e.moduleId === 'fx-shake' && e.duration === 4);
 ok(!!blk && blk.trigger?.kind === 'beat' && blk.trigger.every === 4, '特效方塊帶節拍觸發（每小節）');
-ok(blk!.track === 1 && s.tracks.fx.length === 2 && !s.effects.some((e) => e.id === 'e1'), '依序套用：新方塊跟 e1 重疊 → 新增特效軌；之後刪掉 e1');
+ok(trackNumber('fx', blk!.trackId) === 1 && s.tracks.fx.length === 2 && !s.effects.some((e) => e.id === 'e1'), '依序套用：新方塊跟 e1 重疊 → 新增特效軌；之後刪掉 e1');
 ok(s.clips.find((c) => c.id === 'c')!.remap.moduleId === 'remap-curve' && !!s.clips.find((c) => c.id === 'c')!.remap.keys?.length, '變速套用（曲線預設 → 曲線關鍵影格）');
 ok(s.clips.filter((c) => c.effects?.some((f) => f.moduleId === 'fx-rgb')).length === 2, '片段特效套用到兩個片段');
 ok(r.done === 1 + 1 + 1 + 2 + 1 && r.skipped === 0, `套用數量 ${r.done}`);
@@ -92,7 +93,7 @@ ok(S().clips === before && S().effects.length === 1 && S().effects[0].id === 'e1
 reset();
 const l2: Proposal[] = [];
 run('set_remap', { moduleId: 'remap-ramp', clipIds: ['a', 'c'] }, l2);
-useStore.setState({ clips: S().clips.filter((c) => c.id !== 'c') });
+setTrackFixture({ clips: S().clips.filter((c) => c.id !== 'c') });
 const r2 = applyProposals(l2);
 ok(r2.done === 1 && r2.skipped === 1, '刪掉的片段跳過');
 
@@ -102,7 +103,7 @@ const l3: Proposal[] = [];
 run('add_effects', { moduleId: 'fx-flash', blocks: [{ start: 0.5, duration: 1 }] }, l3);
 applyProposals(l3);
 const fl = S().effects.find((e) => e.moduleId === 'fx-flash')!;
-ok(S().tracks.fx.length === 2 && fl.track === 1 && fl.start === 0.5, '沒有空位就新增特效軌，不改開始時間');
+ok(S().tracks.fx.length === 2 && trackNumber('fx', fl.trackId) === 1 && fl.start === 0.5, '沒有空位就新增特效軌，不改開始時間');
 
 // ── 調整參數 ──
 reset();
@@ -127,7 +128,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
 // ── 關鍵影格 / 作用範圍 ──
 {
   reset();
-  useStore.setState({ clips: S().clips.map((c) => (c.id === 'b' ? { ...c, effects: [{ id: 'f1', moduleId: 'fx-shake', params: {} }] } : c)) });
+  setTrackFixture({ clips: S().clips.map((c) => (c.id === 'b' ? { ...c, effects: [{ id: 'f1', moduleId: 'fx-shake', params: {} }] } : c)) });
   let list: Proposal[] = [];
   let r = run('set_keyframes', { targets: [{ kind: 'effect', id: 'e1' }], param: 'strength', keys: [{ t: 0, v: 0 }, { t: 1, v: 9 }] }, list);
   ok(r.ok && list.length === 1, 'set_keyframes 提議');
@@ -151,15 +152,15 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   run('set_effect_timing', { targets: [{ kind: 'clip_fx', clipId: 'b', fxId: 'f1' }], mode: 'beat', every: 4, d: 0.5 }, list);
   applyProposals(list);
   ok(JSON.stringify(S().clips.find((c) => c.id === 'b')!.effects![0].timing) === JSON.stringify({ kind: 'beat', every: 4, d: 0.5 }), '每小節觸發');
-  useStore.setState({ selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
+  setTrackFixture({ selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
   ok(projectSnapshot().includes('active: every 4 beat'), '快照列出片段特效的作用範圍');
 }
 
 // ── 跟隨目標 ──
 {
   reset();
-  useStore.setState({ clips: S().clips.map((c) => (c.id === 'b' ? { ...c, effects: [{ id: 'z1', moduleId: 'fx-crashzoom', params: {} }] } : c)) });
-  useStore.setState({ selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
+  setTrackFixture({ clips: S().clips.map((c) => (c.id === 'b' ? { ...c, effects: [{ id: 'z1', moduleId: 'fx-crashzoom', params: {} }] } : c)) });
+  setTrackFixture({ selection: { type: 'clip', id: 'b' }, selected: ['clip:b'] });
   ok(projectSnapshot().includes('(follows target)'), '快照：內建縮放類預設跟隨');
   const list: Proposal[] = [];
   ok(!!run('set_follow', { targets: [{ kind: 'effect', id: 'e1' }], param: 'center', on: true }).error, '沒有這個 point 參數 → 錯誤');
@@ -173,7 +174,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   applyProposals(l2);
   ok(S().clips.find((c) => c.id === 'b')!.subject?.kind === 'face' && projectSnapshot().includes('tracking:face'), '片段追蹤臉部、快照標示');
   // 自訂目標：框（畫面座標）換成素材座標的錨點
-  useStore.setState({ format: { w: 1080, h: 1920 } as any });
+  setTrackFixture({ format: { w: 1080, h: 1920 } as any });
   ok(!!run('set_tracking', { clipIds: ['b'], target: 'box', box: [0.4, 0.4, 0.6, 0.5], at: 9 }).error, '時間不在片段裡 → 錯誤');
   ok(!!run('set_tracking', { clipIds: ['a', 'b'], target: 'box', box: [0.4, 0.4, 0.6, 0.5] }).error, '框只能給一個片段');
   const l3: Proposal[] = [];
@@ -192,7 +193,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   reset();
   const text = (t: string) => ({ text: t, font: 'x', size: 60, fill: { type: 'solid', color: '#fff' }, bold: false, italic: false, align: 'center', lineHeight: 1.2, strokes: [], bg: '#000', bgOpacity: 0, shadow: null });
   const sub = (id: string, start: number, duration: number, t: string) => ({ ...mk(id, start, duration, 1), mediaId: '', text: text(t), transform: { x: 0, y: 0.3, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 } });
-  useStore.setState({ clips: [...S().clips, sub('s1', 0, 2, '你好世屆'), sub('s2', 2, 4, '這是一段很長的字幕應該拆開')] as any, tracks: { video: [{}, {}], fx: [{}], audio: [{}] }, format: { w: 1080, h: 1920 } as any });
+  setTrackFixture({ clips: [...S().clips, sub('s1', 0, 2, '你好世屆'), sub('s2', 2, 4, '這是一段很長的字幕應該拆開')] as any, tracks: { video: [{}, {}], fx: [{}], audio: [{}] }, format: { w: 1080, h: 1920 } as any });
   ok(projectSnapshot().includes('s1 v1 0-2 "你好世屆"'), '快照列出字幕');
   ok(run('get_subtitles', {}).subtitles.length === 2, 'get_subtitles');
   ok(!!run('edit_subtitles', { items: [{ clipId: 'a', text: 'x' }] }).error, '不是文字片段 → 錯誤');
@@ -208,7 +209,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   run('split_subtitles', { items: [{ clipId: 's2', parts: ['這是一段很長的字幕', '應該拆開'] }] }, list);
   ok(list[0]?.summary.includes('1') === true, 'split_subtitles 提議');
   applyProposals(list);
-  const pieces = S().clips.filter((c) => c.track === 1 && c.start >= 2).sort((a, b) => a.start - b.start);
+  const pieces = S().clips.filter((c) => trackNumber('video', c.trackId) === 1 && c.start >= 2).sort((a, b) => a.start - b.start);
   ok(pieces.length === 2 && pieces[0].text!.text === '這是一段很長的字幕' && pieces[1].text!.text === '應該拆開', '拆成兩段、文字對上');
   ok(Math.abs(pieces[1].start - (2 + 4 * 9 / 13)) < 1e-6, '沒給時間 → 依字數分配');
   ok(!!run('split_subtitles', { items: [{ clipId: 's1', parts: ['a', 'b'], times: [0.05] }] }).error, '切點太靠邊 → 錯誤');
@@ -218,7 +219,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   applyProposals(list);
   const tr = S().clips.find((c) => c.text?.text === 'Hello world')!;
   const orig = S().clips.find((c) => c.id === 's1')!;
-  ok(!!tr && tr.track === 2 && orig.track === 1 && tr.start === orig.start && tr.duration === orig.duration, '翻譯：新軌道在原字幕軌正上方、時間相同');
+  ok(!!tr && trackNumber('video', tr.trackId) === 2 && trackNumber('video', orig.trackId) === 1 && tr.start === orig.start && tr.duration === orig.duration, '翻譯：新軌道在原字幕軌正上方、時間相同');
   ok(tr.transform.y < orig.transform.y, '翻譯：畫面上放在原字幕上方');
   undo();
   ok(!S().clips.some((c) => c.text?.text === 'Hello world') && S().tracks.video.length === 2, '一步復原（含新軌道）');
@@ -229,7 +230,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
 {
   reset();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  useStore.setState({ media: [...media, { ...media[0], id: 'm2', name: 'w.mp4' }] as any, anims: [{ id: 'an1', track: 1, start: 1, duration: 2, presetId: 'crossShot',
+  setTrackFixture({ media: [...media, { ...media[0], id: 'm2', name: 'w.mp4' }] as any, anims: [{ id: 'an1', track: 1, start: 1, duration: 2, presetId: 'crossShot',
     slots: [{ id: 'subject', role: 'subject', label: '', mediaId: 'm1', sourceTime: 1 }, { id: 'reveal', role: 'reveal', label: '', mediaId: 'm1', sourceTime: 0 }],
     layers: [{ id: 'l', slotId: 'subject', fromBeat: 0, toBeat: 4, keys: {} }] }] });
   const tl = runProjectTool('get_timeline', {}, []) as { animations?: { id: string; slots: { id: string; media: string | null }[] }[] };
@@ -241,7 +242,7 @@ ok(names('how do I add keyframes?') === '', '沒提到就不附');
   ok(an.slots.find((x) => x.id === 'reveal')!.mediaId === 'm2' && an.slots.find((x) => x.id === 'reveal')!.sourceTime === 4 && an.slots.find((x) => x.id === 'subject')!.mediaId === 'm1', 'set_anim_slots 只換指定的那一張');
   const bad = runProjectTool('set_anim_slots', { anim_id: 'an1', items: [{ slot: 'nope', media: 'm2' }] }, []);
   ok(typeof bad.error === 'string', 'set_anim_slots 不存在的位置回錯誤');
-  useStore.setState({ anims: [] });
+  setTrackFixture({ anims: [] });
 }
 
 (async () => {

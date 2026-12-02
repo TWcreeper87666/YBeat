@@ -1995,4 +1995,5 @@ export const EN: Record<string, string> = {
   '群組': 'Grouped',
   '爆發': 'Burst',
   '變速強度': 'Speed intensity',
+  '沒有可以跳出的主體': 'No subject to pop',
 };

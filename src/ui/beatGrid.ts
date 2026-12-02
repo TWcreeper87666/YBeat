@@ -113,8 +113,8 @@ export function fitToBeats(every: number) {
   const patches: Record<string, Partial<AnyItem>> = {};
   const moving = new Set<string>();
   const spans: Span[] = [];
-  const byTrack = new Map<number, Clip[]>();
-  for (const c of clips) byTrack.set(c.track, [...(byTrack.get(c.track) ?? []), c]);
+  const byTrack = new Map<string, Clip[]>();
+  for (const c of clips) byTrack.set(c.trackId, [...(byTrack.get(c.trackId) ?? []), c]);
   for (const list of byTrack.values()) {
     list.sort((a, b) => a.start - b.start);
     // 從最接近第一個片段開頭的那一拍開始
@@ -125,7 +125,7 @@ export function fitToBeats(every: number) {
       const [start, duration] = lay[i];
       patches[keyOf('clip', c.id)] = { start, duration };
       moving.add(keyOf('clip', c.id));
-      spans.push({ lane: laneOf('clip', c.track), start, duration });
+      spans.push({ lane: laneOf('clip', c.trackId), start, duration });
       // 連結的原音：一起移動、一起修剪（不超過素材長度）
       if (c.link) {
         for (const a of s.audios) {

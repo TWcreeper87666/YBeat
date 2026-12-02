@@ -23,8 +23,8 @@ const selectedIds = (s: S, type: 'clip' | 'effect') => s.selected.filter((k) => 
 export type TrPos = 'cuts' | 'heads' | 'tails' | 'all' | 'selected';
 
 /** 一條軌道上所有生效中的轉場（含位置：剪接點 / 開頭 / 結尾） */
-function trackTransitions(clips: Clip[], track: number) {
-  const sorted = sortClips(clips.filter((c) => c.track === track));
+function trackTransitions(clips: Clip[], track: string) {
+  const sorted = sortClips(clips.filter((c) => c.trackId === track));
   const out: { clip: Clip; side: TrSide; tr: TransitionRef; mode: 'cut' | 'head' | 'tail' }[] = [];
   sorted.forEach((c, i) => {
     for (const side of ['in', 'out'] as const) {
@@ -48,9 +48,9 @@ export function applyTrProp(clipId: string, side: TrSide, prop: { param: string 
   let pool;
   if (pos === 'selected') {
     const sel = new Set(useTrSel.getState().ids);
-    const tracks = new Set(s.clips.filter((c) => sel.has(c.id) || sel.has('out:' + c.id)).map((c) => c.track));
+    const tracks = new Set(s.clips.filter((c) => sel.has(c.id) || sel.has('out:' + c.id)).map((c) => c.trackId));
     pool = [...tracks].flatMap((t) => trackTransitions(s.clips, t)).filter((t) => sel.has(trId(t.clip.id, t.side)));
-  } else pool = trackTransitions(s.clips, src.track).filter((t) => posOk(pos, t.mode));
+  } else pool = trackTransitions(s.clips, src.trackId).filter((t) => posOk(pos, t.mode));
   const targets = pool.filter((t) => !(t.clip.id === clipId && t.side === side));
   const patch = new Map<string, Partial<Clip>>();
   let n = 0;
@@ -118,7 +118,7 @@ export function applyFxParam(owner: FxOwner, name: string, value: ParamValue, sc
     const sel = new Set(selectedIds(s, 'effect'));
     const effects = s.effects.map((f) => {
       if (f.id === src.id || f.moduleId !== src.moduleId) return f;
-      if (scope === 'track' && f.track !== src.track) return f;
+      if (scope === 'track' && f.trackId !== src.trackId) return f;
       if (scope === 'selected' && !sel.has(f.id)) return f;
       n++;
       return set(f);
@@ -131,7 +131,7 @@ export function applyFxParam(owner: FxOwner, name: string, value: ParamValue, sc
   if (!clip || !src) return 0;
   const sel = new Set(selectedIds(s, 'clip'));
   const clips = s.clips.map((c) => {
-    if (!c.effects?.length || (scope === 'track' && c.track !== clip.track) || (scope === 'selected' && !sel.has(c.id))) return c;
+    if (!c.effects?.length || (scope === 'track' && c.trackId !== clip.trackId) || (scope === 'selected' && !sel.has(c.id))) return c;
     let changed = false;
     const effects = c.effects.map((f) => {
       if (f.id === src.id || f.moduleId !== src.moduleId || f.base) return f;
@@ -233,11 +233,11 @@ export function applyFxToTrack(owner: FxOwner, scope: FxScope): number {
   const same = scope !== 'other', other = scope !== 'same';
   let n = 0;
   if (owner.kind === 'fx') {
-    const track = (src as FxItem).track;
+    const track = (src as FxItem).trackId;
     const sel = new Set(selectedIds(s, 'effect'));
     const effects = s.effects.map((f) => {
       if (f.id === owner.id) return f;
-      const hit = scope === 'selected' ? sel.has(f.id) : f.track === track && (f.moduleId === st.moduleId ? same : other);
+      const hit = scope === 'selected' ? sel.has(f.id) : f.trackId === track && (f.moduleId === st.moduleId ? same : other);
       if (!hit) return f;
       n++;
       return withSetting(f, st, true);
@@ -249,7 +249,7 @@ export function applyFxToTrack(owner: FxOwner, scope: FxScope): number {
   const sel = new Set(selectedIds(s, 'clip'));
   const clips = s.clips.map((c) => {
     if (c.id === clip.id) return c;
-    if (scope === 'selected' ? !sel.has(c.id) : c.track !== clip.track) return c;
+    if (scope === 'selected' ? !sel.has(c.id) : c.trackId !== clip.trackId) return c;
     const list = c.effects ?? [];
     if (list.some((f) => !f.base && f.moduleId === st.moduleId)) {
       if (!same) return c;
@@ -333,7 +333,7 @@ function targetsOf(s: S, src: Clip, target: ClipTarget) {
     const sel = new Set(selectedIds(s, 'clip'));
     return s.clips.filter((c) => c.id !== src.id && sel.has(c.id));
   }
-  return s.clips.filter((c) => c.id !== src.id && c.track === src.track && !!c.text === !!src.text);
+  return s.clips.filter((c) => c.id !== src.id && c.trackId === src.trackId && !!c.text === !!src.text);
 }
 
 function patchClips(patches: Map<string, Partial<Clip>>) {

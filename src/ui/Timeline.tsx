@@ -13,7 +13,7 @@ import { create } from 'zustand';
 import {
   trSelId, type TrScope, type TrSide,
   attachedAudioIds, linkedAudioOf,
-  KIND_OF, LIST, TRACK_H, fxLevel, itemSpeed, keyOf, laneOf, mediaUsable, parseKey, projectDuration, spansOf, stretchPatch, useStore, displayRows,
+  KIND_OF, LIST, TRACK_H, fxLevel, itemSpeed, keyOf, laneOf, mediaUsable, parseKey, projectDuration, spansOf, stretchPatch, trackAt, trackIndex, trackLocked, useStore, displayRows,
   type AnyItem, type AnimItem, type AudioClip, type Clip, type DropFit, type FxItem, type ItemType, type Media, type PasteResult, type PlacementGhost, type TrackKind, type Tracks, type TimelineDropMode,
 } from '../store';
 import { sortClips, transitionWindow, makeCtx, type TrWindow } from '../engine/renderer';
@@ -100,7 +100,7 @@ export function showPendingPlacement(result: Pick<PasteResult, 'fit' | 'preview'
 /** 貼上遇到重疊時才讓使用者決定如何處理；取消時不修改時間軸。 */
 export function pasteTimeline(at?: { time: number; track: number; kind: TrackKind }, point?: { x: number; y: number }) {
   const s = useStore.getState();
-  const target = at ?? (s.activeTrack ? { time: useSession.getState().time, track: s.activeTrack.idx, kind: s.activeTrack.kind } : undefined);
+  const target = at ?? (s.activeTrack ? { time: useSession.getState().time, track: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id), kind: s.activeTrack.kind } : undefined);
   const result = s.paste(target);
   if (!result?.conflict) return;
   const head = document.querySelector('.timeline .playhead')?.getBoundingClientRect();
@@ -126,7 +126,7 @@ function trackItemKeys(kind: TrackKind, idx: number, from?: number): string[] {
   const type: ItemType = kind === 'video' ? 'clip' : kind === 'fx' ? 'effect' : 'audio';
   const attached = type === 'audio' ? attachedAudioIds(s) : null;
   return (s[LIST[type]] as AnyItem[])
-    .filter((x) => x.track === idx && !attached?.has(x.id) && (from === undefined || x.start + x.duration > from + 1e-6))
+    .filter((x) => x.trackId === trackAt(s.tracks, kind, idx) && !attached?.has(x.id) && (from === undefined || x.start + x.duration > from + 1e-6))
     .sort((a, b) => a.start - b.start)
     .map((x) => keyOf(type, x.id));
 }
@@ -157,8 +157,8 @@ function snapPoints(exclude: Set<string>, includePlayhead = true) {
     for (const c of s[LIST[type]] as AnyItem[]) if (!exclude.has(keyOf(type, c.id))) pts.push(c.start, c.start + c.duration);
   });
   // 轉場的頭尾（跟著片段一起移動的、正在拖的那個轉場不算）
-  const byTrack = new Map<number, Clip[]>();
-  for (const c of s.clips) byTrack.set(c.track, [...(byTrack.get(c.track) ?? []), c]);
+  const byTrack = new Map<string, Clip[]>();
+  for (const c of s.clips) byTrack.set(c.trackId, [...(byTrack.get(c.trackId) ?? []), c]);
   for (const list of byTrack.values()) {
     const sorted = sortClips(list);
     sorted.forEach((c, i) => {
@@ -223,10 +223,10 @@ function movePreview(key: string) {
   return { moving, affected };
 }
 /** 動畫卡拖到這個方塊上（覆蓋）：被蓋到的範圍。只訂閱算好的字串，拖曳中其他片段不用重畫 */
-function animDropAffected(item: { track: number; start: number; duration: number }, pps: number) {
+function animDropAffected(item: { trackId: string; start: number; duration: number }, pps: number) {
   const span = useDrag((s) => {
     const d = s.drag, t = d?.target;
-    if (d?.payload.kind !== 'anim' || t?.kind !== 'lane' || !t.overlap || t.idx !== item.track) return '';
+    if (d?.payload.kind !== 'anim' || t?.kind !== 'lane' || !t.overlap || trackAt(useStore.getState().tracks, 'video', t.idx) !== item.trackId) return '';
     const left = Math.max(item.start, t.time), right = Math.min(item.start + item.duration, t.time + t.duration);
     return right > left ? `${left - item.start}:${right - left}` : '';
   });
@@ -319,7 +319,7 @@ function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 
       for (const g of group) {
         const p = stretchPatch(g.type, g.it, anchor, sc);
         patches[keyOf(g.type, g.it.id)] = p;
-        spans.push({ lane: laneOf(g.type, g.it.track), start: p.start!, duration: p.duration! });
+        spans.push({ lane: laneOf(g.type, g.it.trackId), start: p.start!, duration: p.duration! });
       }
       useStore.getState().patchItems(patches);
       const affected: Record<string, { left: number; width: number }> = {};
@@ -327,7 +327,7 @@ function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 
       for (const t of ['clip', 'effect', 'audio', 'anim'] as ItemType[]) for (const other of now[LIST[t]] as AnyItem[]) {
         const otherKey = keyOf(t, other.id);
         if (movingKeys.has(otherKey)) continue;
-        const target = { lane: laneOf(t, other.track), start: other.start, duration: other.duration };
+        const target = { lane: laneOf(t, other.trackId), start: other.start, duration: other.duration };
         for (const span of spans) {
           if (!spansOverlap(span, target)) continue;
           const left = Math.max(span.start, other.start);
@@ -395,7 +395,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   if (e.button !== 0) return;
   e.stopPropagation();
   e.preventDefault();
-  if (useStore.getState().tracks[KIND_OF[type]][it.track]?.locked) return;
+  if (trackLocked(useStore.getState(), type, it.trackId)) return;
   stopPreviewFx();
   if (e.altKey && (type === 'clip' || type === 'audio') && !it.locked) return slipItem(e, type, it);
   const S = useStore.getState();
@@ -404,7 +404,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   if (e.shiftKey) return S.select({ type, id: it.id }, 'range');
   const already = S.selected.includes(key);
   if (!already) S.select({ type, id: it.id });
-  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track } }); useSession.setState({ leftTab: 'editor' }); }
+  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
 
   const st = useStore.getState();
   const timeBeforeDrag = useSession.getState().time;
@@ -413,7 +413,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
     .map(({ type: t, id }) => ({ type: t, it: (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)! }))
     .filter((g) => g.it);
   // 鎖住的片段（或選取裡有鎖住的）：只選取、不拖
-  if (group.some((g) => st.tracks[KIND_OF[g.type]][g.it.track]?.locked || g.it.locked)) return;
+  if (group.some((g) => trackLocked(st, g.type, g.it.trackId) || g.it.locked)) return;
   const pps = useSession.getState().pps;
   // 吸附點不含播放頭（播放頭會跟著片段走）
   const pts = snapPoints(new Set(st.selected)).slice(0);
@@ -445,28 +445,29 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
       else showSnap(null);
       dt = Math.max(-minStart, dt);
       const lane = laneAt(ev, kind);
-      let dTrack = lane === null ? 0 : lane - it.track;
+      const ti = (id: string) => trackIndex(st.tracks, kind, id);
+      let dTrack = lane === null ? 0 : lane - ti(it.trackId);
       const n = useStore.getState().tracks[kind].length;
       for (const g of group) {
         if (KIND_OF[g.type] !== kind) continue;
-        dTrack = Math.max(-g.it.track, Math.min(n - 1 - g.it.track, dTrack));
+        dTrack = Math.max(-ti(g.it.trackId), Math.min(n - 1 - ti(g.it.trackId), dTrack));
       }
       if (!useMovePreview.getState().moving.size) beginHistoryTransaction();
       const fdt = dt;
       const patches: Record<string, Partial<AnyItem>> = {};
       for (const g of group) {
         const p: Partial<AnyItem> = { start: g.it.start + fdt };
-        if (KIND_OF[g.type] === kind) p.track = g.it.track + dTrack;
+        if (KIND_OF[g.type] === kind) p.trackId = trackAt(st.tracks, kind, ti(g.it.trackId) + dTrack);
         patches[keyOf(g.type, g.it.id)] = p;
       }
       useStore.getState().patchItems(patches);
-      if (dTrack) useStore.getState().setActiveTrack({ kind, idx: it.track + dTrack });
+      if (dTrack) useStore.getState().setActiveTrack({ kind, id: trackAt(st.tracks, kind, ti(it.trackId) + dTrack) });
       if (inside) useSession.getState().setTime(head + fdt);
       const current = useStore.getState();
       const attached = attachedAudioIds(current);
       const visualLane = (t: ItemType, x: AnyItem) => {
         const parent = t === 'audio' && attached.has(x.id) ? current.clips.find((c) => c.link && c.link === x.link) : undefined;
-        return parent ? laneOf('clip', parent.track) : laneOf(t, x.track);
+        return parent ? laneOf('clip', parent.trackId) : laneOf(t, x.trackId);
       };
       const movedSpans = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((t) =>
         (current[LIST[t]] as AnyItem[]).filter((x) => movingKeys.has(keyOf(t, x.id)))
@@ -531,7 +532,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
   if (e.shiftKey && !e.ctrlKey && !e.metaKey) return before.select({ type, id: it.id }, 'range');
   if ((e.ctrlKey || e.metaKey) && (type !== 'clip' || before.selected.length > 1)) return stretchItems(e, type, it, side);
   if (!before.selected.includes(key)) before.select({ type, id: it.id });
-  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], idx: it.track } }); useSession.setState({ leftTab: 'editor' }); }
+  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
   const S = useStore.getState();
   const edge0 = side === 'r' ? it.start + it.duration : it.start;
   const showEffectiveSnap = (snap: { v: number; d: number }, edge: number) => {
@@ -560,7 +561,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
   const x0 = e.clientX;
   const g0 = timeAtX(e.clientX);
   const others = spansOf(S, movingKeys);
-  const lane = laneOf(type, it.track);
+  const lane = laneOf(type, it.trackId);
   const limitR = nextStart(others, lane, end);
   const limitL = prevEnd(others, lane, it.start);
   const itemHasIn = (itemType: ItemType, item: AnyItem) => itemType === 'clip'
@@ -624,7 +625,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
         for (const { type: itemType, item } of trimItems) {
           const itemPatch = stretchPatch(itemType, item, anchor, sc);
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
-          resizedSpans.push({ lane: laneOf(itemType, item.track), start: itemPatch.start!, duration: itemPatch.duration! });
+          resizedSpans.push({ lane: laneOf(itemType, item.trackId), start: itemPatch.start!, duration: itemPatch.duration! });
           if (itemType === 'clip') {
             const audio = linkedAudioOf(S, item as Clip);
             if (!audio) continue;
@@ -653,7 +654,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           const duration = Math.max(0.05, Math.min(itemEndBounds(itemType, item).max - item.start, edge - item.start));
           const itemPatch = { duration };
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
-          resizedSpans.push({ lane: laneOf(itemType, item.track), start: item.start, duration });
+          resizedSpans.push({ lane: laneOf(itemType, item.trackId), start: item.start, duration });
           if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, edge, speedMode !== speeding);
         } else {
           const minStart = itemStartBounds(itemType, item).min;
@@ -665,7 +666,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
             ...(itemHasIn(itemType, item) ? { in: itemType === 'audio' ? audioShiftIn(item as AudioClip, start - item.start) : Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
           };
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
-          resizedSpans.push({ lane: laneOf(itemType, item.track), start, duration: itemPatch.duration! });
+          resizedSpans.push({ lane: laneOf(itemType, item.trackId), start, duration: itemPatch.duration! });
           if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, start, speedMode !== speeding);
         }
       }
@@ -703,7 +704,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
         const otherKey = keyOf(itemType, other.id);
         if (movingKeys.has(otherKey)) continue;
         for (const span of resizedSpans) {
-          if (!spansOverlap(span, { lane: laneOf(itemType, other.track), start: other.start, duration: other.duration })) continue;
+          if (!spansOverlap(span, { lane: laneOf(itemType, other.trackId), start: other.start, duration: other.duration })) continue;
           const left = Math.max(span.start, other.start);
           const right = Math.min(span.start + span.duration, other.start + other.duration);
           affected[otherKey] = { left: (left - other.start) * livePps(), width: (right - left) * livePps() };
@@ -741,8 +742,8 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
         if (trimItems.length > 1) {
           const patches: Record<string, Partial<AnyItem>> = {};
           const edge = side === 'r'
-            ? Math.min(...trimItems.map(({ type: itemType, item }) => Math.min(itemEndBounds(itemType, item).max, nextStart(others, laneOf(itemType, item.track), item.start + item.duration))))
-            : Math.max(...trimItems.map(({ type: itemType, item }) => Math.max(itemStartBounds(itemType, item).min, prevEnd(others, laneOf(itemType, item.track), item.start))));
+            ? Math.min(...trimItems.map(({ type: itemType, item }) => Math.min(itemEndBounds(itemType, item).max, nextStart(others, laneOf(itemType, item.trackId), item.start + item.duration))))
+            : Math.max(...trimItems.map(({ type: itemType, item }) => Math.max(itemStartBounds(itemType, item).min, prevEnd(others, laneOf(itemType, item.trackId), item.start))));
           for (const { type: itemType, item } of trimItems) {
             const itemEnd = item.start + item.duration;
             if (side === 'r') {
@@ -1158,7 +1159,7 @@ function LockBadge({ type, item }: { type: ItemType; item: AnyItem }) {
     onClick={(e) => {
       e.stopPropagation();
       const s = useStore.getState();
-      if (s.tracks[KIND_OF[type]][item.track]?.locked) return;
+      if (trackLocked(s, type, item.trackId)) return;
       // 選取它（連結、群組的一起）再解鎖：主體跳出那一組不會只解開一層
       s.select({ type, id: item.id });
       useStore.getState().toggleLockSelected();
@@ -1306,11 +1307,11 @@ function fxTriggerMarks(f: FxItem, trBlock: boolean): string {
   let marks: number[];
   if (trBlock) {
     // 轉場方塊：範圍內（含兩端）會套上轉場的剪接點
-    marks = cutPoints(s.clips, cutTracks(f, s.tracks), true).filter((p) => p >= f.start - 0.01 && p <= f.start + f.duration + 0.01);
+    marks = cutPoints(s.clips, cutTracks(f, s.tracks), s.tracks, true).filter((p) => p >= f.start - 0.01 && p <= f.start + f.duration + 0.01);
   } else {
     const tr = f.trigger;
     if (tr.kind === 'hits') marks = tr.hits.filter((h) => h.t > 1e-4).map((h) => f.start + h.t);
-    else marks = triggerMarks(tr.kind === 'cut' ? cutPoints(s.clips, cutTracks(f, s.tracks)) : triggerBeats(tr.every), f.start, f.start + f.duration, tr);
+    else marks = triggerMarks(tr.kind === 'cut' ? cutPoints(s.clips, cutTracks(f, s.tracks), s.tracks) : triggerBeats(tr.every), f.start, f.start + f.duration, tr);
   }
   return marks.slice(0, 400).map((p) => (p - f.start).toFixed(4)).join(',');
 }
@@ -1435,13 +1436,16 @@ function fxLevelLabel(tracks: Tracks, idx: number) {
 
 type TrackDrag = { moving: string[]; over: { kind: TrackKind; idx: number; edge: 'top' | 'bottom' } | null };
 
+/** 畫面上的軌道位置 → 軌道 id */
+const rowTrack = (r: Row): { kind: TrackKind; id: string } => ({ kind: r.kind, id: trackAt(useStore.getState().tracks, r.kind, r.idx) });
+
 /** 點軌道選取；Ctrl 點已選的軌道 = 取消選取，作用中的軌道改成還選著的最後一條 */
 function pickTrack(rows: Row[], r: Row, mode: 'single' | 'toggle' | 'range') {
   clickTrack(rows, r, mode);
   const keys = useTrackSel.getState().keys;
   const st = useStore.getState();
-  if (keys.includes(rowKey(r))) st.setActiveTrack(r);
-  else st.setActiveTrack(keys.length ? parseRowKey(keys[keys.length - 1]) : null);
+  if (keys.includes(rowKey(r))) st.setActiveTrack(rowTrack(r));
+  else st.setActiveTrack(keys.length ? rowTrack(parseRowKey(keys[keys.length - 1])) : null);
 }
 
 /** 刪除多條軌道（鎖住的也可以）；上面有項目先確認，整批算一步復原 */
@@ -1526,7 +1530,7 @@ export function Timeline() {
     () =>
       useStore.subscribe((s, p) => {
         if (s.selection === p.selection || !s.selection || !s.activeTrack) return;
-        const k = rowKey(s.activeTrack);
+        const k = rowKey({ kind: s.activeTrack.kind, idx: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id) });
         useTrackSel.setState({ keys: [k], anchor: k, focus: false });
       }),
     [],
@@ -1801,7 +1805,7 @@ export function Timeline() {
         const keys = pos.map((i) => rowKey(after[i]));
         useTrackSel.setState({ keys: moving.length > 1 || sel0.includes(me) ? keys : [keys[0]], anchor: keys[0] });
         const a = after[next.findIndex((r) => rowKey(r) === me)];
-        if (a) st.setActiveTrack(a);
+        if (a) st.setActiveTrack(rowTrack(a));
       },
     );
   };
@@ -1857,11 +1861,21 @@ export function Timeline() {
     ]);
   };
 
+  // 軌道改名：清空 = 改回預設名稱
+  const renameTrack = async (kind: TrackKind, idx: number) => {
+    const t = tracks[kind][idx];
+    if (!t) return;
+    const v = await promptDialog({ title: $t('重新命名'), value: t.name ?? `${NAMES[kind]} ${idx + 1}` });
+    if (v === null || v === undefined) return;
+    const name = v.trim();
+    S.renameTrack(kind, t.id, name && name !== `${NAMES[kind]} ${idx + 1}` ? name : undefined);
+  };
   const labelMenu = (e: React.MouseEvent, kind: TrackKind, idx: number) => {
     e.preventDefault();
     const st = tracks[kind][idx];
     const items: MenuItem[] = [
       { label: $t('選取軌道上所有片段'), action: !st.locked && trackItemKeys(kind, idx).length ? () => selectTrackItems(kind, idx) : undefined },
+      { label: $t('重新命名…'), action: () => void renameTrack(kind, idx) },
       { separator: true },
       addTrackMenu(e, kind, idx),
       { separator: true },
@@ -1931,8 +1945,9 @@ export function Timeline() {
   const rows = displayRows(tracks, upperAt);
 
   const renderLane = (kind: TrackKind, idx: number) => {
+    const tid = tracks[kind][idx]?.id;
     if (kind === 'video') {
-      const sorted = sortClips(clips.filter((c) => c.track === idx));
+      const sorted = sortClips(clips.filter((c) => c.trackId === tid));
       return [...sorted.map((c, i) => {
         const isDrop = dropClip?.clipId === c.id ? dropClip.action : null;
         return (
@@ -1958,16 +1973,16 @@ export function Timeline() {
             {isDrop === 'transitionOut' && <div className="transition ghost" style={{ left: (c.start + c.duration - 0.4) * pps, width: 0.4 * pps }}><ArrowRightToLine size={11} /></div>}
           </React.Fragment>
         );
-      }), ...anims.filter((a) => a.track === idx).map((a) => <AnimView key={a.id} a={a} pps={pps} sel={isSel('anim', a.id)} missing={a.slots.some((slot) => a.layers.some((l) => l.slotId === slot.id && !l.text) && (!slot.mediaId || !mediaUsable(mediaOf(slot.mediaId))))} />)];
+      }), ...anims.filter((a) => a.trackId === tid).map((a) => <AnimView key={a.id} a={a} pps={pps} sel={isSel('anim', a.id)} missing={a.slots.some((slot) => a.layers.some((l) => l.slotId === slot.id && !l.text) && (!slot.mediaId || !mediaUsable(mediaOf(slot.mediaId))))} />)];
     }
     if (kind === 'fx') {
       return effects
-        .filter((f) => f.track === idx)
+        .filter((f) => f.trackId === tid)
         .map((f) => (
           <FxView key={f.id} f={f} pps={pps} sel={isSel('effect', f.id)} name={(f.name ?? modName(f.moduleId)) + (f.stack?.length ? ` +${f.stack.length}` : '')} drop={dropFx === f.id} masked={!!f.mask && f.mask.shape !== 'none'} marks={fxTriggerMarks(f, isTrBlock(f))} tr={isTrBlock(f)} />
         ));
     }
-    return audios.filter((a) => a.track === idx && !attached.has(a.id)).map((a) => <AudioView key={a.id} a={a} m={mediaOf(a.mediaId)} pps={pps} sel={isSel('audio', a.id)} />);
+    return audios.filter((a) => a.trackId === tid && !attached.has(a.id)).map((a) => <AudioView key={a.id} a={a} m={mediaOf(a.mediaId)} pps={pps} sel={isSel('audio', a.id)} />);
   };
 
   /** 拖曳中：在目標位置顯示淡淡的「放開後的樣子」 */
@@ -2051,7 +2066,7 @@ export function Timeline() {
             return (
               <div
                 key={kind + idx}
-                className={`tl-row tlf-flow-row ${kind} ${st.locked ? 'locked' : ''} ${(activeTrack?.kind === kind && activeTrack.idx === idx) || trackSel.includes(rowKey({ kind, idx })) ? 'active' : ''} ${dragging ? 'row-dragging' : ''} ${ov ? `row-drop drop-${ov}` : ''} ${fxBoundary(i) ? 'fx-boundary' : ''} ${compact ? 'compact' : ''}`}
+                className={`tl-row tlf-flow-row ${kind} ${st.locked ? 'locked' : ''} ${(activeTrack?.kind === kind && activeTrack.id === st.id) || trackSel.includes(rowKey({ kind, idx })) ? 'active' : ''} ${dragging ? 'row-dragging' : ''} ${ov ? `row-drop drop-${ov}` : ''} ${fxBoundary(i) ? 'fx-boundary' : ''} ${compact ? 'compact' : ''}`}
                 style={{ height: h }}
                 data-row-kind={kind}
                 data-row-idx={idx}
@@ -2062,7 +2077,7 @@ export function Timeline() {
                   onContextMenu={(e) => labelMenu(e, kind, idx)}
                   title={kind === 'fx' ? $t('{0}\n拖曳到影片軌之間改變作用範圍，右鍵更多選項', fxLevelLabel(tracks, idx)) : $t('拖曳到任何位置調整順序（影片 / 特效 / 音訊軌可以交錯），下緣拖曳調整高度，右鍵更多選項')}
                 >
-                  <span className="tl-name">{ICONS[kind]} {NAMES[kind]} {idx + 1}</span>
+                  <span className="tl-name" title={st.name} onDoubleClick={(e) => { e.stopPropagation(); void renameTrack(kind, idx); }}>{ICONS[kind]} {st.name ?? `${NAMES[kind]} ${idx + 1}`}</span>
                   <span className="track-btns">
                     <button className={st.locked ? 'off' : ''} title={st.locked ? $t('解鎖軌道') : $t('鎖定軌道')} onPointerDown={(e) => e.stopPropagation()} onClick={() => S.toggleTrack(kind, idx, 'locked')}>{st.locked ? <Lock size={13} /> : <Unlock size={13} />}</button>
                     {kind !== 'audio' && (

@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -70,15 +71,15 @@ console.log('PASS missing slots and beat snap');
   console.log('PASS overall animation transform, stretch and legacy data');
 }
 
-useStore.setState({ anims: [base] });
+setTrackFixture({ anims: [base] });
 const saved = JSON.parse(JSON.stringify(packProject(useStore.getState())));
-assert.deepEqual(projectAnims(saved), JSON.parse(JSON.stringify([base])));
+assert.deepEqual(projectAnims(saved), JSON.parse(JSON.stringify(useStore.getState().anims)));
 assert.deepEqual(projectAnims({}), []);
 console.log('PASS project animation round trip');
 
 const reset = () => {
   resetHistory();
-  useStore.setState({ clips: [], effects: [], audios: [], anims: [base], tracks: { video: [{}], fx: [], audio: [] }, selected: ['anim:anim-test'], selection: { type: 'anim', id: 'anim-test' }, clipboard: null });
+  setTrackFixture({ clips: [], effects: [], audios: [], anims: [base], tracks: { video: [{}], fx: [], audio: [] }, selected: ['anim:anim-test'], selection: { type: 'anim', id: 'anim-test' }, clipboard: null });
   useSession.setState({ time: 2 });
   resetHistory();
 };
@@ -119,14 +120,14 @@ console.log('PASS animation store operations and undo');
     { id: 'v2', name: 'v2', kind: 'video', url: '', thumb: '', duration: 20, width: 1920, height: 1080 },
   ] as any;
   resetHistory();
-  useStore.setState({ media, anims: [], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] },
+  setTrackFixture({ media, anims: [], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] },
     clips: [makeClip({ id: 'c1', mediaId: 'v1', track: 0, start: 0, duration: 3, in: 5 }), makeClip({ id: 'c2', mediaId: 'v2', track: 0, start: 3, duration: 3, in: 1 })] });
   setBeatSource(() => [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4]);
   const id = placeAnim('crossShot', 0, 1.1)!;
   const a = useStore.getState().anims.find((x) => x.id === id)!;
   assert.equal(a.start, 1);
   assert.ok(Math.abs(a.duration - 2) < 1e-9);
-  assert.equal(a.track, 1);
+  assert.equal(trackNumber('video', a.trackId), 1);
   assert.equal(useStore.getState().tracks.video.length, 2);
   const slot = (role: string) => a.slots.find((x) => x.role === role)!;
   assert.equal(slot('subject').mediaId, 'v1');
@@ -138,7 +139,7 @@ console.log('PASS animation store operations and undo');
   console.log('PASS place animation: beat snap, slots from clips, upper track, replace one slot');
 
   // 空白處：圖片位置待補；我的動畫：這個專案沒有的素材變待補
-  useStore.setState({ clips: [], anims: [] });
+  setTrackFixture({ clips: [], anims: [] });
   const eid = placeAnim('step', 0, 0);
   const empty = useStore.getState().anims.find((x) => x.id === eid)!;
   assert.ok(empty.slots.every((x) => x.mediaId === null));
@@ -175,7 +176,7 @@ console.log('PASS animation store operations and undo');
 // 全用同一張：打開 = 其他位置換成同一張；換一個位置 = 全部一起換；關掉 = 只換那一個
 {
   const item = comboItem('tripleSlide', { id: 'same', start: 0, duration: 2, track: 0, under: { mediaId: 'a', sourceTime: 1 } });
-  useStore.setState({ anims: [item], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
+  setTrackFixture({ anims: [item], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
   patchAnimSlot('same', 'p2', { mediaId: 'b', sourceTime: 3 });
   const get = () => useStore.getState().anims[0];
   assert.deepEqual(get().slots.map((s) => s.mediaId), ['a', 'a', 'b', 'a']);
@@ -196,7 +197,7 @@ console.log('PASS animation store operations and undo');
 {
   setBeatSource(() => [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]);
   const item = { ...animTemplate('fly', { id: 'st', start: 1, duration: 2, subject: 'm' }), track: 0 };
-  useStore.setState({ anims: [item], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
+  setTrackFixture({ anims: [item], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
   const p = stretchPatch('anim', item, 1, 0.6) as Partial<typeof item>;
   assert.deepEqual(p.beatTimes!.map((b) => +b.toFixed(6)), item.beatTimes!.map((b) => +(b * 0.6).toFixed(6)));
   useStore.getState().patchItems({ 'anim:st': p });
@@ -244,7 +245,7 @@ console.log('PASS animation store operations and undo');
   const media = ['bg', 'A', 'B', 'C', 'old'].map((id) => ({ id, name: id, kind: 'image', url: '', thumb: '', duration: 1, width: 10, height: 10 })) as any;
   const t2 = { ...triple, id: 't2', start: 3 };
   const src = { ...triple, id: 'src', start: 6, slots: filled };
-  useStore.setState({ media, anims: [triple, t2, src], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
+  setTrackFixture({ media, anims: [triple, t2, src], clips: [], tracks: { video: [{}], fx: [], audio: [] } });
   assert.ok(copyAnimImages('src'));
   assert.equal(pasteAnimImages(['t2', 't']), 2);
   const got = useStore.getState().anims.find((a) => a.id === 't2')!;

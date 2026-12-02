@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 import { strict as assert } from 'node:assert';
@@ -39,7 +40,7 @@ for (const variant of SPEED_VARIANTS) {
 assert.equal(thumbnails.size, SPEED_VARIANTS.length, 'each library beat variant has a distinct four-beat curve');
 assert.equal(beatVariantOf('remap-beat-unknown'), null);
 const storeClip = makeClip({ id: 'beat-library', mediaId: 'v', start: 0, duration: 2 });
-useStore.setState({ clips: [storeClip], media: [media], modules: BUILTIN_MODULES });
+setTrackFixture({ clips: [storeClip], media: [media], modules: BUILTIN_MODULES });
 useStore.getState().setRemap(storeClip.id, beatModuleId('rewindToCut'));
 const selectedRemap = useStore.getState().clips[0].remap;
 assert.equal(selectedRemap.moduleId, 'remap-beat', 'library selection stores the beat remap engine ID');
@@ -61,7 +62,7 @@ for (let i = 0; i <= 40; i++) {
   assert.ok(Math.abs(evalKeys(beatRemapKeys(fc.remap, fractionalDuration), t) - evalKeys(oldFractional, t)) < 1e-7, `fractional @ ${t}`);
 }
 
-const clip = makeClip({ id: 'c', mediaId: 'v', duration: 2, remap: { moduleId: 'remap-beat', params: {}, beat: { variant: 'beatPulse', intensity: .5, beatTimes: clipBeatTimes({ start: 0, duration: 2 }, grid) } } });
+const clip = makeClip({ id: 'c', mediaId: 'v', trackId: 'v0', duration: 2, remap: { moduleId: 'remap-beat', params: {}, beat: { variant: 'beatPulse', intensity: .5, beatTimes: clipBeatTimes({ start: 0, duration: 2 }, grid) } } });
 assert.equal(beatRemapAligned(clip, grid), true);
 const moved = { ...clip, start: .2 };
 assert.equal(beatRemapAligned(moved, grid), false);
@@ -70,7 +71,7 @@ assert.equal(beatRemapAligned(aligned, grid), true);
 const stretched = { ...clip, ...(stretchPatch('clip', clip, 0, 1.5) as any) };
 assert.equal(beatRemapAligned(stretched, grid), false);
 assert.equal(stretched.remap.beat.beatTimes.at(-1), 3);
-const doc = { media: [media], clips: [clip], effects: [], audios: [], anims: [], markers: [], tracks: { video: [{}], fx: [{}], audio: [{}] } };
+const doc = { media: [media], clips: [clip], effects: [], audios: [], anims: [], markers: [], tracks: { video: [{ id: 'v0' }], fx: [{ id: 'f0' }], audio: [{ id: 'a0' }] } };
 const loaded = validateProject(JSON.parse(JSON.stringify(doc)));
 assert.deepEqual(loaded.clips[0].remap.beat, clip.remap.beat);
 assert.equal(validateProject({ ...doc, clips: [{ ...clip, remap: { moduleId: 'remap-pingpong', params: {} } }] }).clips.length, 1);

@@ -335,7 +335,7 @@ export function aeSong(s: S, st: Pick<AutoEditSettings, 'song'>): AeSong | null 
 export const songKey = (song: Pick<AeSong, 'mediaId' | 'a' | 'b'>) => `${song.mediaId}:${song.a}:${song.b - song.a}`;
 /** 歌放上時間軸的音訊片段（start = 時間軸秒數） */
 export const songClip = (song: AeSong, start: number, id: string, take?: string): AudioClip => ({
-  id, mediaId: song.mediaId, track: 0, start, duration: song.b - song.a, in: song.a, volume: 1, fadeIn: 0, fadeOut: 0, rate: 1, ...(take ? { take } : {}),
+  id, mediaId: song.mediaId, trackId: id, start, duration: song.b - song.a, in: song.a, volume: 1, fadeIn: 0, fadeOut: 0, rate: 1, ...(take ? { take } : {}),
 });
 
 /** 可以拿來剪的素材（影片 / 圖片，素材庫順序） */

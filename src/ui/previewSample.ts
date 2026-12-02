@@ -81,7 +81,7 @@ export function sampleCtx(base: RenderCtx, format: { w: number; h: number }): { 
       audios: [],
       videoTracks: [[a, b]],
       effects: [],
-      tracks: { video: [{}], fx: [], audio: [] },
+      tracks: { video: [{ id: a.trackId }], fx: [], audio: [] },
       media: new Map([...base.media, [ma.id, ma], [mb.id, mb]]),
       linked: new Set(),
     },

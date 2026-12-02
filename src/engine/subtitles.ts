@@ -60,16 +60,16 @@ export function addSrtCues(cues: Cue[], source: 'SRT' | 'LRC' | 'AI' = 'SRT'): n
   if (!cues.length) return 0;
   const s = useStore.getState();
   // 先用空的影片軌（最上層的優先；鎖住、不接收字幕的不用），沒有才新增
-  const used = new Set(s.clips.map((c) => c.track));
+  const used = new Set(s.clips.map((c) => c.trackId));
   let track = -1;
   for (let i = s.tracks.video.length - 1; i >= 0; i--) {
     const t = s.tracks.video[i];
-    if (!used.has(i) && !t.locked && !t.noCaptions) { track = i; break; }
+    if (!used.has(t.id) && !t.locked && !t.noCaptions) { track = i; break; }
   }
   if (track < 0) { track = s.tracks.video.length; s.addTrack('video'); }
   const preset = TEXT_PRESETS.find((p) => p.id === 'subtitle')!;
   const clips = cues.map((cue) => makeClip({
-    id: uid(), mediaId: '', track, start: cue.start, duration: cue.end - cue.start,
+    id: uid(), mediaId: '', trackId: useStore.getState().tracks.video[track].id, start: cue.start, duration: cue.end - cue.start,
     // 自動字幕不設名稱：時間軸直接顯示內文，改字也會跟著變
     fit: 'contain', name: source === 'AI' ? undefined : source, text: { ...DEFAULT_TEXT, ...preset.style, text: cue.text },
     transform: { ...makeClip({ mediaId: '' }).transform, y: preset.y },
@@ -82,9 +82,9 @@ export function addSrtCues(cues: Cue[], source: 'SRT' | 'LRC' | 'AI' = 'SRT'): n
 
 /** 字幕／歌詞分頁要接收的字幕（排除設成不接收字幕的影片軌），依時間排序 */
 export const captionList = (clips: Clip[], tracks?: Tracks) =>
-  clips.filter((c) => isCaptionClip(c) && !tracks?.video[c.track]?.noCaptions).sort((a, b) => a.start - b.start || a.track - b.track);
+  clips.filter((c) => isCaptionClip(c) && !tracks?.video.find((t) => t.id === c.trackId)?.noCaptions).sort((a, b) => a.start - b.start || (tracks?.video.findIndex((t) => t.id === a.trackId) ?? 0) - (tracks?.video.findIndex((t) => t.id === b.trackId) ?? 0));
 const received = () => { const s = useStore.getState(); return captionList(s.clips, s.tracks); };
-const isReceived = (c: Clip) => isCaptionClip(c) && !useStore.getState().tracks.video[c.track]?.noCaptions;
+const isReceived = (c: Clip) => isCaptionClip(c) && !useStore.getState().tracks.video.find((t) => t.id === c.trackId)?.noCaptions;
 
 /** 切換某條影片軌是否接收字幕 */
 export function setTrackCaptions(idx: number, on: boolean) {
@@ -117,7 +117,7 @@ export function readingSpeed(text: string, duration: number): { cps: number; fas
   return { cps, fast: cps > (cjk ? 9 : 20) };
 }
 
-const locked = (c: Clip) => !!useStore.getState().tracks.video[c.track]?.locked;
+const locked = (c: Clip) => !!useStore.getState().tracks.video.find((t) => t.id === c.trackId)?.locked;
 const freshFx = (c: Clip) => c.effects?.map((f) => ({ ...structuredClone(f), id: uid() }));
 
 /** 在 time 加一段空白字幕（播放頭在某段字幕裡 → 接在那段後面）；樣式沿用附近的字幕。回傳新片段 id */
@@ -128,14 +128,14 @@ export function addCue(time: number): string | null {
   let start = cur ? cur.start + cur.duration : Math.max(0, time);
   const ref = cur ?? [...caps].reverse().find((c) => c.start <= start) ?? caps[0];
   let track: number;
-  if (ref) track = ref.track;
+  if (ref) track = s.tracks.video.findIndex((t) => t.id === ref.trackId);
   else {
     track = s.tracks.video.length;
     s.addTrack('video');
     s = useStore.getState();
   }
   if (s.tracks.video[track]?.locked) return null;
-  const same = s.clips.filter((c) => c.track === track).sort((a, b) => a.start - b.start);
+  const same = s.clips.filter((c) => c.trackId === s.tracks.video[track]?.id).sort((a, b) => a.start - b.start);
   for (const c of same) if (start >= c.start - 1e-4 && start < c.start + c.duration - 1e-4) start = c.start + c.duration;
   const next = same.find((c) => c.start >= start - 1e-4);
   const duration = Math.min(2, next ? next.start - start : Infinity);
@@ -143,7 +143,7 @@ export function addCue(time: number): string | null {
   const preset = TEXT_PRESETS.find((p) => p.id === 'subtitle')!;
   const base = makeClip({ mediaId: '' });
   const clip = makeClip({
-    id: uid(), mediaId: '', track, start, duration, fit: 'contain',
+    id: uid(), mediaId: '', trackId: s.tracks.video[track].id, start, duration, fit: 'contain',
     text: { ...(ref?.text ?? { ...DEFAULT_TEXT, ...preset.style }), text: '' },
     transform: ref ? { ...ref.transform } : { ...base.transform, y: preset.y },
     transitionIn: ref?.transitionIn ? structuredClone(ref.transitionIn) : null,
@@ -175,7 +175,7 @@ export function splitCue(id: string, time: number, caret?: number): string | nul
   useStore.setState({ selection: { type: 'clip', id }, selected: [`clip:${id}`] });
   useStore.getState().splitAtTimes([t]);
   const after = useStore.getState();
-  const back = after.clips.find((x) => x.id !== id && x.track === c.track && Math.abs(x.start - t) < 1e-4);
+  const back = after.clips.find((x) => x.id !== id && x.trackId === c.trackId && Math.abs(x.start - t) < 1e-4);
   useStore.setState({
     clips: after.clips.map((x) => (x.id === id ? { ...x, text: { ...x.text!, text: a } } : back && x.id === back.id ? { ...x, text: { ...x.text!, text: b } } : x)),
   });

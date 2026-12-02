@@ -2,6 +2,8 @@
 
 export type TrackKind = 'video' | 'fx' | 'audio';
 export interface TrackState {
+  id: string;
+  name?: string;
   hidden?: boolean;
   muted?: boolean;
   locked?: boolean;
@@ -18,7 +20,10 @@ export const TRACK_H: Record<'video' | 'fx' | 'audio', number> = { video: 58, fx
 /** 設定「軌道高度」大 / 中 / 小：沒有自己調過高度的軌道用這個（主時間軸、自動剪輯的編排都是） */
 export const TRACK_SCALE = { s: 0.75, m: 1, l: 1.35 } as const;
 export type Tracks = Record<TrackKind, TrackState[]>;
-export const DEFAULT_TRACKS: Tracks = { video: [{}], fx: [{}], audio: [{}] };
+export const newTrack = (): TrackState => ({ id: crypto.randomUUID() });
+export const DEFAULT_TRACKS = (): Tracks => ({ video: [newTrack()], fx: [newTrack()], audio: [newTrack()] });
+export const trackIndex = (tracks: Tracks, kind: TrackKind, id: string): number => tracks[kind].findIndex((t) => t.id === id);
+export const trackAt = (tracks: Tracks, kind: TrackKind, i: number): string => tracks[kind][i]?.id ?? '';
 
 /** 特效軌下面有幾條影片軌（0 ~ 影片軌數） */
 export function fxLevel(tracks: Tracks, idx: number): number {
@@ -76,7 +81,7 @@ export function tracksFromOrder(
   let nv = 0;
   for (let i = vis.length - 1; i >= 0; i--) {
     const r = vis[i];
-    const st = tracks[r.kind][r.idx] ?? {};
+    const st = tracks[r.kind][r.idx] ?? newTrack();
     if (r.kind === 'video') {
       maps.video.set(r.idx, nv++);
       next.video.push(st);
@@ -90,7 +95,7 @@ export function tracksFromOrder(
   for (const r of order) {
     if (r.kind !== 'audio') { seen++; continue; }
     maps.audio.set(r.idx, next.audio.length);
-    next.audio.push({ ...(tracks.audio[r.idx] ?? {}), row: seen });
+    next.audio.push({ ...(tracks.audio[r.idx] ?? newTrack()), row: seen });
   }
   return { tracks: next, maps };
 }

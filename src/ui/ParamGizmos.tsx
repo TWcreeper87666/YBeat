@@ -1,7 +1,7 @@
 import { useSession } from '../sessionStore';
 import React from 'react';
 import { clientToCanvasPoint } from './canvasPoint';
-import { useStore, parseTrSel, type Clip } from '../store';
+import { useStore, parseTrSel, trackIndex, type Clip } from '../store';
 import { $t, displayName } from '../i18n';
 import { paramAt, parseParams, pointCh, resolveParams, type ParamDef, type ParamValues } from '../engine/params';
 import { upsertKey, type Keyframe } from '../engine/keyframes';
@@ -102,7 +102,7 @@ function useTargets(): Target[] {
           defs,
           values: at(defs, fx.params, fx.keys, local),
           set: fxWriter(host, (c) => c, () => useStore.getState().effects.find((f) => f.id === fx.id)?.keys, local),
-          follow: followInfo(defs, fx.follow, () => subjectClipUnder(makeCtx(useStore.getState()), fxLevel(useStore.getState().tracks, fx.track), time, fx.subjectFrom)),
+          follow: followInfo(defs, fx.follow, () => subjectClipUnder(makeCtx(useStore.getState()), fxLevel(useStore.getState().tracks, trackIndex(useStore.getState().tracks, 'fx', fx.trackId)), time, fx.subjectFrom)),
           setFollow: (name, f) => {
             const cur = useStore.getState().effects.find((x) => x.id === fx.id);
             if (cur) useStore.getState().updateEffect(fx.id, { follow: { ...(cur.follow ?? {}), [name]: f } });
@@ -156,7 +156,7 @@ function useTargets(): Target[] {
           },
           // 轉入：前一段 = 同軌前一個片段、後一段 = 這個片段；轉出：前一段 = 這個片段（後面沒有片段）
           follow: followInfo(defs, tr.follow, (f) => {
-            const sorted = sortClips(clips.filter((x) => x.track === c.track));
+            const sorted = sortClips(clips.filter((x) => x.trackId === c.trackId));
             const i = sorted.findIndex((x) => x.id === c.id);
             const from = side === 'out' ? c : sorted[i - 1] ?? c;
             const pick = f.side === 'to' ? c : from;
@@ -175,7 +175,7 @@ function useTargets(): Target[] {
 
 /** 播放頭在轉場範圍內才顯示（畫面上看得到效果時才好對位置） */
 function trVisible(clips: Clip[], c: Clip, side: 'in' | 'out', time: number) {
-  const sorted = sortClips(clips.filter((x) => x.track === c.track));
+  const sorted = sortClips(clips.filter((x) => x.trackId === c.trackId));
   const i = sorted.findIndex((x) => x.id === c.id);
   const w = transitionWindow(sorted[i - 1], c, side, sorted[i + 1]);
   return !!w && time >= w.t0 && time < w.t0 + w.d;

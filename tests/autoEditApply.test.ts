@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -29,7 +30,7 @@ const media: Media[] = [
   { id: 'i', name: 'i.jpg', kind: 'image', url: '', width: 1080, height: 1920, duration: 0, thumb: '', hasAudio: false },
 ];
 const reset = (clips = 0) => {
-  useStore.setState({
+  setTrackFixture({
     media, clips: clips ? [makeClip({ mediaId: 'v', start: 0, duration: 1 })] : [], audios: [], effects: [],
     tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: null, selected: [],
   });
@@ -64,17 +65,17 @@ ok(effects[0].duration <= 0.5, '衝擊特效只打一下（不超過一拍）');
 
 // 空的時間軸：直接用唯一的影片軌，特效放在影片軌上方
 applyProposals([{ summary: '', op: { op: 'add_items', clips, effects } }]);
-ok(S().tracks.video.length === 1 && S().clips.length === 3 && S().clips.every((c) => c.track === 0), '空時間軸 → 用原本的影片軌');
-const ft = S().effects[0].track;
-ok(S().effects.every((e) => e.track === ft) && fxLevel(S().tracks, ft) >= S().tracks.video.length, '點綴在影片軌上方的特效軌');
+ok(S().tracks.video.length === 1 && S().clips.length === 3 && S().clips.every((c) => trackNumber('video', c.trackId) === 0), '空時間軸 → 用原本的影片軌');
+const ft = S().effects[0].trackId;
+ok(S().effects.every((e) => e.trackId === ft) && fxLevel(S().tracks, trackNumber('fx', ft)) >= S().tracks.video.length, '點綴在影片軌上方的特效軌');
 undo();
 ok(S().clips.length === 0 && S().effects.length === 0, '一步復原');
 
 // 已經有片段：新增一條最上層的影片軌
 reset(1);
 applyProposals([{ summary: '', op: { op: 'add_items', clips, effects } }]);
-ok(S().tracks.video.length === 2 && S().clips.filter((c) => c.track === 1).length === 3 && S().clips.filter((c) => c.track === 0).length === 1, '有內容 → 新增最上層影片軌，不動原本的片段');
-ok(S().effects.every((e) => fxLevel(S().tracks, e.track) >= 2), '特效軌在新影片軌上方');
+ok(S().tracks.video.length === 2 && S().clips.filter((c) => trackNumber('video', c.trackId) === 1).length === 3 && S().clips.filter((c) => trackNumber('video', c.trackId) === 0).length === 1, '有內容 → 新增最上層影片軌，不動原本的片段');
+ok(S().effects.every((e) => fxLevel(S().tracks, trackNumber('fx', e.trackId)) >= 2), '特效軌在新影片軌上方');
 
 // 主體跳出：計畫 → 片段
 reset();
@@ -91,9 +92,9 @@ const pp = planItems(popPlan, src, S());
 // 主體跳出 = 一個動畫（不再是一堆片段）
 const anim = pp.anims[0];
 const subjLayer = anim?.layers.find((l) => anim.slots.find((x) => x.id === l.slotId)?.role === 'subject')!;
-const revealClip = pp.clips.find((c) => c.track === 0 && c.start === 4)!;
-ok(pp.anims.length === 1 && pp.clips.every((c) => c.track === 0), '主體跳出變成一個動畫，鏡頭只在底下那層');
-ok(anim.start === 2 && anim.start + anim.duration === 4 && anim.track === 1 && anim.presetId === 'shake', '動畫：在揭露拍前 4 拍、剛好結束在揭露拍、上面一層');
+const revealClip = pp.clips.find((c) => c.trackId === pp.clips[0].trackId && c.start === 4)!;
+ok(pp.anims.length === 1 && pp.clips.every((c) => c.trackId === pp.clips[0].trackId), '主體跳出變成一個動畫，鏡頭只在底下那層');
+ok(anim.start === 2 && anim.start + anim.duration === 4 && anim.trackId !== pp.clips[0].trackId && anim.presetId === 'shake', '動畫：在揭露拍前 4 拍、剛好結束在揭露拍、上面一層');
 ok(anim.slots.find((x) => x.role === 'subject')!.mediaId === 'i' && anim.slots.find((x) => x.role === 'subject')!.cutout?.mode === 'auto', '主體：那張圖、去背');
 ok(subjLayer.keys.scaleX!.map((k) => k.v).join() === '0.55,0.7,0.85,1,1' && subjLayer.keys.scaleX![0].ease === 'hold', '每拍放大一級（停住型關鍵影格），最後 = 1');
 ok(Math.abs(subjLayer.keys.x![0].v - 0.09) < 1e-9 && subjLayer.keys.x!.at(-1)!.v === 0, '縮放時位移補償，主體留在原位；最後位移 0 跟完整圖對齊');
@@ -113,7 +114,7 @@ ok(!revealClip.transitionIn && revealClip.keys.scaleX![0].v === 1 && revealClip.
   };
   const r = planItems(plan, src, S(), [v, frame]);
   const sub = r.anims[0]?.slots.find((x) => x.role === 'subject');
-  const rev = r.clips.find((c) => c.track === 0 && c.start === 4)!;
+  const rev = r.clips.find((c) => c.trackId === r.clips[0].trackId && c.start === 4)!;
   ok(!!sub && sub.mediaId === 'v' && sub.sourceTime === 3 && sub.cutout?.mode === 'auto', '動畫的主體：原影片的那一格（3 秒）、去背');
   ok(!!rev && rev.mediaId === 'v' && rev.in === 3 && rev.remap?.moduleId !== 'remap-curve', '揭露拍：同一支影片從那一格接著播（正常速度）');
 }
@@ -133,15 +134,15 @@ ok(!revealClip.transitionIn && revealClip.keys.scaleX![0].v === 1 && revealClip.
   const fl = fx.find((e) => e.moduleId === 'fx-flash')?.audio?.intensity;
   ok(!!fl && fl.source === 'random' && fl.max === 0.9 && typeof fl.seed === 'number', '閃白強度隨機');
   const lv = fx.find((e) => e.moduleId === 'fx-zoompulse')?.audio?.amount;
-  ok(!!lv && lv.source === 'level' && (src.audio ? JSON.stringify(lv.from) === JSON.stringify({ audio: [src.audio.track] }) : !lv.from), '跟音量的只聽音樂');
+  ok(!!lv && lv.source === 'level' && (src.audio ? JSON.stringify(lv.from) === JSON.stringify({ audio: [src.audio.trackId] }) : !lv.from), '跟音量的只聽音樂');
   ok(!fx.find((e) => e.moduleId === 'fx-vignette')?.audio, '暗角不跟著動');
   // 不合併：每一層各自一個特效、各自一條軌（屬性面板才對得到編排的方塊）
-  ok(fx.length === 3 && fx.every((e) => !e.stack) && fx.map((e) => e.track).sort().join() === '0,1,2', '同範圍的特效層不合併、各一條軌');
-  ok(overlayTrack(plan, 2, { lanes: new Set([1]) }) === 1 && hidden.find((e) => e.moduleId === 'fx-vignette')?.track === 1, '隱藏一層：後面的軌道往前補、對應算法一樣');
+  ok(fx.length === 3 && fx.every((e) => !e.stack) && new Set(fx.map((e) => e.trackId)).size === 3, '同範圍的特效層不合併、各一條軌');
+  ok(overlayTrack(plan, 2, { lanes: new Set([1]) }) === 1 && hidden.find((e) => e.moduleId === 'fx-vignette')?.trackId !== hidden[0].trackId, '隱藏一層：後面的軌道往前補、對應算法一樣');
   // 屬性面板改過的方塊：照改過的內容放，時間照方塊
   const edited = planItems({ ...plan, overlays: plan.overlays.map((o) => o.lane === 2 ? { ...o, b0: 2, edit: { moduleId: 'fx-grain', params: { amount: 0.3 }, keys: { amount: [] } } } : o) }, src, S()).effects;
   const g = edited.find((e) => e.moduleId === 'fx-grain');
-  ok(!!g && g.params.amount === 0.3 && g.start === 1 && g.duration === 3 && g.track === 2 && !edited.some((e) => e.moduleId === 'fx-vignette'), '改過的特效方塊照改過的內容放');
+  ok(!!g && g.params.amount === 0.3 && g.start === 1 && g.duration === 3 && new Set(edited.map((e) => e.trackId)).size === 3 && !edited.some((e) => e.moduleId === 'fx-vignette'), '改過的特效方塊照改過的內容放');
 }
 
 // 跟拍變速：計畫 → 變速曲線片段
@@ -173,7 +174,7 @@ const base = makeClip({ mediaId: 'i', start: 0, duration: 2, track: 0 });
 const top1 = makeClip({ mediaId: 'i', start: 0, duration: 1, track: 1, aiMatte: true });
 const top2 = makeClip({ mediaId: 'i', start: 0, duration: 1, track: 2 });
 applyProposals([{ summary: '', op: { op: 'add_items', clips: [base, top1, top2], effects: [] } }]);
-const tr = (id: string) => S().clips.find((c) => c.id === id)?.track;
+const tr = (id: string) => trackNumber('video', S().clips.find((c) => c.id === id)?.trackId ?? '');
 ok(S().tracks.video.length === 4 && tr(base.id) === 1 && tr(top1.id) === 2 && tr(top2.id) === 3, `三層 → 三條新軌（原本的在最下面）：${[tr(base.id), tr(top1.id), tr(top2.id)]}`);
 reset();
 applyProposals([{ summary: '', op: { op: 'add_items', clips: [base, top1], effects: [] } }]);
@@ -182,7 +183,7 @@ ok(S().tracks.video.length === 2 && tr(base.id) === 0 && tr(top1.id) === 1, '空
   reset();
   const txt = makeClip({ mediaId: '', start: 0, duration: 1, track: 1, text: { text: 'BEAT' } as any });
   applyProposals([{ summary: '', op: { op: 'add_items', clips: [makeClip({ mediaId: 'i', start: 0, duration: 1 }), txt], effects: [] } }]);
-  ok(S().clips.some((c) => c.text?.text === 'BEAT' && c.track === 1), '文字片段（沒有素材）也會放上去');
+  ok(S().clips.some((c) => c.text?.text === 'BEAT' && trackNumber('video', c.trackId) === 1), '文字片段（沒有素材）也會放上去');
 }
 
 // 面板設定也能復原（能量曲線、數字），而且跟時間軸在同一條紀錄裡
@@ -221,7 +222,7 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
 {
   reset();
   const long: Media = { ...media[0], id: 'L', duration: 60 };
-  useStore.setState({ media: [...media, long] });
+  setTrackFixture({ media: [...media, long] });
   const st = { ...useAutoEdit.getState(), pick: 'list' as const, segs: [{ id: 's1', mediaId: 'L', a: 10, b: 13 }, { id: 's2', mediaId: 'L', a: 40, b: 50 }, { id: 's3', mediaId: 'i', a: 0, b: 0 }, { id: 's4', mediaId: 'gone', a: 0, b: 1 }] };
   const feet = aeFootage(S(), st);
   ok(feet.length === 3 && feet[0].id === 'L@s1' && feet[0].duration === 3 && feet[0].from === 10 && feet[0].srcId === 'L' && feet[2].id === 'i', '片段 → 虛擬素材；圖片用原素材；不存在的素材略過');
@@ -302,7 +303,7 @@ ok(S().clips.length === 0 && useAutoEdit.getState().kenBurns, '巢狀交易一�
   const late = [makeClip({ mediaId: 'i', start: end, duration: 1, track: 0 }), makeClip({ mediaId: 'i', start: end, duration: 1, track: 1 })];
   const n0 = S().tracks.video.length;
   applyProposals([{ summary: '', op: { op: 'add_items', clips: late, effects: [], audios: [{ id: 'au', mediaId: 'i', track: 0, start: end, duration: 1, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, rate: 1 }] } }]);
-  const tr = (id: string) => S().clips.find((c) => c.id === id)?.track;
+  const tr = (id: string) => trackNumber('video', S().clips.find((c) => c.id === id)?.trackId ?? '');
   ok(tr(late[0].id) === 0 && tr(late[1].id) === 1 && S().tracks.video.length === Math.max(n0, 2), `接在後面：基本層用第一條軌（${tr(late[0].id)}, ${tr(late[1].id)}）`);
   ok(S().audios.some((a) => a.id === 'au'), '音樂也放上去');
 }
@@ -338,7 +339,7 @@ if (fails) {
 // 屬性面板改過的動畫（PlanPop.edit）：重排照改過的內容放，時間 / 位置照方塊；拖長度照樣用改過的
 {
   const base = planItems(popPlan, src, S()).anims[0];
-  const { id: _i, start: _s, duration: _d, track: _t, group: _g, take: _k, beatTimes: _b, ...edit } = base;
+  const { id: _i, start: _s, duration: _d, trackId: _t, group: _g, take: _k, beatTimes: _b, ...edit } = base;
   edit.name = '改過';
   edit.slots = edit.slots.map((x) => x.role === 'subject' ? { ...x, cutout: { mode: 'auto' as const, edit: { mediaId: 'i', fix: [] } } } : x);
   const again = planItems({ ...popPlan, pops: [{ ...popPlan.pops[0], edit }] }, src, S()).anims[0];

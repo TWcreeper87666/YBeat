@@ -117,7 +117,7 @@ function apply(d: Doc) {
     return ids[type]?.has(id);
   });
   const at = s.activeTrack;
-  const activeTrack = at && at.idx < d.tracks[at.kind].length ? at : null;
+  const activeTrack = at && d.tracks[at.kind].some((t) => t.id === at.id) ? at : null;
   const { aux } = d;
   useStore.setState({ ...projectDocOf(d), selection: exists ? sel : null, selected: selected.length === s.selected.length ? s.selected : selected, activeTrack });
   for (const x of sides) if (aux[x.key] && !shallowSame(aux[x.key], x.pick())) x.put(aux[x.key]);

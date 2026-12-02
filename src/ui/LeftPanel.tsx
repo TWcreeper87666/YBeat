@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
-import { attachedAudioIds, keyOf, uid, usedMediaIds, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { attachedAudioIds, keyOf, uid, usedMediaIds, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, trackIndex, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
 import { allTakes } from '../engine/takes';
 import { mediaUseCount } from '../engine/itemTypes';
 import { fxLevel } from '../engine/tracks';
@@ -609,7 +609,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
         ];
       }
       const st = useStore.getState();
-      const track = st.activeTrack?.kind === 'video' ? st.activeTrack.idx : st.selection?.type === 'clip' ? st.clips.find((c) => c.id === st.selection!.id)?.track ?? 0 : st.tracks.video.length - 1;
+      const track = Math.max(0, st.activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', st.activeTrack.id) : st.selection?.type === 'clip' ? trackIndex(st.tracks, 'video', st.clips.find((c) => c.id === st.selection!.id)?.trackId ?? '') : st.tracks.video.length - 1);
       const go = (scope: TrScope) => toast($t('已套用到 {0} 個位置', useStore.getState().applyTransitions(track, scope, { moduleId: m.id })));
       const name = $t('影片 {0}', track + 1);
       return [
@@ -892,9 +892,9 @@ function infoRows(it: { start: number; duration: number }, media?: Media, setDur
 }
 
 /** 改速度導致片段變長時，不能蓋到同軌下一個片段：回傳允許的最大長度 */
-function maxDurFor(type: 'clip' | 'audio' | 'effect', it: { id: string; start: number; duration: number; track: number }) {
+function maxDurFor(type: 'clip' | 'audio' | 'effect', it: { id: string; start: number; duration: number; trackId: string }) {
   const s = useStore.getState();
-  return nextStart(spansOf(s, new Set([`${type}:${it.id}`])), laneOf(type, it.track), it.start + it.duration) - it.start;
+  return nextStart(spansOf(s, new Set([`${type}:${it.id}`])), laneOf(type, it.trackId), it.start + it.duration) - it.start;
 }
 
 /** 變速時保持音調：開 = 只變速度；關 = 像錄音帶一樣音調跟著變 */
@@ -991,7 +991,7 @@ function textSection(clip: Clip & { text: TextStyle }): Section {
   const t = clip.text;
   const sh = shadowOf(t);
   // 所在的影片軌有接收字幕 → 可以把設定套用到全部字幕
-  const captioned = !useStore.getState().tracks.video[clip.track]?.noCaptions;
+  const captioned = !useStore.getState().tracks.video.find((t) => t.id === clip.trackId)?.noCaptions;
   return {
     id: 'text',
     title: $t('文字'),
@@ -1565,9 +1565,10 @@ function SourcePick({ from, title, body }: { from: AudioFrom | undefined; title:
 /** 來源挑選視窗：全部，或勾選音訊軌 / 影片軌（影片片段本身的聲音），可以多選 */
 function DriveSourceBody({ from, set }: { from: AudioFrom | undefined; set: (f: AudioFrom | undefined) => void }) {
   const tracks = useStore((s) => s.tracks);
-  const flip = (kind: 'audio' | 'video', i: number) => {
+  const flip = (kind: 'audio' | 'video', id: string) => {
     const cur = from?.[kind] ?? [];
-    const l = cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i].sort((a, b) => a - b);
+    const order = tracks[kind].map((t) => t.id);
+    const l = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id].sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const next: AudioFrom = { ...from, [kind]: l.length ? l : undefined };
     set(hasFrom(next) ? next : undefined);
   };
@@ -1575,9 +1576,9 @@ function DriveSourceBody({ from, set }: { from: AudioFrom | undefined; set: (f: 
     <div className="src-pick">
       <Check v={!hasFrom(from)} on={() => set(undefined)}>{$t('全部')}</Check>
       <div className="src-pick-title">{$t('音訊軌')}</div>
-      {tracks.audio.map((_, i) => <Check key={`a${i}`} v={!!from?.audio?.includes(i)} on={() => flip('audio', i)}>{$t('音訊 {0}', i + 1)}</Check>)}
+      {tracks.audio.map((t, i) => <Check key={t.id} v={!!from?.audio?.includes(t.id)} on={() => flip('audio', t.id)}>{t.name ?? $t('音訊 {0}', i + 1)}</Check>)}
       <div className="src-pick-title">{$t('影片軌')}</div>
-      {tracks.video.map((_, i) => <Check key={`v${i}`} v={!!from?.video?.includes(i)} on={() => flip('video', i)}>{$t('影片 {0}', i + 1)}</Check>)}
+      {tracks.video.map((t, i) => <Check key={t.id} v={!!from?.video?.includes(t.id)} on={() => flip('video', t.id)}>{t.name ?? $t('影片 {0}', i + 1)}</Check>)}
     </div>
   );
 }
@@ -1680,7 +1681,7 @@ async function saveFxCombo(fxId: string) {
   if (!f) return;
   const name = await promptDialog({ title: $t('存成組合'), value: itemName('effect', f, [], useStore.getState().modules) });
   if (!name?.trim()) return;
-  const { id: _id, start: _s, track: _t, group: _g, name: _n, ...rest } = structuredClone(f);
+  const { id: _id, start: _s, trackId: _t, group: _g, name: _n, ...rest } = structuredClone(f);
   const P = usePrefs.getState();
   P.set({ fxCombos: [...P.fxCombos, { id: COMBO_PREFIX + uid(), name: name.trim(), fx: rest }] });
   toast($t('已存成組合'));
@@ -1765,7 +1766,7 @@ function blockFollowable(fx: FxItem): boolean {
 function subjectFromRows(fx: FxItem): { label: string; node: React.ReactNode }[] {
   if (!blockFollowable(fx)) return [];
   const s = useStore.getState();
-  const lv = fxLevel(s.tracks, fx.track);
+  const lv = fxLevel(s.tracks, trackIndex(s.tracks, 'fx', fx.trackId));
   const set = (v: string) => updateEffectById(fx.id, { subjectFrom: v === '' ? undefined : Number(v) });
   return [{
     label: $t('追蹤軌道'),
@@ -1829,7 +1830,7 @@ const triggerValue = (t?: FxTrigger) => (!t ? 'once' : t.kind === 'beat' ? `b${t
 function toManualTrigger(fx: FxItem, mod: Module | undefined): FxTrigger {
   const s = useStore.getState();
   const tr = fx.trigger;
-  const pts = !tr || tr.kind === 'hits' ? [] : tr.kind === 'cut' ? cutPoints(s.clips, cutTracks(fx, s.tracks)) : triggerBeats(tr.every);
+  const pts = !tr || tr.kind === 'hits' ? [] : tr.kind === 'cut' ? cutPoints(s.clips, cutTracks(fx, s.tracks), s.tracks) : triggerBeats(tr.every);
   const hitLen = mod && isHitFx(mod) ? parseDuration(mod.code, 0.5) : 0;
   const { chance: _c, extend: _e, ...opts } = triggerOpts(tr);
   if (opts.scatter === undefined) delete opts.seed;
@@ -2018,7 +2019,7 @@ function TransitionInspector({ selId }: { selId: string }) {
   const mod = useStore((s) => s.modules.find((m) => m.id === tr?.moduleId));
   if (!clip || !tr) return null;
   const { updateTransition, setTransition, applyTransitions } = useStore.getState();
-  const sorted = sortClips(clips.filter((c) => c.track === clip.track));
+  const sorted = sortClips(clips.filter((c) => c.trackId === clip.trackId));
   const i = sorted.findIndex((c) => c.id === clipId);
   const w = transitionWindow(sorted[i - 1], clip, side, sorted[i + 1]);
   const maxD = w?.max ?? clip.duration;
@@ -2027,13 +2028,13 @@ function TransitionInspector({ selId }: { selId: string }) {
   const prevClip = side === 'out' ? undefined : sorted[i - 1];
   const trTracking = tracking(clip) || tracking(prevClip);
   const upd = (p: Partial<TransitionRef>) => updateTransition(clipId, p, side);
-  const apply = (scope: TrScope) => toast($t('已套用到 {0} 個位置', applyTransitions(clip.track, scope, tr)));
+  const apply = (scope: TrScope) => toast($t('已套用到 {0} 個位置', applyTransitions(Math.max(0, trackIndex(useStore.getState().tracks, 'video', clip.trackId)), scope, tr)));
   /** 同一條軌道上已經有的轉場，全部改成跟這個一樣 */
   const syncAll = () => {
     const st = useStore.getState();
     let n = 0;
     const clipsNew = st.clips.map((c) => {
-      if (c.track !== clip.track) return c;
+      if (c.trackId !== clip.trackId) return c;
       const p: Partial<Clip> = {};
       if (c.transitionIn) p.transitionIn = { ...tr, params: { ...tr.params } };
       if (c.transitionOut) p.transitionOut = { ...tr, params: { ...tr.params } };

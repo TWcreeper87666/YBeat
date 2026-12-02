@@ -6,7 +6,7 @@
 import type { AnimItem, AudioClip, Clip, FxItem } from '../store';
 import type { AeTake } from './autoEditSettings';
 import { audioShiftIn } from './audioFx';
-import type { Tracks } from './tracks';
+import { newTrack, type Tracks } from './tracks';
 import type { Timeline } from './projectDoc';
 
 // 這個檔案被混音 / 渲染這些底層模組用到：不直接 import useAutoEdit（會造成循環載入），由 autoEditSettings 註冊
@@ -32,14 +32,15 @@ export function buildTake(id: string, name: string, items: Items, at: number): A
   const ok = <T extends { start: number; duration: number }>(l: T[]) => l.filter((x) => Number.isFinite(x.start) && Number.isFinite(x.duration));
   items = { clips: ok(items.clips), effects: ok(items.effects), audios: ok(items.audios), anims: ok(items.anims) };
   const shift = <T extends { start: number }>(l: T[]) => l.map((x) => ({ ...x, start: x.start - at }));
-  const layers = Math.max(1, ...[...items.clips, ...items.anims].map((c) => Math.round(c.track) + 1));
+  const videoIds = [...new Set([...items.clips, ...items.anims].map((c) => c.trackId))];
   // 特效層號可能跳號：照順序對到連續的特效軌，全部放在影片軌上方
-  const fxIds = [...new Set(items.effects.map((e) => e.track))].sort((a, b) => a - b);
-  const effects = shift(items.effects).map((e) => ({ ...e, track: fxIds.indexOf(e.track) }));
-  const tracks: Tracks = { video: Array.from({ length: layers }, () => ({})), fx: fxIds.map(() => ({ level: layers })), audio: [{}] };
+  const fxIds = [...new Set(items.effects.map((e) => e.trackId))];
+  const audioIds = [...new Set(items.audios.map((a) => a.trackId))];
+  const video = videoIds.length ? videoIds.map((id) => ({ id })) : [newTrack()];
+  const tracks: Tracks = { video, fx: fxIds.length ? fxIds.map((id) => ({ id, level: video.length })) : [newTrack()], audio: audioIds.length ? audioIds.map((id) => ({ id })) : [newTrack()] };
   const all = [...items.clips, ...items.effects, ...items.audios, ...items.anims];
   const duration = Math.max(0, ...all.map((x) => x.start + x.duration)) - at;
-  return { id, name, duration, clips: shift(items.clips), effects, audios: shift(items.audios).map((a) => ({ ...a, track: 0 })),
+  return { id, name, duration, clips: shift(items.clips), effects: shift(items.effects), audios: shift(items.audios),
     anims: shift(items.anims), tracks };
 }
 
@@ -77,7 +78,7 @@ export function withNestedAudios(s: { clips: Clip[]; audios: AudioClip[]; tracks
   const out = [...s.audios];
   for (const b of blocks) {
     const take = takeById(b.nest);
-    if (take) out.push(...nestedAudios(b, take, !!s.tracks?.video[b.track]?.muted));
+    if (take) out.push(...nestedAudios(b, take, !!s.tracks?.video.find((t) => t.id === b.trackId)?.muted));
   }
   return out;
 }

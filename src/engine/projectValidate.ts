@@ -39,13 +39,20 @@ export function validateProject(input: unknown): ValidProject {
     for (const key of unique(list, name)) { if (timelineIds.has(key)) fail(`${name}.id`); timelineIds.add(key); }
   }
   const tracks = obj(p.tracks, 'tracks');
-  for (const kind of ['video', 'fx', 'audio']) arr(tracks[kind], `tracks.${kind}`).forEach((v, i) => obj(v, `tracks.${kind}[${i}]`));
+  const trackIds = new Set<string>();
+  for (const kind of ['video', 'fx', 'audio']) arr(tracks[kind], `tracks.${kind}`).forEach((v, i) => {
+    const path = `tracks.${kind}[${i}]`;
+    const key = id(obj(v, path).id, `${path}.id`);
+    if (trackIds.has(key)) fail(`${path}.id`);
+    trackIds.add(key);
+  });
   const ref = (v: unknown, ids: Set<string>, path: string) => { if (!ids.has(id(v, path))) fail(path); };
   const footageRef = (v: unknown, path: string) => { const key = id(v, path), at = key.indexOf('@'); if (!mediaIds.has(key) && (at < 0 || !mediaIds.has(key.slice(0, at)))) fail(path); };
   const time = (v: Record<string, unknown>, path: string, fields: string[]) => fields.forEach((key) => num(v[key], `${path}.${key}`));
   const lane = (v: Record<string, unknown>, path: string, kind: string, tr: Record<string, unknown>) => {
-    const n = num(v.track, `${path}.track`);
-    if (!Number.isInteger(n) || n >= (tr[kind] as unknown[]).length) fail(`${path}.track`);
+    if (v.track !== undefined) fail(`${path}.track`);
+    const key = id(v.trackId, `${path}.trackId`);
+    if (!(tr[kind] as { id: string }[]).some((t) => t.id === key)) fail(`${path}.trackId`);
     time(v, path, ['start', 'duration']);
   };
   const moduleRef = (v: unknown, path: string) => { const item = obj(v, path); ref(item.moduleId, moduleIds, `${path}.moduleId`); obj(item.params, `${path}.params`); };
@@ -104,6 +111,26 @@ export function validateProject(input: unknown): ValidProject {
       const list = value[LIST[type]];
       list.forEach((item, i) => ITEM_TYPES[type].validate(item, `${base}${LIST[type]}[${i}]`, ctx));
     }
+    const drive = (effect: unknown, path: string) => {
+      const fx = obj(effect, path);
+      if (fx.audio === undefined) return;
+      const audio = obj(fx.audio, `${path}.audio`);
+      for (const [param, raw] of Object.entries(audio)) {
+        const d = obj(raw, `${path}.audio.${param}`);
+        if (d.from === undefined) continue;
+        const from = obj(d.from, `${path}.audio.${param}.from`);
+        for (const kind of ['video', 'audio'] as const) if (from[kind] !== undefined) {
+          arr(from[kind], `${path}.audio.${param}.from.${kind}`).forEach((source, i) => {
+            const at = `${path}.audio.${param}.from.${kind}[${i}]`;
+            const sourceId = id(source, at);
+            if (!value.tracks[kind].some((t) => t.id === sourceId)) fail(at);
+          });
+        }
+      }
+    };
+    value.clips.forEach((clip, i) => clip.effects?.forEach((fx, j) => drive(fx, `${base}clips[${i}].effects[${j}]`)));
+    value.effects.forEach((fx, i) => { drive(fx, `${base}effects[${i}]`); fx.stack?.forEach((sub, j) => drive(sub, `${base}effects[${i}].stack[${j}]`)); });
+    value.anims.forEach((anim, i) => anim.layers.forEach((layer, j) => layer.effects?.forEach((fx, k) => drive(fx, `${base}anims[${i}].layers[${j}].effects[${k}]`))));
   };
   media.forEach((x, i) => { const path = `media[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); if (!['image', 'video', 'audio'].includes(String(v.kind))) fail(`${path}.kind`); time(v, path, ['width', 'height', 'duration']); });
   modules.forEach((x, i) => { const path = `modules[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); str(v.code, `${path}.code`); if (!['effect', 'transition', 'remap'].includes(String(v.kind))) fail(`${path}.kind`); });
@@ -119,7 +146,7 @@ export function validateProject(input: unknown): ValidProject {
     if (ae.lastTake != null) id(obj(ae.lastTake, 'autoEdit.lastTake').id, 'autoEdit.lastTake.id');
     const takes = ae.takes === undefined ? [] : arr(ae.takes, 'autoEdit.takes'); unique(takes, 'autoEdit.takes');
     takes.forEach((x, i) => { const path = `autoEdit.takes[${i}]`, t = obj(x, path); str(t.name, `${path}.name`); num(t.duration, `${path}.duration`);
-      const tt = obj(t.tracks, `${path}.tracks`); for (const kind of ['video', 'fx', 'audio']) arr(tt[kind], `${path}.tracks.${kind}`).forEach((v, j) => obj(v, `${path}.tracks.${kind}[${j}]`));
+      const tt = obj(t.tracks, `${path}.tracks`); for (const kind of ['video', 'fx', 'audio']) arr(tt[kind], `${path}.tracks.${kind}`).forEach((v, j) => id(obj(v, `${path}.tracks.${kind}[${j}]`).id, `${path}.tracks.${kind}[${j}].id`));
       const cs = arr(t.clips, `${path}.clips`), es = arr(t.effects, `${path}.effects`), as = arr(t.audios, `${path}.audios`), ans = arr(t.anims, `${path}.anims`);
       for (const [kind, list] of Object.entries({ clips: cs, effects: es, audios: as, anims: ans })) unique(list, `${path}.${kind}`);
       timeline({ clips: cs, effects: es, audios: as, anims: ans, tracks: tt } as unknown as Timeline, `${path}.`);

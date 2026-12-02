@@ -28,8 +28,8 @@ const I = 13;
 const fixedLabels: Label[] = [
   { id: 'ruler', name: '', icon: null }, { id: 'music', name: '音樂', icon: <Music size={I} /> },
   { id: 'energy', name: '能量', icon: <Activity size={I} /> }, { id: 'zones', name: '分段', icon: <LayoutPanelLeft size={I} /> },
-  { id: 'cuts', name: '切點', icon: <Scissors size={I} />, roll: 'cuts' },
   { id: 'tr', name: '轉場', icon: <ArrowRightLeft size={I} />, roll: 'tr' },
+  { id: 'cuts', name: '切點', icon: <Scissors size={I} />, roll: 'cuts' },
   { id: 'shots', name: '鏡頭', icon: <Film size={I} />, roll: 'shots' },
   { id: 'pops', name: '動畫', icon: <Sparkles size={I} /> }, { id: 'speed', name: '變速', icon: <Gauge size={I} /> },
 ];
@@ -178,7 +178,7 @@ export function AeBoardPanel() {
         { label: $t('編輯'), action: () => openTake(t.id) },
         { label: $t('放到時間軸'), action: () => {
           const at = projectDuration(useStore.getState());
-          useStore.setState((x) => ({ clips: [...x.clips, makeClip({ mediaId: '', nest: t.id, name: t.name, start: at, duration: t.duration, track: 0, in: 0 })] }));
+          useStore.setState((x) => ({ clips: [...x.clips, makeClip({ mediaId: '', nest: t.id, name: t.name, start: at, duration: t.duration, trackId: x.tracks.video[0].id, in: 0 })] }));
         } },
         { separator: true as const },
         { label: $t('刪除'), danger: true, action: async () => {
@@ -227,7 +227,7 @@ export function AeBoardPanel() {
         <TimelineFrame id="ae-board" className="aeb-frame" contentClassName="ae-segs-drop"
           toolbar={toolbar}
           rows={labels.map((row, i) => { const on = isOn(row.id); return { id: row.id, height: row.id === 'ruler' ? defaults.ruler : heights[row.id] ?? heights.fx,
-            className: on === false ? 'off' : '',
+            className: `${on === false ? 'off' : ''} ${(row.id === 'cuts' ? cutsLocked(board) : rowLocked(board, row.id)) ? 'locked' : ''}`,
             labelClassName: `${selection?.kind === 'track' && selection.id === row.id ? 'on' : ''} ${rowLocked(board, row.id) ? 'locked' : ''}`,
             resizable: row.id !== 'add' && row.id !== 'ruler', marquee: row.id === 'cuts' || row.id === 'zones',
             // 尺規跟主時間軸一樣：左邊是空的角落

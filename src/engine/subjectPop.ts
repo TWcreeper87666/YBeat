@@ -1,7 +1,7 @@
 import type { AnimItem } from '../store';
 
 /** 改過的動畫內容（時間、位置之外的全部）：有 = 重排時照這個放，不用範本重新產生 */
-export type PopAnimEdit = Omit<AnimItem, 'id' | 'start' | 'duration' | 'track' | 'group' | 'take' | 'beatTimes'>;
+export type PopAnimEdit = Omit<AnimItem, 'id' | 'start' | 'duration' | 'trackId' | 'group' | 'take' | 'beatTimes'>;
 
 export type PopVariant = 'step' | 'mono' | 'fly' | 'shake'
   | 'crossShot' | 'textBehind' | 'trail' | 'grid' | 'spin' | 'dim' | 'halo' | 'blur'

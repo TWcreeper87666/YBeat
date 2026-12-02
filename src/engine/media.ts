@@ -246,8 +246,8 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
 export function removeMediaEverywhere(ids: string[]): boolean {
   const s = useStore.getState();
   const removing = new Set(ids);
-  if (s.clips.some((c) => ITEM_TYPES.clip.mediaRefs(c).some((id) => removing.has(id)) && s.tracks.video[c.track]?.locked)
-    || s.audios.some((a) => ITEM_TYPES.audio.mediaRefs(a).some((id) => removing.has(id)) && s.tracks.audio[a.track]?.locked)) return false;
+  if (s.clips.some((c) => ITEM_TYPES.clip.mediaRefs(c).some((id) => removing.has(id)) && s.tracks.video.find((t) => t.id === c.trackId)?.locked)
+    || s.audios.some((a) => ITEM_TYPES.audio.mediaRefs(a).some((id) => removing.has(id)) && s.tracks.audio.find((t) => t.id === a.trackId)?.locked)) return false;
   beginHistoryTransaction();
   const done = dropMediaFromTakes(removing);
   const clips = s.clips.filter((c) => !ITEM_TYPES.clip.mediaRefs(c).some((id) => removing.has(id)));

@@ -1,7 +1,7 @@
 import { useSession } from '../sessionStore';
 /** 動畫放到時間軸：吸附到拍、從底下的片段填圖片位置、找空的影片軌 */
 import { animById, updateAnimById } from './itemSource';
-import { comboClipFx, mediaUsable, uid, useStore, type Clip, type ClipFx, type Media } from '../store';
+import { comboClipFx, mediaUsable, trackAt, trackIndex, uid, useStore, type Clip, type ClipFx, type Media } from '../store';
 import { matteAt, MATTE_SIZE } from './matte';
 import { popFraming, scoreMatte } from './subjectPop';
 import { usePrefs } from '../prefs';
@@ -53,7 +53,7 @@ export function alignSelectedAnims(ids: string[]) {
   if (!grid.length) return;
   const s = useStore.getState();
   const patches: Record<string, Partial<AnimItem>> = {};
-  for (const a of s.anims) if (ids.includes(a.id) && !s.tracks.video[a.track]?.locked) {
+  for (const a of s.anims) if (ids.includes(a.id) && !s.tracks.video.find((t) => t.id === a.trackId)?.locked) {
     const next = alignAnimBeats(a, grid);
     patches[`anim:${a.id}`] = { start: next.start, duration: next.duration, beatTimes: next.beatTimes };
   }
@@ -63,13 +63,13 @@ export function alignSelectedAnims(ids: string[]) {
 /** 拖曳預覽與實際放置共用軌道判斷。 */
 export function animDropTrack(track: number, start: number, duration: number): { track: number; overwrite: boolean } {
   const s = useStore.getState(), end = start + duration;
-  const overlaps = (x: { track: number; start: number; duration: number }, tr: number) =>
-    x.track === tr && x.start < end - 1e-6 && x.start + x.duration > start + 1e-6;
+  const overlaps = (x: { trackId: string; start: number; duration: number }, tr: number) =>
+    x.trackId === trackAt(s.tracks, 'video', tr) && x.start < end - 1e-6 && x.start + x.duration > start + 1e-6;
   if (!s.tracks.video[track]?.locked && s.anims.some((a) => overlaps(a, track))) return { track, overwrite: true };
   const covering = s.clips.filter((c) => !c.text && start + 1e-3 >= c.start && start + 1e-3 < c.start + c.duration &&
     mediaUsable(s.media.find((m) => m.id === c.mediaId)));
-  const under = covering.filter((c) => c.track <= track).sort((a, b) => b.track - a.track)[0] ?? covering[0];
-  let tr = Math.max(track, under ? under.track + 1 : track);
+  const under = covering.filter((c) => trackIndex(s.tracks, 'video', c.trackId) <= track).sort((a, b) => trackIndex(s.tracks, 'video', b.trackId) - trackIndex(s.tracks, 'video', a.trackId))[0] ?? covering[0];
+  let tr = Math.max(track, under ? trackIndex(s.tracks, 'video', under.trackId) + 1 : track);
   while (tr < s.tracks.video.length && (s.clips.some((c) => overlaps(c, tr)) || s.anims.some((a) => overlaps(a, tr)) || s.tracks.video[tr]?.locked)) tr++;
   return { track: tr, overwrite: false };
 }
@@ -90,7 +90,7 @@ export function placeAnim(source: string, track: number, time: number): string |
     useStore.getState().addTrack('video', useStore.getState().tracks.video.length);
     tr = useStore.getState().tracks.video.length - 1;
   }
-  useStore.getState().addAnim({ ...item, track: tr });
+  useStore.getState().addAnim({ ...item, trackId: trackAt(useStore.getState().tracks, 'video', tr) });
   if (dest.overwrite) useStore.getState().resolveTimelineDrop([`anim:${id}`], 'overwrite');
   useStore.getState().select({ type: 'anim', id });
   return id;
@@ -125,25 +125,25 @@ export function buildAnim(source: string, track: number, time: number, snap = tr
   // 底下的片段：同一時間、在別的影片軌上（放在它上面）
   const media = new Map(s.media.map((m) => [m.id, m]));
   const modules = new Map(s.modules.map((m) => [m.id, m]));
-  const covering = (t: number, tr?: number) => s.clips.filter((c) => !c.text && (tr === undefined || c.track === tr) && t >= c.start - 1e-6 && t < c.start + c.duration - 1e-6 && mediaUsable(media.get(c.mediaId)));
-  const under = covering(start + 1e-3).filter((c) => c.track <= track).sort((a, b) => b.track - a.track)[0] ?? covering(start + 1e-3)[0];
+  const covering = (t: number, tr?: string) => s.clips.filter((c) => !c.text && (tr === undefined || c.trackId === tr) && t >= c.start - 1e-6 && t < c.start + c.duration - 1e-6 && mediaUsable(media.get(c.mediaId)));
+  const under = covering(start + 1e-3).filter((c) => trackIndex(s.tracks, 'video', c.trackId) <= track).sort((a, b) => trackIndex(s.tracks, 'video', b.trackId) - trackIndex(s.tracks, 'video', a.trackId))[0] ?? covering(start + 1e-3)[0];
   const srcAt = (c: Clip, t: number) => {
     const m = media.get(c.mediaId)!;
     return m.kind === 'video' ? clipSource(c, Math.max(0, t - c.start), m, modules).src : 0;
   };
-  const next = under ? covering(end + 1e-3, under.track)[0] : undefined;
+  const next = under ? covering(end + 1e-3, under.trackId)[0] : undefined;
   // 縮放以主體為中心（不然主體會往畫面中間飄）：試看直接給；放到時間軸時看底下那一格的去背遮罩算好了沒
   const center = opts?.center ?? (under ? subjectCenter(media.get(under.mediaId)!, srcAt(under, start)) : undefined);
 
   const id = uid();
   let item: AnimItem = preset
     // presetId 留著原本的範本種類（素材庫縮圖、預設名稱用）
-    ? { ...structuredClone(preset.item), id, start, duration, track, take: undefined, locked: undefined }
+    ? { ...structuredClone(preset.item), id, start, duration, trackId: trackAt(s.tracks, 'video', track), take: undefined, locked: undefined }
     : combo
-      ? comboItem(combo, { id, start, duration, track, center,
+      ? comboItem(combo, { id, start, duration, trackId: trackAt(s.tracks, 'video', track), center,
         under: under && { mediaId: under.mediaId, sourceTime: srcAt(under, start) },
         next: next && { mediaId: next.mediaId, sourceTime: srcAt(next, end) } })
-    : animTemplate(variant!, { id, start, duration, track, subject: under?.mediaId ?? null, reveal: next?.mediaId ?? null,
+    : animTemplate(variant!, { id, start, duration, trackId: trackAt(s.tracks, 'video', track), subject: under?.mediaId ?? null, reveal: next?.mediaId ?? null,
       cx: center?.cx, cy: center?.cy, ...(variant === 'textBehind' ? { text: 'TEXT' } : {}) });
   item.beatTimes = Array.from({ length: nBeats + 1 }, (_, i) => i * beat);
   // 範本：主體 / 背景 / 分身用底下那一格，揭露用下一個鏡頭的第一格
@@ -245,8 +245,8 @@ export function pasteAnimImages(animIds: string[], slotId?: string): number {
   const s = useStore.getState();
   const media = new Map(s.media.map((m) => [m.id, m]));
   const usable = (id: string) => mediaUsable(media.get(id));
-  const targets = s.anims.filter((a) => animIds.includes(a.id) && !s.tracks.video[a.track]?.locked)
-    .sort((a, b) => a.start - b.start || a.track - b.track || a.id.localeCompare(b.id));
+  const targets = s.anims.filter((a) => animIds.includes(a.id) && !s.tracks.video.find((t) => t.id === a.trackId)?.locked)
+    .sort((a, b) => a.start - b.start || trackIndex(s.tracks, 'video', a.trackId) - trackIndex(s.tracks, 'video', b.trackId) || a.id.localeCompare(b.id));
   const patches: Record<string, Partial<AnimItem>> = {};
   let offset = 0;
   for (const a of targets) {

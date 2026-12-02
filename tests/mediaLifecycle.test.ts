@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
 console.warn = () => {};
@@ -13,10 +14,10 @@ const a = { id: 'a', name: 'a', kind: 'image' as const, url: 'blob:a', width: 10
 const b = { ...a, id: 'b', name: 'b', url: 'blob:b', thumb: 'blob:b' };
 const ca = makeClip({ id: 'ca', mediaId: 'a', start: 0, duration: 2 });
 const cb = makeClip({ id: 'cb', mediaId: 'b', start: 3, duration: 2 });
-useStore.setState({ media: [a, b], clips: [ca, cb], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
-useStore.setState({ clips: [cb] });
+setTrackFixture({ media: [a, b], clips: [ca, cb], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
+setTrackFixture({ clips: [cb] });
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['a', 'b']);
-useStore.setState({ clips: [ca, cb] });
+setTrackFixture({ clips: [ca, cb] });
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['a', 'b']);
 resetHistory();
 assert.equal(removeMediaEverywhere(['a']), true);
@@ -24,14 +25,14 @@ assert.deepEqual(useStore.getState().clips.map((c) => c.id), ['cb']);
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
 undo();
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['a', 'b']);
-useStore.setState({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
+setTrackFixture({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
 assert.equal(removeMediaEverywhere(['a']), false);
 assert.equal(useStore.getState().clips.length, 2);
 const missing = { ...a, id: 'missing', missing: true, url: '' };
 const cm = makeClip({ id: 'cm', mediaId: missing.id, start: 5, duration: 2 });
-useStore.setState({ media: [missing, b], clips: [cm], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
+setTrackFixture({ media: [missing, b], clips: [cm], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
 resetHistory();
-useStore.setState({ clips: [] });
+setTrackFixture({ clips: [] });
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
 undo();
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
@@ -39,7 +40,7 @@ assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
   const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, thumb: '', hasAudio: true };
   const clip = { ...makeClip({ id: 'sound-clip', mediaId: video.id, start: 0, duration: 2 }), link: 'pair' };
   const audio = { id: 'sound-track', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
-  useStore.setState({
+  setTrackFixture({
     media: [video], clips: [clip], audios: [audio], effects: [],
     tracks: { video: [{}], fx: [], audio: [{}] },
     selection: { type: 'audio', id: audio.id }, selected: [`audio:${audio.id}`],
@@ -53,10 +54,10 @@ assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
   undo();
   assert.equal(useStore.getState().audios.length, 1);
   assert.equal(useStore.getState().clips[0].volume, 1);
-  useStore.setState({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
+  setTrackFixture({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
   assert.equal(useStore.getState().removeClipAudio(clip.id), false);
   assert.equal(useStore.getState().audios.length, 1);
-  useStore.setState({
+  setTrackFixture({
     clips: [{ ...clip, id: 'other-clip', link: 'shared' }, { ...clip, link: 'shared' }],
     audios: [{ ...audio, link: 'shared' }],
     tracks: { video: [{}, {}], fx: [], audio: [{}] },
@@ -70,7 +71,7 @@ console.log('PASS media follows timeline references and restores on undo');
 
 {
   const take = buildTake('media-take', '版本', { clips: [makeClip({ id: 'take-a', mediaId: 'a', start: 0, duration: 2 })], effects: [], audios: [], anims: [] }, 0);
-  useStore.setState({ media: [a, b], clips: [], audios: [], anims: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
+  setTrackFixture({ media: [a, b], clips: [], audios: [], anims: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
   useAutoEdit.setState({ takes: [take], lastTake: null });
   resetHistory();
   assert.equal(removeMediaEverywhere(['a']), true);
@@ -88,9 +89,9 @@ console.log('PASS media follows timeline references and restores on undo');
 
   const col = { id: 'col', name: '色板 #ff3d6e', kind: 'image' as const, url: 'blob:col', width: 108, height: 192, duration: 0, thumb: 'blob:col', hasAudio: false, color: '#ff3d6e' };
   const cc = makeClip({ id: 'cc', mediaId: col.id, start: 0, duration: 2 });
-  useStore.setState({ media: [col, b], clips: [cc], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
+  setTrackFixture({ media: [col, b], clips: [cc], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
   resetHistory();
-  useStore.setState({ clips: [] });
+  setTrackFixture({ clips: [] });
   assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
   undo();
   assert.deepEqual(useStore.getState().media.map((m) => m.id), ['col', 'b']);
@@ -103,10 +104,10 @@ console.log('PASS media follows timeline references and restores on undo');
   const cc = makeClip({ id: 'cc2', mediaId: col.id, start: 0, duration: 2 });
   const anim = { id: 'an', track: 1, start: 0, duration: 2, layers: [{ id: 'l', slotId: 's', fromBeat: 0, toBeat: 4, keys: {} }],
     slots: [{ id: 's', role: 'subject' as const, label: 'S', mediaId: col.id, sourceTime: 0 }] };
-  useStore.setState({ media: [col, b], clips: [cc], anims: [anim], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] } });
-  useStore.setState({ clips: [] });
+  setTrackFixture({ media: [col, b], clips: [cc], anims: [anim], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] } });
+  setTrackFixture({ clips: [] });
   assert.deepEqual(useStore.getState().media.map((m) => m.id), ['col2', 'b'], 'used by an animation slot');
-  useStore.setState({ anims: [] });
+  setTrackFixture({ anims: [] });
   assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
   console.log('PASS 動畫用到的色板不會被自動移除');
 }

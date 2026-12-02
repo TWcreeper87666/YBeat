@@ -4,7 +4,7 @@
  * - beat：偵測到節拍（音量突然上升）時 = 1，之後快速衰減到 0
  * 全部是從預先算好的 peaks 查表，匯出時結果跟預覽完全一樣。
  */
-import type { AudioClip, AudioFrom, Clip, ClipFx, FxItem, Media, Tracks } from '../store';
+import type { AudioClip, AudioFrom, Clip, Media, Tracks } from '../store';
 import { audioMuted } from './audio';
 import { audioLocalTime, audioSourceTime } from './audioFx';
 
@@ -68,15 +68,15 @@ export function audioSignal(
     if (t < a.start || t >= a.start + a.duration || audioMuted(s, a)) continue;
     // 連結在影片片段上的聲音算那條影片軌的
     const owner = f && a.link && s.linked.has(a.link) ? s.clips.find((c) => c.link === a.link) : undefined;
-    if (f && (owner ? !f.video?.includes(owner.track) : !f.audio?.includes(a.track))) continue;
+    if (f && (owner ? !f.video?.includes(owner.trackId) : !f.audio?.includes(a.trackId))) continue;
     const m = s.media.get(a.mediaId);
     if (!m?.peaks || m.missing) continue;
     const rate = a.rate ?? 1;
     srcs.push({ media: m, src: audioSourceTime(a, t - a.start), gain: a.volume, rate, local: t - a.start, clip: a });
   }
   for (const c of s.clips) {
-    if (t < c.start || t >= c.start + c.duration || c.muted || (c.link && s.linked.has(c.link)) || s.tracks.video[c.track]?.muted) continue;
-    if (f && !f.video?.includes(c.track)) continue;
+    if (t < c.start || t >= c.start + c.duration || c.muted || (c.link && s.linked.has(c.link)) || s.tracks.video.find((tr) => tr.id === c.trackId)?.muted) continue;
+    if (f && !f.video?.includes(c.trackId)) continue;
     const m = s.media.get(c.mediaId);
     if (!m?.peaks || m.missing || m.kind !== 'video') continue;
     const rate = c.rate ?? 1;
@@ -112,37 +112,3 @@ export function audioSignal(
  * 軌道新增 / 刪除 / 換順序後，音訊反應的來源軌道跟著換索引。
  * map(舊索引) = 新索引；null = 軌道被刪掉（從來源拿掉）。沒變的物件原樣回傳。
  */
-export function remapDriveTracks(s: { clips: Clip[]; effects: FxItem[] }, kind: 'audio' | 'video', map: (i: number) => number | null): { clips: Clip[]; effects: FxItem[] } {
-  const fixFrom = (f: AudioFrom): AudioFrom | undefined => {
-    const l = f[kind];
-    if (!l?.length) return f;
-    const n = l.map(map).filter((x): x is number => x !== null);
-    const next: AudioFrom = { ...f, [kind]: n.length ? n : undefined };
-    return hasFrom(next) ? next : undefined;
-  };
-  const fixAudio = <T extends { audio?: Record<string, import('../store').AudioDrive> }>(x: T): T => {
-    if (!x.audio || !Object.values(x.audio).some((d) => d.from?.[kind]?.length)) return x;
-    const audio = Object.fromEntries(Object.entries(x.audio).map(([k, d]) => {
-      if (!d.from) return [k, d];
-      const from = fixFrom(d.from);
-      const { from: _, ...rest } = d;
-      return [k, from ? { ...rest, from } : rest];
-    }));
-    return { ...x, audio };
-  };
-  const fixList = (l: ClipFx[] | undefined) => {
-    if (!l) return l;
-    const n = l.map(fixAudio);
-    return n.some((x, i) => x !== l[i]) ? n : l;
-  };
-  const clips = s.clips.map((c) => {
-    const effects = fixList(c.effects);
-    return effects === c.effects ? c : { ...c, effects };
-  });
-  const effects = s.effects.map((e) => {
-    const a = fixAudio(e);
-    const stack = fixList(a.stack);
-    return stack === a.stack ? a : { ...a, stack };
-  });
-  return { clips, effects };
-}

@@ -40,7 +40,7 @@ export interface AnimLayer {
 export interface AnimItem {
   id: string;
   name?: string;
-  track: number;
+  trackId: string;
   start: number;
   duration: number;
   locked?: true;
@@ -181,7 +181,7 @@ const ease = (name: string): Keyframe['ease'] => name === 'hold' ? 'hold'
   : name === 'back' ? [0.34, 1.56, 0.64, 1] : name === 'out' ? [0, 0, 0.58, 1] : [0, 0, 1, 1];
 
 /** 舊模板以四拍展開（beats = 其他拍數，例如飛入 2 拍）；淡出仍依最後半拍計算。 */
-export function animTemplate(variant: PopVariant, opts: { id: string; start: number; duration: number; track?: number; subject?: string | null; reveal?: string | null; cx?: number; cy?: number; side?: -1 | 1; text?: string; outline?: string; beats?: number }): AnimItem {
+export function animTemplate(variant: PopVariant, opts: { id: string; start: number; duration: number; trackId?: string; subject?: string | null; reveal?: string | null; cx?: number; cy?: number; side?: -1 | 1; text?: string; outline?: string; beats?: number }): AnimItem {
   const subject = opts.subject ?? null, reveal = opts.reveal ?? null;
   const nb = Math.max(1, Math.round(opts.beats ?? 4));
   const source = expandPop({ b0: 0, b1: nb, variant, mediaId: 'subject', revealMediaId: 'reveal', cx: opts.cx ?? 0, cy: opts.cy ?? 0, side: opts.side, text: opts.text, path: opts.outline }, (b) => b);
@@ -218,7 +218,7 @@ export function animTemplate(variant: PopVariant, opts: { id: string; start: num
       effects: l.effects?.map((fx, j) => ({ id: `fx-${i}-${j}`, moduleId: fx.moduleId, params: fx.params,
         beatEvery: fx.beatEvery, hitBeats: fx.hitSec })) };
   });
-  return { id: opts.id, track: opts.track ?? 0, start: opts.start, duration: opts.duration,
+  return { id: opts.id, trackId: opts.trackId ?? '', start: opts.start, duration: opts.duration,
     slots, layers: layers.filter((_, i) => variant !== 'textBehind' || i !== 1 || !!opts.text),
     beatTimes: Array.from({ length: nb + 1 }, (_, b) => b * opts.duration / nb), presetId: variant };
 }

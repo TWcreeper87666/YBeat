@@ -209,14 +209,14 @@ const DEFS: Record<ComboId, () => Def> = {
 export interface ComboFill { mediaId: string | null; sourceTime: number }
 
 /** 建立組合動畫：揭露位置用 next，其他位置用 under（沒有 = 待補） */
-export function comboItem(combo: ComboId, opts: { id: string; start: number; duration: number; track: number; under?: ComboFill; next?: ComboFill; center?: { cx: number; cy: number } }): AnimItem {
+export function comboItem(combo: ComboId, opts: { id: string; start: number; duration: number; trackId: string; under?: ComboFill; next?: ComboFill; center?: { cx: number; cy: number } }): AnimItem {
   const d = DEFS[combo]();
   const slots: AnimSlot[] = d.slots.map((s) => {
     const fill = (s.role === 'reveal' ? opts.next : opts.under) ?? { mediaId: null, sourceTime: 0 };
     return { ...s, mediaId: fill.mediaId, sourceTime: fill.sourceTime };
   });
   return {
-    id: opts.id, track: opts.track, start: opts.start, duration: opts.duration,
+    id: opts.id, trackId: opts.trackId, start: opts.start, duration: opts.duration,
     slots, layers: d.layers.map((l) => toLayer(l, opts.center)),
     beatTimes: Array.from({ length: d.beats + 1 }, (_, b) => b * opts.duration / d.beats),
     presetId: combo,

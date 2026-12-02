@@ -24,7 +24,7 @@ const MIN_DUR = 0.05;
 
 /** 同一軌上前後的片段（字幕時間不能跟它們重疊） */
 function neighbors(c: Clip) {
-  const same = useStore.getState().clips.filter((x) => x.track === c.track && x.id !== c.id);
+  const same = useStore.getState().clips.filter((x) => x.trackId === c.trackId && x.id !== c.id);
   const prevEnd = Math.max(0, ...same.filter((x) => x.start + x.duration <= c.start + 1e-4).map((x) => x.start + x.duration));
   const nextStart = Math.min(Infinity, ...same.filter((x) => x.start >= c.start + c.duration - 1e-4).map((x) => x.start));
   return { prevEnd, nextStart };
@@ -32,7 +32,7 @@ function neighbors(c: Clip) {
 
 function setCueTime(c: Clip, field: 'start' | 'end', value: number) {
   const s = useStore.getState();
-  if (s.tracks.video[c.track]?.locked || !Number.isFinite(value)) return;
+  if (s.tracks.video.find((t) => t.id === c.trackId)?.locked || !Number.isFinite(value)) return;
   const { prevEnd, nextStart } = neighbors(c);
   const end = c.start + c.duration;
   if (field === 'start') {
@@ -85,12 +85,12 @@ export function LyricsPanel() {
   const selId = useStore((s) => (s.selection?.type === 'clip' ? s.selection.id : null));
   const playing = useSession((s) => s.playing);
   const time = useSession((s) => s.time);
-  const activeId = useStore((s) => s.clips.find((c) => isCaptionClip(c) && !s.tracks.video[c.track]?.noCaptions && time >= c.start && time < c.start + c.duration)?.id ?? null);
+  const activeId = useStore((s) => s.clips.find((c) => isCaptionClip(c) && !s.tracks.video.find((t) => t.id === c.trackId)?.noCaptions && time >= c.start && time < c.start + c.duration)?.id ?? null);
   const clips = useMemo(() => captionList(allClips, tracks), [allClips, tracks]);
   // 有字幕的影片軌（含不接收的），給使用者勾選要接收哪些
   const capTracks = useMemo(() => {
     const n = new Map<number, number>();
-    for (const c of allClips) if (isCaptionClip(c)) n.set(c.track, (n.get(c.track) ?? 0) + 1);
+    for (const c of allClips) if (isCaptionClip(c)) { const i = tracks.video.findIndex((t) => t.id === c.trackId); n.set(i, (n.get(i) ?? 0) + 1); }
     return [...n.entries()].filter(([i]) => tracks.video[i]).sort((a, b) => a[0] - b[0]);
   }, [allClips, tracks]);
   const anyOff = capTracks.some(([i]) => tracks.video[i]?.noCaptions);
@@ -142,7 +142,7 @@ export function LyricsPanel() {
     rows.current.get(follow)?.scrollIntoView({ block: 'nearest' });
   }, [follow]);
 
-  const isLocked = (c: Clip) => !!tracks.video[c.track]?.locked;
+  const isLocked = (c: Clip) => !!tracks.video.find((t) => t.id === c.trackId)?.locked;
   const seek = (c: Clip) => {
     const s = useStore.getState();
     useSession.getState().setTime(c.start);
@@ -287,7 +287,7 @@ export function LyricsPanel() {
             const on = !tracks.video[i]?.noCaptions;
             return (
               <button key={i} className={on ? 'on' : ''} title={on ? $t('不接收這條軌道的字幕') : $t('接收這條軌道的字幕')} onClick={() => setTrackCaptions(i, !on)}>
-                <Film size={11} />{$t('影片')} {i + 1}<span>{n}</span>
+                <Film size={11} />{tracks.video[i]?.name ?? `${$t('影片')} ${i + 1}`}<span>{n}</span>
               </button>
             );
           })}

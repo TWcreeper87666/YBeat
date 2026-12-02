@@ -4,7 +4,7 @@
  * timeline = 用時間軸畫面：從播放頭開始，圖片位置照放到時間軸時的規則從底下的片段填。
  */
 import type { RenderCtx } from '../engine/renderer';
-import { makeClip, useStore, type AnimItem, type Clip, type Media } from '../store';
+import { makeClip, trackIndex, useStore, type AnimItem, type Clip, type Media } from '../store';
 import { buildAnim, subjectCenter } from '../engine/animPlace';
 import { animSampleMedia } from './previewSample';
 import type { AnimTrial } from './uiStore';
@@ -20,7 +20,7 @@ function trialItem(trial: AnimTrial, time: number, fmt: Fmt): AnimItem | null {
   const hit = items.get(trial);
   if (hit) return hit;
   const s = useStore.getState();
-  const track = s.activeTrack?.kind === 'video' ? s.activeTrack.idx : 0;
+  const track = s.activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', s.activeTrack.id) : 0;
   const sample = trial.timeline ? null : animSampleMedia(fmt.w, fmt.h);
   // 示範畫面：縮放以示範的人為中心（跟放到時間軸時以主體為中心一樣）
   let item = buildAnim(trial.source, track, time, false, sample ? { center: subjectCenter(sample.people[0], 0, fmt) } : undefined)?.item ?? null;
@@ -47,12 +47,12 @@ export function animTrialCtx(base: RenderCtx, trial: AnimTrial, t: number, now: 
   if (trial.timeline) {
     // 疊在目前畫面最上層（多一條暫時的影片軌），播放頭不動
     const top = base.videoTracks.length;
-    const a = { ...item, track: top, start: t - local };
+    const a = { ...item, trackId: 'trial-top', start: t - local };
     return { ctx: { ...base, anims: [...base.anims, a], videoTracks: [...base.videoTracks, []] }, t };
   }
   const { scene, people, reveal } = animSampleMedia(fmt.w, fmt.h);
   const under: Clip = { ...makeClip({ mediaId: scene.id, start: 0, duration: item.duration + GAP }), id: 'sample-anim-under', fit: 'cover' };
-  const a = { ...item, track: 1, start: 0 };
+  const a = { ...item, trackId: 'trial-top', start: 0 };
   return {
     ctx: {
       ...base,
@@ -61,7 +61,7 @@ export function animTrialCtx(base: RenderCtx, trial: AnimTrial, t: number, now: 
       effects: [],
       anims: [a],
       videoTracks: [[under], []],
-      tracks: { video: [{}, {}], fx: [], audio: [] },
+      tracks: { video: [{ id: under.trackId }, { id: 'trial-top' }], fx: [], audio: [] },
       media: new Map([...base.media, ...[scene, ...people, reveal].map((m) => [m.id, m] as const)]),
       linked: new Set(),
     },

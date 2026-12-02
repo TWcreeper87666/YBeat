@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { makeClip, useStore, type ClipFx, type FxItem } from '../src/store';
 import { applyFxToTrack, copyFx, pasteFx } from '../src/ui/applyAll';
 
-const fx = (id: string, moduleId: string, track: number, params = {}): FxItem => ({ id, moduleId, track, start: 0, duration: 1, params, keys: {} });
+const fx = (id: string, moduleId: string, track: number, params = {}): FxItem => ({ id, moduleId, trackId: `fx-${track}`, start: 0, duration: 1, params, keys: {} });
 const cfx = (id: string, moduleId: string, params = {}): ClipFx => ({ id, moduleId, params });
 
 // ── 特效軌 ──
@@ -35,10 +35,10 @@ console.log('PASS 特效套用到同軌：全部');
 const resetClips = () => useStore.setState({
   effects: [],
   clips: [
-    makeClip({ id: 'p', mediaId: 'm', track: 0, start: 0, effects: [cfx('x', 'blur', { r: 5 })] }),
-    makeClip({ id: 'q', mediaId: 'm', track: 0, start: 2, effects: [cfx('y', 'blur', { r: 1 }), cfx('base', 'mask', {})] }),
-    makeClip({ id: 'r', mediaId: 'm', track: 0, start: 4, effects: [{ ...cfx('m', 'mask'), base: true }] }),
-    makeClip({ id: 's', mediaId: 'm', track: 1, start: 0 }),
+    makeClip({ id: 'p', mediaId: 'm', trackId: 'video-0', start: 0, effects: [cfx('x', 'blur', { r: 5 })] }),
+    makeClip({ id: 'q', mediaId: 'm', trackId: 'video-0', start: 2, effects: [cfx('y', 'blur', { r: 1 }), cfx('base', 'mask', {})] }),
+    makeClip({ id: 'r', mediaId: 'm', trackId: 'video-0', start: 4, effects: [{ ...cfx('m', 'mask'), base: true }] }),
+    makeClip({ id: 's', mediaId: 'm', trackId: 'video-1', start: 0 }),
   ],
 });
 const C = (id: string) => useStore.getState().clips.find((c) => c.id === id)!;
@@ -75,10 +75,10 @@ import { applyClipGroups, applyClipProps, copyClipAttrs, pasteClipAttrs } from '
 const resetCl = () => useStore.setState({
   selected: [],
   clips: [
-    makeClip({ id: 'a', mediaId: 'm', track: 0, start: 0, transform: { x: 0.1, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 }, keys: { scaleX: [{ id: 'k1', t: 0, v: 1.2 }, { id: 'k2', t: 0.5, v: 1 }] } as never, blend: 'screen' }),
-    makeClip({ id: 'b', mediaId: 'm', track: 0, start: 2, keys: { x: [{ id: 'k3', t: 0, v: 0.3 }] } as never }),
-    makeClip({ id: 't', mediaId: '', track: 0, start: 4, text: {} as never }),
-    makeClip({ id: 'z', mediaId: 'm', track: 1, start: 0 }),
+    makeClip({ id: 'a', mediaId: 'm', trackId: 'video-0', start: 0, transform: { x: 0.1, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 }, keys: { scaleX: [{ id: 'k1', t: 0, v: 1.2 }, { id: 'k2', t: 0.5, v: 1 }] } as never, blend: 'screen' }),
+    makeClip({ id: 'b', mediaId: 'm', trackId: 'video-0', start: 2, keys: { x: [{ id: 'k3', t: 0, v: 0.3 }] } as never }),
+    makeClip({ id: 't', mediaId: '', trackId: 'video-0', start: 4, text: {} as never }),
+    makeClip({ id: 'z', mediaId: 'm', trackId: 'video-1', start: 0 }),
   ],
 });
 resetCl();

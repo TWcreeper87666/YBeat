@@ -1,3 +1,4 @@
+import { setTrackFixture, trackNumber } from './trackFixtures';
 import { strict as assert } from 'node:assert';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
@@ -35,13 +36,13 @@ console.log('PASS 每秒字數判斷');
 
 // 字幕編輯
 const cap = (id: string, start: number, duration: number, text: string): Clip => makeClip({ id, mediaId: '', track: 1, start, duration, fit: 'contain', text: { ...DEFAULT_TEXT, text } });
-const reset = () => useStore.setState({ media: [], clips: [cap('a', 0, 2, 'Hello world'), cap('b', 3, 2, '第二段')], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, selection: null, selected: [] });
+const reset = () => setTrackFixture({ media: [], clips: [cap('a', 0, 2, 'Hello world'), cap('b', 3, 2, '第二段')], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, selection: null, selected: [] });
 
 reset();
 const added = addCue(2.5)!;
 let s = useStore.getState();
 let c = s.clips.find((x) => x.id === added)!;
-assert.ok(!!c.text && c.track === 1 && c.start === 2.5 && Math.abs(c.duration - 0.5) < 1e-9 && c.text!.text === '', '新字幕接在播放頭所在空位，長度不超過下一段');
+assert.ok(!!c.text && trackNumber('video', c.trackId) === 1 && c.start === 2.5 && Math.abs(c.duration - 0.5) < 1e-9 && c.text!.text === '', '新字幕接在播放頭所在空位，長度不超過下一段');
 reset();
 const added2 = addCue(1)!;
 c = useStore.getState().clips.find((x) => x.id === added2)!;
@@ -81,7 +82,7 @@ console.log('PASS 尋找取代');
 
 // 鎖定的軌道不改
 reset();
-useStore.setState({ tracks: { video: [{}, { locked: true }], fx: [], audio: [] } });
+setTrackFixture({ tracks: { video: [{}, { locked: true }], fx: [], audio: [] } });
 assert.equal(splitCue('a', 1), null);
 assert.ok(!mergeCueWithNext('a'));
 assert.equal(replaceInCaptions('o', '0'), 0);
@@ -89,7 +90,7 @@ console.log('PASS 鎖定軌道不受影響');
 
 // 不接收某條影片軌的字幕
 reset();
-useStore.setState({ clips: [...useStore.getState().clips, { ...cap('c', 0, 2, 'other track o'), track: 0 }] });
+setTrackFixture({ clips: [...useStore.getState().clips, { ...cap('c', 0, 2, 'other track o'), track: 0 }] });
 assert.equal(captionList(useStore.getState().clips, useStore.getState().tracks).length, 3);
 setTrackCaptions(0, false);
 s = useStore.getState();

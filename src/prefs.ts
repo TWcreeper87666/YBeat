@@ -21,7 +21,7 @@ export interface UserTextStyle {
 export interface FxCombo {
   id: string;
   name: string;
-  fx: Omit<FxItem, 'id' | 'start' | 'track'>;
+  fx: Omit<FxItem, 'id' | 'start' | 'trackId'>;
   /** 內建組合（modules/combos.ts）：不能改名、刪除 */
   builtin?: boolean;
 }

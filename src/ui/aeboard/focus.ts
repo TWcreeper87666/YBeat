@@ -192,7 +192,7 @@ export const rerollTrBlock = (block: TrBlock) => editTrBlock(block, { seed: newS
 /** 列的順序（Ctrl+↑ / ↓ 換列用） */
 function rowKinds(): NonNullable<BoardSelection>[] {
   const lanes = useAutoEdit.getState().rules.map((_, lane) => ({ kind: 'overlay' as const, beats: [0], lane }));
-  return [{ kind: 'zone', id: '' }, { kind: 'cut', beats: [0] }, { kind: 'tr', beats: [0] }, { kind: 'shot', beats: [0] }, { kind: 'pop', beats: [0] }, { kind: 'speed', beats: [0] }, ...lanes];
+  return [{ kind: 'zone', id: '' }, { kind: 'tr', beats: [0] }, { kind: 'cut', beats: [0] }, { kind: 'shot', beats: [0] }, { kind: 'pop', beats: [0] }, { kind: 'speed', beats: [0] }, ...lanes];
 }
 const sameRow = (a: NonNullable<BoardSelection>, b: NonNullable<BoardSelection>) =>
   a.kind === b.kind && (a.kind !== 'overlay' || ('lane' in a && 'lane' in b && a.lane === b.lane));

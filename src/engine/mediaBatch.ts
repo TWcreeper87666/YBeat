@@ -23,7 +23,7 @@ export function planMediaBatch(ids: string[], at: number, target?: { kind: Track
     const m = s.media.find((x) => x.id === id);
     if (!mediaUsable(m)) continue;
     const kind = m.kind === 'audio' ? 'audio' : 'video';
-    const preferred = target?.kind === kind ? target.track : s.activeTrack?.kind === kind ? s.activeTrack.idx : kind === 'video' ? s.tracks.video.length - 1 : 0;
+    const preferred = target?.kind === kind ? target.track : s.activeTrack?.kind === kind ? s.tracks[kind].findIndex((t) => t.id === s.activeTrack?.id) : kind === 'video' ? s.tracks.video.length - 1 : 0;
     const track = !s.tracks[kind][preferred]?.locked ? preferred : s.tracks[kind].findIndex((t) => !t.locked);
     if (track < 0 || !s.tracks[kind][track]) return null;
     const duration = m.kind === 'image' ? stillDur() : m.duration;

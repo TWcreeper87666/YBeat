@@ -9,7 +9,7 @@ export type ProjectDoc = Timeline & { media: Media[]; markers: Marker[]; format:
 export const DOC_KEYS = [...TIMELINE_KEYS, 'media', 'markers', 'format'] as const satisfies readonly (keyof ProjectDoc)[];
 
 export const emptyDoc = (): ProjectDoc => ({
-  clips: [], effects: [], audios: [], anims: [], tracks: DEFAULT_TRACKS,
+  clips: [], effects: [], audios: [], anims: [], tracks: DEFAULT_TRACKS(),
   media: [], markers: [], format: DEFAULT_FORMAT,
 });
 

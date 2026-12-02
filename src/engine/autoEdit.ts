@@ -172,7 +172,7 @@ export interface PlanShot {
   faceAnchor?: { t: number; x: number; y: number; w?: number; h: number };
 }
 /** 屬性面板改過的特效方塊（時間、軌道之外的全部：特效、參數、關鍵影格、遮罩、觸發、疊加…） */
-export type OverlayFxEdit = Omit<FxItem, 'id' | 'start' | 'duration' | 'track' | 'take' | 'group' | 'locked' | 'link'>;
+export type OverlayFxEdit = Omit<FxItem, 'id' | 'start' | 'duration' | 'trackId' | 'take' | 'group' | 'locked' | 'link'>;
 /** 改過的特效層：那一層只用這些範圍；edits = 改過內容的方塊（用開頭的拍號對應） */
 export type BoardOverlay = { rule: string; spans: [number, number][]; edits?: { b0: number; fx: OverlayFxEdit }[] };
 
