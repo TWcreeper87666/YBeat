@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t } from '../i18n';
 import { makeClip, uid, useStore, type Clip, type FxItem, type Media } from '../store';
 import { addMediaBlob } from './media';
@@ -87,10 +88,7 @@ export async function loadDemo() {
     effects,
     audios: [],
     markers: [],
-    selection: null,
-    selected: [],
-    time: 0,
-    loop: null,
-    playing: true,
+
   }));
+  useSession.setState({ selection: null, selected: [], time: 0, loop: null, playing: true });
 }

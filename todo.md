@@ -52,4 +52,3 @@
 * \[ ] AI 模型之後可以考慮：MediaPipe Pose Lite 卡動作高峰、MODNet 人像去背、RIFE 慢動作補格、CLIP 文字搜素材、UVR-MDX 人聲分離（權重授權待確認）
 
 * \[ ] 安全：匯入的專案包帶的自訂模組（`new Function` 在主執行緒跑）要隔離 / 設逾時，或匯入時先停用、使用者確認後才啟用
-* \[ ] 架構：選取、剪貼簿、目前軌道（`selection`、`selected`、`clipboard`、`activeTrack`）也移到 `useSession`

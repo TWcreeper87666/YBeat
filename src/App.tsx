@@ -664,16 +664,16 @@ function menus(): { label: string; items: () => MenuItem[] }[] {
       items: () => {
         const s = S();
         const h = useHistory.getState();
-        const has = s.selected.length > 0;
+        const has = useSession.getState().selected.length > 0;
         return [
           { label: $t('復原'), shortcut: 'Ctrl+Z', action: h.canUndo ? undo : undefined },
           { label: $t('重做'), shortcut: 'Ctrl+Shift+Z', action: h.canRedo ? redo : undefined },
           { separator: true },
           { label: $t('剪下'), shortcut: 'Ctrl+X', action: has ? s.cut : undefined },
           { label: $t('複製'), shortcut: 'Ctrl+C', action: has ? s.copy : undefined },
-          { label: $t('貼上'), shortcut: 'Ctrl+V', action: s.clipboard ? () => pasteTimeline() : undefined },
+          { label: $t('貼上'), shortcut: 'Ctrl+V', action: useSession.getState().clipboard ? () => pasteTimeline() : undefined },
           { label: $t('再製'), shortcut: 'Ctrl+D', action: has ? duplicateTimeline : undefined },
-          { label: $t('刪除'), shortcut: 'Del', action: s.selection ? () => s.removeSelection() : undefined },
+          { label: $t('刪除'), shortcut: 'Del', action: useSession.getState().selection ? () => s.removeSelection() : undefined },
           { label: $t('波紋刪除'), shortcut: 'Shift+Del', action: has ? () => s.removeSelection(true) : undefined },
           { label: $t('波紋刪除（所有軌道）'), shortcut: 'Alt+Del', action: has ? () => s.removeSelection('all') : undefined },
           { separator: true },
@@ -746,8 +746,8 @@ function editPoints() {
 function selRange(): { a: number; b: number } | null {
   const s = useStore.getState();
   // 選取的是轉場：轉場的頭尾
-  if (s.selection?.type === 'transition') return trSelRange();
-  const items = s.selected
+  if (useSession.getState().selection?.type === 'transition') return trSelRange();
+  const items = useSession.getState().selected
     .map((k) => {
       const i = k.indexOf(':');
       const type = k.slice(0, i) as ItemType;
@@ -843,7 +843,7 @@ function onKey(e: KeyboardEvent) {
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelectedKey(); return; }
   }
   // 選取的是轉場：切換 / 多選 / 複製貼上 / 刪除都作用在轉場上
-  if (s.selection?.type === 'transition') {
+  if (useSession.getState().selection?.type === 'transition') {
     if (mod && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return navTransition(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey); }
     if (mod && (e.key === 'Home' || e.key === 'End')) { e.preventDefault(); return navTransitionEdge(e.key === 'Home' ? 'first' : 'last', e.shiftKey); }
     if (mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); return navTransitionRow(e.key === 'ArrowUp' ? -1 : 1); }
@@ -910,7 +910,7 @@ function onKey(e: KeyboardEvent) {
     case 'ArrowDown': { e.preventDefault(); const p = editPoints().find((t) => t > useSession.getState().time + 1e-3); if (p !== undefined) useSession.getState().setTime(p); break; }
     case 'Escape': stopPreviewFx(); closeSource(); useSession.getState().setLoop(null); s.select(null); break;
     case 'F1': e.preventDefault(); openDialog('shortcuts'); break;
-    case 'Enter': if (s.selection?.type === 'clip' || s.selection?.type === 'effect' || s.selection?.type === 'transition' || s.selection?.type === 'anim') { e.preventDefault(); openEditorWindow(); } break;
+    case 'Enter': if (useSession.getState().selection?.type === 'clip' || useSession.getState().selection?.type === 'effect' || useSession.getState().selection?.type === 'transition' || useSession.getState().selection?.type === 'anim') { e.preventDefault(); openEditorWindow(); } break;
     case '=': case '+': useSession.getState().setPps(useSession.getState().pps * 1.25); break;
     case '-': useSession.getState().setPps(useSession.getState().pps / 1.25); break;
     case '\\': window.dispatchEvent(new Event('timeline-fit')); break;

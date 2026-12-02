@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -6,7 +7,7 @@ import { strict as assert } from 'node:assert';
 import { useStore } from '../src/store';
 import { beginHistoryScope, beginHistoryTransaction, endHistoryScope, endHistoryTransaction, historyPath, mergeIntoStep, redo, resetHistory, settleHistory, stepsFrom, undo, useHistory } from '../src/engine/history';
 
-const S = () => useStore.getState();
+const S = () => ({ ...useStore.getState(), ...useSession.getState() });
 /** 做一步（立刻結算，不等 400ms 合併） */
 const step = (f: () => void) => {
   f();
@@ -73,7 +74,7 @@ assert.equal(audioTracks(), n1, '一次復原整個交易');
 resetHistory();
 step(() => S().addTrack('audio'));
 const idx = audioTracks() - 1;
-useStore.setState({ activeTrack: { kind: 'audio', idx }, selected: ['clip:gone'] });
+useSession.setState({ activeTrack: { kind: 'audio', id: S().tracks.audio[idx].id }, selected: ['clip:gone'] });
 undo();
 assert.equal(S().activeTrack, null, '復原掉的軌道不再是選中的軌道');
 assert.deepEqual(S().selected, [], '多選裡不存在的項目清掉');

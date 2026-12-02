@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { create } from 'zustand';
 import { $t } from '../i18n';
 import { useStore } from '../store';
@@ -58,11 +59,11 @@ export const useAeBoardEdit = create<BoardState>((set) => ({
   select: (selection) => {
     set({ selection });
     // 編排和時間軸的選取只留一個（屬性分頁顯示最後選的那個）
-    if (selection && useStore.getState().selection) useStore.setState({ selection: null, selected: [] });
+    if (selection && useSession.getState().selection) useSession.setState({ selection: null, selected: [] });
   },
   setSnap: (snap) => set({ snap }),
 }));
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
   if (s.selection && s.selection !== p.selection && useAeBoardEdit.getState().selection) useAeBoardEdit.setState({ selection: null });
 });
 

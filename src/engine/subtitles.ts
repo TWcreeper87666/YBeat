@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { DEFAULT_TEXT, TEXT_PRESETS } from './text';
 import { makeClip, uid, useStore, type Clip } from '../store';
 import type { Tracks } from './tracks';
@@ -150,7 +151,7 @@ export function addCue(time: number): string | null {
     transitionOut: ref?.transitionOut ? structuredClone(ref.transitionOut) : null,
     effects: ref ? freshFx(ref) : undefined,
   });
-  useStore.setState({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [`clip:${clip.id}`] });
+  (useStore.setState({ clips: [...s.clips, clip] }), useSession.setState({ selection: { type: 'clip', id: clip.id }, selected: [`clip:${clip.id}`] }));
   return clip.id;
 }
 
@@ -172,7 +173,7 @@ export function splitCue(id: string, time: number, caret?: number): string | nul
   if (!c?.text || locked(c) || c.duration < 0.2) return null;
   const t = time > c.start + 0.1 && time < c.start + c.duration - 0.1 ? time : c.start + c.duration / 2;
   const [a, b] = splitText(c.text.text, caret);
-  useStore.setState({ selection: { type: 'clip', id }, selected: [`clip:${id}`] });
+  useSession.setState({ selection: { type: 'clip', id }, selected: [`clip:${id}`] });
   useStore.getState().splitAtTimes([t]);
   const after = useStore.getState();
   const back = after.clips.find((x) => x.id !== id && x.trackId === c.trackId && Math.abs(x.start - t) < 1e-4);
@@ -192,11 +193,7 @@ export function mergeCueWithNext(id: string): boolean {
   const a = c.text!.text.trim(), b = n.text!.text.trim();
   const joint = !a || !b || /[぀-ヿ㐀-鿿]$/.test(a) || /^[぀-ヿ㐀-鿿]/.test(b) ? '' : ' ';
   const end = Math.max(c.start + c.duration, n.start + n.duration);
-  useStore.setState({
-    clips: s.clips.filter((x) => x.id !== n.id).map((x) => (x.id === id ? { ...x, duration: end - x.start, text: { ...x.text!, text: a + joint + b }, transitionOut: n.transitionOut ?? x.transitionOut } : x)),
-    selection: { type: 'clip', id },
-    selected: [`clip:${id}`],
-  });
+  (useStore.setState({ clips: s.clips.filter((x) => x.id !== n.id).map((x) => (x.id === id ? { ...x, duration: end - x.start, text: { ...x.text!, text: a + joint + b }, transitionOut: n.transitionOut ?? x.transitionOut } : x)) }), useSession.setState({ selection: { type: 'clip', id }, selected: [`clip:${id}`] }));
   return true;
 }
 
@@ -204,7 +201,7 @@ export function removeCue(id: string) {
   const s = useStore.getState();
   const c = s.clips.find((x) => x.id === id);
   if (!c || locked(c)) return;
-  useStore.setState({ clips: s.clips.filter((x) => x.id !== id), selection: s.selection?.id === id ? null : s.selection, selected: s.selected.filter((k) => k !== `clip:${id}`) });
+  (useStore.setState({ clips: s.clips.filter((x) => x.id !== id) }), useSession.setState({ selection: useSession.getState().selection?.id === id ? null : useSession.getState().selection, selected: useSession.getState().selected.filter((k) => k !== `clip:${id}`) }));
 }
 
 export type CaptionPart = 'style' | 'position' | 'transition' | 'effects';

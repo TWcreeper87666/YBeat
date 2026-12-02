@@ -22,7 +22,7 @@ const media: Media[] = [
   { id: 'v', name: 'v.mp4', kind: 'video', url: '', width: 1080, height: 1920, duration: 10, hasAudio: false },
   { id: 'i', name: 'i.jpg', kind: 'image', url: '', width: 1080, height: 1920, duration: 0, hasAudio: false },
 ];
-useStore.setState({ media, clips: [], audios: [], effects: [], tracks: { video: [{}], fx: [{}], audio: [{}] }, selection: null, selected: [] });
+(useStore.setState({ media, clips: [], audios: [], effects: [], tracks: { video: [{}], fx: [{}], audio: [{}] } }), useSession.setState({ selection: null, selected: [] }));
 useSession.setState({ loop: null });
 usePrefs.setState({ fxCombos: [{ id: 'combo:x', name: 'My hit', fx: { moduleId: 'fx-crashzoom', params: {}, duration: 0.4 } }] });
 resetHistory();

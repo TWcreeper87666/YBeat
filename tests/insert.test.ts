@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { setTrackFixture, trackNumber } from './trackFixtures';
 import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
@@ -36,7 +37,7 @@ for (const upperAt of ['bottom', 'top'] as const) {
   const bRow = rows.findIndex((r) => r.kind === 'video' && r.idx === trackNumber('video', s.clips.find((x) => x.id === 'b')!.trackId));
   ok(s.tracks.video.length === 3 && n.start === 9, `${upperAt}：被佔用 → 新增軌道、還是放在播放頭`);
   ok(bRow === selRow && newRow === bRow + 1, `${upperAt}：新軌道就在選中的軌道正下方`);
-  ok(s.activeTrack?.kind === 'video' && trackNumber('video', s.activeTrack.id) === trackNumber('video', n.trackId) && s.selection?.id === n.id, `${upperAt}：選中新的軌道與新片段`);
+  ok(useSession.getState().activeTrack?.kind === 'video' && trackNumber('video', useSession.getState().activeTrack.id) === trackNumber('video', n.trackId) && useSession.getState().selection?.id === n.id, `${upperAt}：選中新的軌道與新片段`);
 }
 
 // 拖素材到片段上：只取代這個片段的素材，位置 / 變換 / 特效保留
@@ -121,14 +122,14 @@ for (const upperAt of ['bottom', 'top'] as const) {
   setTrackFixture({ clips: [clipAt('source', 0, 0, 2) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [] }, selected: [], selection: null, activeTrack: { kind: 'video', idx: 0 } });
   useSession.setState({ time: 4 });
   useStore.getState().select({ type: 'clip', id: 'source' });
-  ok(trackNumber('video', useStore.getState().activeTrack?.id ?? '') === 0, '選中片段同步選中來源軌道');
+  ok(trackNumber('video', useSession.getState().activeTrack?.id ?? '') === 0, '選中片段同步選中來源軌道');
   useStore.getState().copy();
   useStore.getState().setActiveTrack({ kind: 'video', id: useStore.getState().tracks.video[1].id });
   useStore.getState().paste();
   const pasted = useStore.getState().clips.find((c) => c.id !== 'source');
   ok(trackNumber('video', pasted?.trackId ?? '') === 1 && pasted.start === 4, '貼上使用目前軌道與播放頭');
   useStore.getState().select({ type: 'clip', id: pasted!.id });
-  ok(trackNumber('video', useStore.getState().activeTrack?.id ?? '') === 1, '選中貼上片段同步選中目標軌道');
+  ok(trackNumber('video', useSession.getState().activeTrack?.id ?? '') === 1, '選中貼上片段同步選中目標軌道');
 
   setTrackFixture({ clips: [clipAt('source', 0, 0, 2) as any, clipAt('occupied', 1, 2, 6) as any, clipAt('later', 1, 9, 2) as any], selected: [], selection: null, activeTrack: { kind: 'video', idx: 1 } });
   useSession.setState({ time: 4 });

@@ -49,7 +49,7 @@ usePreviewFx.subscribe((s, p) => {
 useSession.subscribe((s, p) => {
   if ((s.playing && !p.playing) || s.time !== p.time) closeSource();
 });
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
   if (s.selection && s.selection !== p.selection && useSource.getState().inspect) useSource.setState({ inspect: false });
 });
 useEditorWindow.subscribe((s, p) => {

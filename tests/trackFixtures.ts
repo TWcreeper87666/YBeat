@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { useStore, type TrackKind } from '../src/store';
 
 /** Converts numeric lanes in old test fixtures at the store boundary. */
@@ -19,7 +20,14 @@ export function setTrackFixture(input: any): void {
   const activeTrack = patch.activeTrack?.idx !== undefined
     ? { kind: patch.activeTrack.kind, id: tracks[patch.activeTrack.kind as TrackKind][patch.activeTrack.idx]?.id ?? '' }
     : patch.activeTrack;
-  useStore.setState({ ...patch, tracks, ...converted, ...(activeTrack === undefined ? {} : { activeTrack }) });
+  const { selection, selected, clipboard, activeTrack: _activeTrack, ...projectPatch } = patch;
+  useStore.setState({ ...projectPatch, tracks, ...converted });
+  useSession.setState({
+    ...(selection === undefined ? {} : { selection }),
+    ...(selected === undefined ? {} : { selected }),
+    ...(clipboard === undefined ? {} : { clipboard }),
+    ...(activeTrack === undefined ? {} : { activeTrack }),
+  });
 }
 
 export const trackNumber = (kind: TrackKind, trackId: string): number =>

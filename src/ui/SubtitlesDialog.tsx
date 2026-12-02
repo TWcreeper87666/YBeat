@@ -82,7 +82,7 @@ function AutoSubDialog({ busy, close, start }: { busy: boolean; close: () => voi
 export function LyricsPanel() {
   const allClips = useStore((s) => s.clips);
   const tracks = useStore((s) => s.tracks);
-  const selId = useStore((s) => (s.selection?.type === 'clip' ? s.selection.id : null));
+  const selId = useSession((s) => (s.selection?.type === 'clip' ? s.selection.id : null));
   const playing = useSession((s) => s.playing);
   const time = useSession((s) => s.time);
   const activeId = useStore((s) => s.clips.find((c) => isCaptionClip(c) && !s.tracks.video.find((t) => t.id === c.trackId)?.noCaptions && time >= c.start && time < c.start + c.duration)?.id ?? null);
@@ -322,7 +322,7 @@ export function LyricsPanel() {
                 rows={Math.min(4, Math.max(1, c.text!.text.split('\n').length))}
                 value={c.text!.text}
                 disabled={locked}
-                onFocus={() => { const s = useStore.getState(); if (s.selection?.id !== c.id) s.select({ type: 'clip', id: c.id }); }}
+                onFocus={() => { const s = useStore.getState(); if (useSession.getState().selection?.id !== c.id) s.select({ type: 'clip', id: c.id }); }}
                 onChange={(e) => updateText(c.id, { text: e.target.value })}
                 onKeyDown={(e) => onTextKey(e, c, i)}
               />

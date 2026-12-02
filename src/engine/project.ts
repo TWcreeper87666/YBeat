@@ -246,6 +246,7 @@ export function resetProjectSession() {
 }
 
 export function applyImportedProjectState(next: Parameters<typeof useStore.setState>[0]) {
+  useSession.setState({ selection: null, selected: [] });
   useStore.setState(next);
   resetProjectSession();
 }
@@ -253,11 +254,8 @@ export function applyImportedProjectState(next: Parameters<typeof useStore.setSt
 export async function newProject() {
   clearDetachedMedia();
   clearMediaCacheMemory();
-  useStore.setState({
-    ...emptyDoc(),
-    modules: projectModulesForLoad(useStore.getState().modules),
-    selection: null, selected: [],
-  });
+  useSession.setState({ selection: null, selected: [] });
+  useStore.setState({ ...emptyDoc(), modules: projectModulesForLoad(useStore.getState().modules) });
   resetProjectSession();
   setAutoEditPart(undefined, []);
   resetHistory();
@@ -363,7 +361,6 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
       markers: project.markers ?? [], format: project.format ?? DEFAULT_FORMAT }),
     // 專案包附的自訂模組補進 store；同 id 的保留使用者自己的
     modules: resolved.modules,
-    selection: null, selected: [],
   };
   clearTimeout(saveTimer);
   clearDetachedMedia();

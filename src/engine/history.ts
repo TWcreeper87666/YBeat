@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { create } from 'zustand';
 import { afterRelease, pointerHeld } from './pointerHold';
 import { parseKey, useStore } from '../store';
@@ -103,7 +104,7 @@ export function settleHistory() {
 function apply(d: Doc) {
   applying = true;
   const s = useStore.getState();
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   const exists =
     !sel ||
     sel.type === 'module' ||
@@ -112,14 +113,15 @@ function apply(d: Doc) {
     d.audios.some((c) => c.id === sel.id) || d.anims.some((c) => c.id === sel.id);
   // 多選裡被復原掉的項目、已經不存在的軌道也要清掉
   const ids = { clip: new Set(d.clips.map((x) => x.id)), effect: new Set(d.effects.map((x) => x.id)), audio: new Set(d.audios.map((x) => x.id)), anim: new Set(d.anims.map((x) => x.id)) };
-  const selected = s.selected.filter((k) => {
+  const selected = useSession.getState().selected.filter((k) => {
     const { type, id } = parseKey(k);
     return ids[type]?.has(id);
   });
-  const at = s.activeTrack;
+  const at = useSession.getState().activeTrack;
   const activeTrack = at && d.tracks[at.kind].some((t) => t.id === at.id) ? at : null;
   const { aux } = d;
-  useStore.setState({ ...projectDocOf(d), selection: exists ? sel : null, selected: selected.length === s.selected.length ? s.selected : selected, activeTrack });
+  useSession.setState({ selection: exists ? sel : null, selected: selected.length === useSession.getState().selected.length ? useSession.getState().selected : selected, activeTrack });
+  useStore.setState(projectDocOf(d));
   for (const x of sides) if (aux[x.key] && !shallowSame(aux[x.key], x.pick())) x.put(aux[x.key]);
   applying = false;
 }

@@ -1,4 +1,5 @@
 import { useSession } from '../src/sessionStore';
+import { useSession } from '../src/sessionStore';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
 import { makeClip, useStore } from '../src/store';
@@ -9,7 +10,7 @@ const base = () => {
   const a = makeClip({ id: 'a', mediaId: '', track: 0, start: 0, duration: 2 });
   const b = makeClip({ id: 'b', mediaId: '', track: 0, start: 2, duration: 2 });
   const c = makeClip({ id: 'c', mediaId: '', track: 0, start: 6, duration: 2 });
-  useStore.setState({ clips: [a, b, c], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] }, selected: ['clip:b'], selection: { type: 'clip', id: 'b' }, clipboard: null });
+  (useStore.setState({ clips: [a, b, c], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] } }), useSession.setState({ selected: ['clip:b'], selection: { type: 'clip', id: 'b' }, clipboard: null }));
   useSession.setState({ time: 3 });
 };
 const clip = (id: string) => useStore.getState().clips.find((x) => x.id === id);
@@ -29,7 +30,7 @@ assert.equal(clip('b')!.start, 2);
 console.log('PASS 鎖住：不能分割、微移');
 
 // 漣漪刪除 a：b 鎖住不動，後面的 c 也不能被推到 b 上面
-useStore.setState({ selected: ['clip:a'], selection: { type: 'clip', id: 'a' } });
+useSession.setState({ selected: ['clip:a'], selection: { type: 'clip', id: 'a' } });
 useStore.getState().removeSelection(true);
 assert.equal(clip('b')!.start, 2);
 assert.ok(clip('c')!.start >= 4 - 1e-9);
@@ -44,7 +45,7 @@ console.log('PASS 鎖住的可以刪除');
 
 // 沒選東西按 S：鎖住的不切，其他的切
 base();
-useStore.setState({ clips: useStore.getState().clips.map((x) => (x.id === 'b' ? { ...x, locked: true as const } : x)), selected: [], selection: null });
+(useStore.setState({ clips: useStore.getState().clips.map((x) => (x.id === 'b' ? { ...x, locked: true as const } : x)) }), useSession.setState({ selected: [], selection: null }));
 useSession.setState({ time: 3 });
 useStore.getState().split();
 assert.equal(useStore.getState().clips.filter((x) => x.track === 0).length, 3);
@@ -59,7 +60,7 @@ assert.ok(useStore.getState().clips.filter((x) => x.locked).length === 1);
 console.log('PASS 貼上的不帶鎖');
 
 // 解鎖
-useStore.setState({ selected: ['clip:b'], selection: { type: 'clip', id: 'b' } });
+useSession.setState({ selected: ['clip:b'], selection: { type: 'clip', id: 'b' } });
 useStore.getState().toggleLockSelected();
 assert.equal(clip('b')!.locked, undefined);
 console.log('PASS 解鎖');

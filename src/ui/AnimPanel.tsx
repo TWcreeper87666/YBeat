@@ -69,7 +69,7 @@ export function AnimPanel() {
   };
   const atPlayhead = (id: string) => {
     const s = useStore.getState();
-    const tr = s.activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', s.activeTrack.id) : 0;
+    const tr = useSession.getState().activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', useSession.getState().activeTrack!.id) : 0;
     if (!placeAnim(id, tr, useSession.getState().time)) toast($t('這裡不能放'), 'error');
   };
   const itemMenu = (e: React.MouseEvent, c: Card) => {
@@ -425,7 +425,7 @@ export function AnimInspector({ id }: { id: string }) {
   const sections: Section[] = [
     ...(main && triggerBeats(1).length && !animBeatsAligned(main, triggerBeats(1)) ? [{
       id: 'beat-align', title: $t('節拍'), rows: [{ label: $t('音樂'), node: <button className="btn" onClick={() => {
-        const ids = useStore.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
+        const ids = useSession.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
         alignSelectedAnims(ids.length ? ids : [main.id]);
       }}>{$t('對齊音樂節拍')}</button> }],
     }] : []),

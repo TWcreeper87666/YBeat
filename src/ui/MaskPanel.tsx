@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t } from '../i18n';
 import { Ban, Plus, CircleHelp, PenTool } from 'lucide-react';
 import React, { useRef, useState } from 'react';
@@ -101,7 +102,7 @@ export function setEffectMask(fxId: string, shape: MaskShape) {
 /** 鋼筆畫新形狀時套用到哪裡：選取的片段（片段本身的遮罩）/ 特效軌的特效；沒選 = 只存進形狀庫 */
 function drawKeyForSelection(): string | undefined {
   const s = useStore.getState();
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   if (sel?.type === 'clip' && s.clips.some((c) => c.id === sel.id)) return `clip:${sel.id}`;
   if (sel?.type === 'effect' && s.effects.some((f) => f.id === sel.id)) return `fx:${sel.id}`;
   return undefined;
@@ -110,7 +111,7 @@ function drawKeyForSelection(): string | undefined {
 /** 分頁裡點一下：套用到目前選取的東西 */
 function applyToSelection(shape: MaskShape) {
   const s = useStore.getState();
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   if (sel?.type === 'clip' && s.clips.some((c) => c.id === sel.id)) return setClipMask(sel.id, shape);
   if (sel?.type === 'effect') {
     setEffectMask(sel.id, shape);

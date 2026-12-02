@@ -4,7 +4,7 @@ import type { AeTake } from './engine/autoEditSettings';
 import { allTakes } from './engine/takes';
 import { $t, displayName } from './i18n';
 import { create } from 'zustand';
-import { useSession } from './sessionStore';
+import { useSession, type SessionFields } from './sessionStore';
 import { persist } from 'zustand/middleware';
 import { BUILTIN_MODULES, NEW_MODULE_TEMPLATES, libraryModules, type Module, type ModuleKind } from './modules/builtin';
 import { isHitFx, parseDuration, type ParamValues } from './engine/params';
@@ -260,7 +260,6 @@ export const trSelId = (clipId: string, side: TrSide) => (side === 'out' ? `out:
 export const parseTrSel = (id: string): { clipId: string; side: TrSide } => (id.startsWith('out:') ? { clipId: id.slice(4), side: 'out' } : { clipId: id, side: 'in' });
 export type SelectMode = 'replace' | 'toggle' | 'range';
 export type { LeftTab } from './sessionStore';
-type Clipboard = { items: { type: ItemType; item: AnyItem }[] } | null;
 
 /** 多選用的 key：`clip:abc` */
 export const keyOf = (type: ItemType, id: string) => `${type}:${id}`;
@@ -279,11 +278,6 @@ interface State {
   markers: Marker[];
   tracks: Tracks;
   modules: Module[];
-  /** 主選取（左側編輯器顯示它） */
-  selection: Selection;
-  /** 多選清單（keyOf） */
-  selected: string[];
-  clipboard: Clipboard;
   errors: Record<string, string | null>;
   /** 輸出畫面大小 */
   format: Format;
@@ -310,7 +304,6 @@ interface State {
   /** 在一條影片軌上批次套用轉場：剪接點 / 片段開頭（從透明轉入）/ 片段結尾（轉到透明） */
   applyTransitions(track: number, scope: TrScope, tpl: { moduleId: string; params?: ParamValues; duration?: number }): number;
   /** 選中的軌道（插入片段時放在這條軌道） */
-  activeTrack: { kind: TrackKind; id: string } | null;
   setActiveTrack(t: { kind: TrackKind; id: string } | null): void;
   /** 在播放頭插入：放在選中的軌道；那裡被佔用就在旁邊新增一條軌道 */
   trackForInsert(kind: TrackKind, start: number, duration: number): number;
@@ -642,9 +635,23 @@ export function attachedAudioIds(s: { clips: Clip[]; audios: AudioClip[] }): Set
 /** 影片片段連結的音訊片段 */
 export const linkedAudioOf = (s: { audios: AudioClip[] }, c: Clip) => (c.link ? s.audios.find((a) => a.link === c.link) : undefined);
 
+type InternalState = State & SessionFields;
+
 export const useStore = create<State>()(
   persist(
-    (set, get) => {
+    (setStore, getStore) => {
+      const get = (): InternalState => ({ ...getStore(), ...useSession.getState() });
+      const set = (update: Partial<InternalState> | ((state: InternalState) => Partial<InternalState>)) => {
+        const patch = typeof update === 'function' ? update(get()) : update;
+        const { selection, selected, clipboard, activeTrack, ...documentPatch } = patch;
+        const sessionPatch: Partial<SessionFields> = {};
+        if ('selection' in patch) sessionPatch.selection = selection;
+        if ('selected' in patch) sessionPatch.selected = selected;
+        if ('clipboard' in patch) sessionPatch.clipboard = clipboard;
+        if ('activeTrack' in patch) sessionPatch.activeTrack = activeTrack;
+        if (Object.keys(sessionPatch).length) useSession.setState(sessionPatch);
+        if (Object.keys(documentPatch).length) setStore(documentPatch as Partial<State>);
+      };
       const listOf = (type: ItemType) => get()[LIST[type]] as AnyItem[];
       const findItem = (type: ItemType, id: string) => listOf(type).find((x) => x.id === id);
       /** 目前要操作的項目：多選清單，沒有就用主選取 */
@@ -887,12 +894,8 @@ export const useStore = create<State>()(
         markers: [],
         tracks: DEFAULT_TRACKS(),
         modules: BUILTIN_MODULES,
-        selection: null,
-        selected: [],
-        clipboard: null,
         errors: {},
-        activeTrack: null,
-        setActiveTrack: (t) => set({ activeTrack: t }),
+        setActiveTrack: (t) => useSession.setState({ activeTrack: t }),
         format: DEFAULT_FORMAT,
         setFormat: (f) => set({ format: { w: Math.round(f.w), h: Math.round(f.h) } }),
         addMarker: (t, name) => {

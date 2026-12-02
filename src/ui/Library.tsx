@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { Filter, LayoutGrid, List, Search, Star, X } from 'lucide-react';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -173,7 +174,7 @@ export function PickerHost() {
   // 選取 / 片段改變時重畫（body 裡讀的是最新狀態）
   useStore((s) => s.clips);
   useStore((s) => s.effects);
-  useStore((s) => s.selection);
+  useSession((s) => s.selection);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, y: 0 });
 

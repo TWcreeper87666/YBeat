@@ -28,7 +28,7 @@ const reset = () => {
   useSession.setState({ leftTab: 'media' });
   resetHistory();
 };
-const S = () => useStore.getState();
+const S = () => ({ ...useStore.getState(), ...useSession.getState() });
 const run = (name: string, args: Record<string, unknown>, list: Proposal[] = []) => runProjectTool(name, args, list) as any;
 
 // ── 讀取 ──
@@ -71,7 +71,7 @@ ok(S().clips === before && S().effects.length === 1 && list.length === 5, '提�
 // ── 套用：一步復原、選取不跳 ──
 const selBefore = S().selection;
 let selChanged = 0;
-const unsub = useStore.subscribe((n, p) => { if (n.selection !== p.selection) selChanged++; });
+const unsub = useSession.subscribe((n, p) => { if (n.selection !== p.selection) selChanged++; });
 const r = applyProposals(list);
 unsub();
 ok(selChanged === 0 && S().selection === selBefore, '套用過程中選取完全沒變（面板不會跳到屬性）');
@@ -85,7 +85,7 @@ ok(trackNumber('fx', blk!.trackId) === 1 && s.tracks.fx.length === 2 && !s.effec
 ok(s.clips.find((c) => c.id === 'c')!.remap.moduleId === 'remap-curve' && !!s.clips.find((c) => c.id === 'c')!.remap.keys?.length, '變速套用（曲線預設 → 曲線關鍵影格）');
 ok(s.clips.filter((c) => c.effects?.some((f) => f.moduleId === 'fx-rgb')).length === 2, '片段特效套用到兩個片段');
 ok(r.done === 1 + 1 + 1 + 2 + 1 && r.skipped === 0, `套用數量 ${r.done}`);
-ok(s.selection?.id === 'b' && useSession.getState().leftTab === 'media', '套用後選取 / 分頁不跳');
+ok(useSession.getState().selection?.id === 'b' && useSession.getState().leftTab === 'media', '套用後選取 / 分頁不跳');
 undo();
 ok(S().clips === before && S().effects.length === 1 && S().effects[0].id === 'e1', '一次復原整批');
 

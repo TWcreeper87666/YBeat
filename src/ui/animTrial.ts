@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 素材庫的動畫範本試看：在「預覽」循環播放，不放進專案。
  * 預設用示範畫面（A 畫面上的人、B = 下一個鏡頭；多人範本每個人不同顏色）；
@@ -20,7 +21,7 @@ function trialItem(trial: AnimTrial, time: number, fmt: Fmt): AnimItem | null {
   const hit = items.get(trial);
   if (hit) return hit;
   const s = useStore.getState();
-  const track = s.activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', s.activeTrack.id) : 0;
+  const track = useSession.getState().activeTrack?.kind === 'video' ? trackIndex(s.tracks, 'video', useSession.getState().activeTrack!.id) : 0;
   const sample = trial.timeline ? null : animSampleMedia(fmt.w, fmt.h);
   // 示範畫面：縮放以示範的人為中心（跟放到時間軸時以主體為中心一樣）
   let item = buildAnim(trial.source, track, time, false, sample ? { center: subjectCenter(sample.people[0], 0, fmt) } : undefined)?.item ?? null;

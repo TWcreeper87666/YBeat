@@ -15,7 +15,7 @@ import { toast } from './uiStore';
 export const useTrSel = create<{ ids: string[] }>(() => ({ ids: [] }));
 
 // 主選取換成別的東西（片段、特效…）→ 轉場多選清掉；主選取換成某個轉場而它不在清單裡 → 只選它
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
   if (s.selection === p.selection) return;
   const sel = s.selection;
   const { ids } = useTrSel.getState();
@@ -48,7 +48,7 @@ function infoOf(id: string): TrInfo | undefined {
 
 /** 選取中轉場的範圍（最早的開頭 ~ 最晚的結尾）：Home / End 用 */
 export function trSelRange(): { a: number; b: number } | null {
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   const ids = useTrSel.getState().ids.length ? useTrSel.getState().ids : sel?.type === 'transition' ? [sel.id] : [];
   const ws = ids.map(infoOf).filter((t): t is TrInfo => !!t);
   if (!ws.length) return null;
@@ -73,7 +73,7 @@ function setSel(ids: string[], primary: string | null, move = true) {
 /** 點轉場方塊 */
 export function clickTransition(id: string, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) {
   const { ids } = useTrSel.getState();
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   const primary = sel?.type === 'transition' ? sel.id : null;
   if (e.ctrlKey || e.metaKey) {
     if (ids.includes(id)) {
@@ -99,7 +99,7 @@ let focus: string | null = null;
 
 /** Ctrl(+Shift)+← / → */
 export function navTransition(dir: -1 | 1, extend: boolean) {
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   if (sel?.type !== 'transition') return;
   const cur = infoOf(focus && useTrSel.getState().ids.includes(focus) ? focus : sel.id);
   if (!cur) return;
@@ -110,7 +110,7 @@ export function navTransition(dir: -1 | 1, extend: boolean) {
 
 /** Ctrl(+Shift)+Home / End */
 export function navTransitionEdge(edge: 'first' | 'last', extend: boolean) {
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   const cur = sel?.type === 'transition' ? infoOf(sel.id) : undefined;
   if (!cur) return;
   const list = onTrack(useStore.getState().clips, cur.track);
@@ -120,7 +120,7 @@ export function navTransitionEdge(edge: 'first' | 'last', extend: boolean) {
 function extendOrPick(list: TrInfo[], j: number, extend: boolean) {
   const target = list[j];
   if (!target) return;
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   if (extend && sel?.type === 'transition') {
     const a = list.findIndex((t) => t.id === sel.id);
     const [lo, hi] = [a, j].sort((x, y) => x - y);
@@ -137,7 +137,7 @@ function extendOrPick(list: TrInfo[], j: number, extend: boolean) {
 /** Ctrl+↑ / ↓：換到上面 / 下面有轉場的影片軌（選最接近播放頭的） */
 export function navTransitionRow(dir: -1 | 1) {
   const s = useStore.getState();
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   const cur = sel?.type === 'transition' ? infoOf(sel.id) : undefined;
   if (!cur) return;
   // 照畫面上的軌道順序（跟 Ctrl+↑ / ↓ 換片段一樣），只看影片軌
@@ -154,7 +154,7 @@ export function navTransitionRow(dir: -1 | 1) {
 
 /** Ctrl+A：同一條軌道上的所有轉場 */
 export function selectAllTransitions() {
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   const cur = sel?.type === 'transition' ? infoOf(sel.id) : undefined;
   if (!cur) return;
   useTrSel.setState({ ids: onTrack(useStore.getState().clips, cur.track).map((t) => t.id) });
@@ -167,7 +167,7 @@ export const hasTransitionClipboard = () => !!clipboard;
 
 /** 複製主選取的轉場（種類、參數、長度） */
 export function copyTransition(id?: string): boolean {
-  const sel = useStore.getState().selection;
+  const sel = useSession.getState().selection;
   const t = infoOf(id ?? (sel?.type === 'transition' ? sel.id : ''));
   if (!t) return false;
   clipboard = structuredClone(t.tr);
@@ -208,7 +208,7 @@ export function removeTransitions(): number {
   // 選取改回第一個轉場所在的片段（跟移除單一轉場一樣）
   const first = parseTrSel(ids[0]).clipId;
   useTrSel.setState({ ids: [] });
-  useStore.setState({ clips: s.clips.map((c) => (byClip.has(c.id) ? { ...c, ...byClip.get(c.id) } : c)), selection: { type: 'clip', id: first }, selected: [`clip:${first}`] });
+  (useStore.setState({ clips: s.clips.map((c) => (byClip.has(c.id) ? { ...c, ...byClip.get(c.id) } : c)) }), useSession.setState({ selection: { type: 'clip', id: first }, selected: [`clip:${first}`] }));
   return ids.length;
 }
 

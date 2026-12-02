@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { thumbOf } from './mediaCache';
 import { fitStart } from './overlap';
 import { stillDur } from '../prefs';
@@ -24,7 +25,7 @@ export function planMediaBatch(ids: string[], at: number, target?: { kind: Track
     const m = s.media.find((x) => x.id === id);
     if (!mediaUsable(m)) continue;
     const kind = m.kind === 'audio' ? 'audio' : 'video';
-    const preferred = target?.kind === kind ? target.track : s.activeTrack?.kind === kind ? s.tracks[kind].findIndex((t) => t.id === s.activeTrack?.id) : kind === 'video' ? s.tracks.video.length - 1 : 0;
+    const preferred = target?.kind === kind ? target.track : useSession.getState().activeTrack?.kind === kind ? s.tracks[kind].findIndex((t) => t.id === useSession.getState().activeTrack?.id) : kind === 'video' ? s.tracks.video.length - 1 : 0;
     const track = !s.tracks[kind][preferred]?.locked ? preferred : s.tracks[kind].findIndex((t) => !t.locked);
     if (track < 0 || !s.tracks[kind][track]) return null;
     const duration = m.kind === 'image' ? stillDur() : m.duration;
@@ -53,6 +54,6 @@ export function applyMediaBatch(plan: MediaPlacement[]): number {
     for (const c of after.clips) if (!clips.has(c.id)) { keys.push(keyOf('clip', c.id)); primary = { type: 'clip', id: c.id }; }
     for (const a of after.audios) if (!audios.has(a.id)) { keys.push(keyOf('audio', a.id)); if (p.kind === 'audio') primary = { type: 'audio', id: a.id }; }
   }
-  if (keys.length) useStore.setState({ selected: keys, selection: primary });
+  if (keys.length) useSession.setState({ selected: keys, selection: primary });
   return count;
 }

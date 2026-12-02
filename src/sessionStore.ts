@@ -1,11 +1,18 @@
 import { create } from 'zustand';
 import { PPS_MAX, PPS_MIN } from './engine/rulerTicks';
-import { projectDuration, useStore } from './store';
+import { projectDuration, useStore, type Selection, type TrackKind, type ItemType, type AnyItem } from './store';
 
 export type LeftTab = 'media' | 'transition' | 'effect' | 'remap' | 'editor';
 export type Exporting = { progress: number; cancel: boolean; t: number; a: number; b: number; eta?: number; prep?: boolean } | null;
 
-interface SessionState {
+export type SessionFields = {
+  selection: Selection;
+  selected: string[];
+  clipboard: { items: { type: ItemType; item: AnyItem }[] } | null;
+  activeTrack: { kind: TrackKind; id: string } | null;
+};
+
+interface SessionState extends SessionFields {
   time: number;
   playing: boolean;
   loop: { a: number; b: number } | null;
@@ -26,6 +33,10 @@ interface SessionState {
 }
 
 export const useSession = create<SessionState>((set, get) => ({
+  selection: null,
+  selected: [],
+  clipboard: null,
+  activeTrack: null,
   time: 0,
   playing: false,
   loop: null,

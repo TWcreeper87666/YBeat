@@ -75,7 +75,7 @@ const hasGizmo = (defs: ParamDef[]) => defs.some((d) => d.type === 'point');
 
 function useTargets(): Target[] {
   useFaces((f) => f.ver); // 臉部偵測有新結果：把手位置要更新
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const time = useSession((s) => s.time);
   const effects = useStore((s) => s.effects);
   const clips = useStore((s) => s.clips);

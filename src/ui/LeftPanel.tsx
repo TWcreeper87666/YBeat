@@ -162,7 +162,7 @@ export function MediaPanel() {
     if (!found.length) return;
     st.selectKeys(found.map((x) => keyOf(x.type, x.it.id)));
     const first = found[0];
-    useStore.setState({ selection: { type: first.type, id: first.it.id } });
+    useSession.setState({ selection: { type: first.type, id: first.it.id } });
     if (useSession.getState().time < first.it.start || useSession.getState().time >= first.it.start + first.it.duration) useSession.getState().setTime(first.it.start);
     revealSelection();
   };
@@ -575,7 +575,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
       s.addEffect(id, useSession.getState().time, s.trackForInsert('fx', useSession.getState().time, dur));
       return revealSelection();
     }
-    let clipId = s.selection?.type === 'clip' ? s.selection.id : s.selection?.type === 'transition' ? parseTrSel(s.selection.id).clipId : null;
+    let clipId = useSession.getState().selection?.type === 'clip' ? useSession.getState().selection!.id : useSession.getState().selection?.type === 'transition' ? parseTrSel(useSession.getState().selection!.id).clipId : null;
     if (!clipId) {
       const ctx = makeCtx(s);
       for (let i = ctx.videoTracks.length - 1; i >= 0 && !clipId; i--) {
@@ -605,15 +605,15 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
       if (kind === 'remap') return [{ label: $t('套用到選取的片段'), action: () => apply(m.id) }];
       if (kind === 'effect') {
         const st = useStore.getState();
-        const ids = st.selected.filter((k) => k.startsWith('clip:')).map((k) => k.slice(5));
-        if (!ids.length && st.selection?.type === 'clip') ids.push(st.selection.id);
+        const ids = useSession.getState().selected.filter((k) => k.startsWith('clip:')).map((k) => k.slice(5));
+        if (!ids.length && useSession.getState().selection?.type === 'clip') ids.push(useSession.getState().selection!.id);
         return [
           { label: $t('在播放頭加入'), action: () => apply(m.id) },
           { label: $t('選取片段的片段特效'), action: ids.length ? () => ids.forEach((cid) => useStore.getState().addClipFx(cid, m.id)) : undefined },
         ];
       }
       const st = useStore.getState();
-      const track = Math.max(0, st.activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', st.activeTrack.id) : st.selection?.type === 'clip' ? trackIndex(st.tracks, 'video', st.clips.find((c) => c.id === st.selection!.id)?.trackId ?? '') : st.tracks.video.length - 1);
+      const track = Math.max(0, useSession.getState().activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', useSession.getState().activeTrack!.id) : useSession.getState().selection?.type === 'clip' ? trackIndex(st.tracks, 'video', st.clips.find((c) => c.id === useSession.getState().selection!.id)?.trackId ?? '') : st.tracks.video.length - 1);
       const go = (scope: TrScope) => toast($t('已套用到 {0} 個位置', useStore.getState().applyTransitions(track, scope, { moduleId: m.id })));
       const name = $t('影片 {0}', track + 1);
       return [
@@ -649,8 +649,8 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
     const P = usePrefs.getState();
     const ids = (() => {
       const st = useStore.getState();
-      const l = st.selected.filter((k) => k.startsWith('clip:')).map((k) => k.slice(5));
-      if (!l.length && st.selection?.type === 'clip') l.push(st.selection.id);
+      const l = useSession.getState().selected.filter((k) => k.startsWith('clip:')).map((k) => k.slice(5));
+      if (!l.length && useSession.getState().selection?.type === 'clip') l.push(useSession.getState().selection!.id);
       return l;
     })();
     openMenu(e.clientX, e.clientY, [
@@ -751,9 +751,9 @@ function RemapPickerBody({ clipId, close }: { clipId: string; close: () => void 
 // 從素材庫 / 時間軸把轉場、變速、片段特效、遮罩加到片段上 → 屬性面板捲到新加的那一塊
 useStore.subscribe((s, p) => {
   if (s.clips === p.clips && s.effects === p.effects) return;
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   if (!sel) return;
-  if ((sel.type === 'transition' && sel !== p.selection) || (sel.type === 'effect' && !p.effects.some((e) => e.id === sel.id))) return focusSection('@top');
+  if (sel.type === 'effect' && !p.effects.some((e) => e.id === sel.id)) return focusSection('@top');
   if (sel.type !== 'clip') return;
   const c = s.clips.find((x) => x.id === sel.id);
   const pc = p.clips.find((x) => x.id === sel.id);
@@ -763,8 +763,12 @@ useStore.subscribe((s, p) => {
   if (c.remap.moduleId !== pc.remap.moduleId) focusSection('speed');
 });
 
+useSession.subscribe((s, p) => {
+  if (s.selection?.type === 'transition' && s.selection !== p.selection) focusSection('@top');
+});
+
 export function InspectorPanel() {
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const source = useSource((s) => (s.open && s.inspect ? s.mediaId : null));
   const ae = useAeBoardEdit((s) => !!s.selection);
   if (source) return <div className="inspector-panel"><MediaInspector id={source} /></div>;

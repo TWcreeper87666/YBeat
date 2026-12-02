@@ -188,8 +188,8 @@ export function AeBoardPanel() {
             message: blocks.length ? `${t.name} · ${$t('時間軸上的片段會一起移除（{0}）', blocks.length)}` : t.name })) return;
           if (blocks.length) {
             const ids = new Set(blocks.map((c) => c.id));
-            useStore.setState((x) => ({
-              clips: x.clips.filter((c) => !ids.has(c.id)),
+            useStore.setState((x) => ({ clips: x.clips.filter((c) => !ids.has(c.id)) }));
+            useSession.setState((x) => ({
               selected: x.selected.filter((k) => !(k.startsWith('clip:') && ids.has(k.slice(5)))),
               ...(x.selection?.type === 'clip' && ids.has(x.selection.id) ? { selection: null } : {}),
             }));

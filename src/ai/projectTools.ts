@@ -707,8 +707,8 @@ function readSubtitles(s: S, a: Record<string, unknown>) {
 }
 
 function readSelection(s: S) {
-  const keys = s.selected.map(parseKey);
-  const sel = s.selection;
+  const keys = useSession.getState().selected.map(parseKey);
+  const sel = useSession.getState().selection;
   if (sel?.type === 'transition') keys.unshift({ type: 'transition' as never, id: sel.id });
   return {
     playhead: r3(useSession.getState().time),
@@ -1131,7 +1131,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
         const times = i.times.filter((t) => t > c.start + 0.05 && t < end - 0.05);
         if (times.length !== i.parts.length - 1) continue;
         // 跟字幕清單的「分割」一樣用 splitAtTimes（轉場、關鍵影格、片段特效都會照規則分）
-        useStore.setState({ selection: { type: 'clip', id: c.id }, selected: [`clip:${c.id}`] });
+        useSession.setState({ selection: { type: 'clip', id: c.id }, selected: [`clip:${c.id}`] });
         useStore.getState().splitAtTimes(times);
         const pieces = useStore.getState().clips.filter((x) => x.trackId === c.trackId && x.text && x.start >= c.start - 1e-4 && x.start < end - 1e-4).sort((p, q) => p.start - q.start);
         if (pieces.length !== i.parts.length) continue;
@@ -1187,7 +1187,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
 /** 一次套用所有提議（一步復原）；回傳實際套用了幾項、幾項因為目標不見了而跳過 */
 export function applyProposals(list: Proposal[], hooks: ApplyHooks = {}): { done: number; skipped: number } {
   const s0 = useStore.getState();
-  const keep = { selection: s0.selection, selected: s0.selected, leftTab: useSession.getState().leftTab };
+  const keep = { selection: useSession.getState().selection, selected: useSession.getState().selected, leftTab: useSession.getState().leftTab };
   let done = 0;
   let skipped = 0;
   beginHistoryTransaction();
@@ -1217,7 +1217,7 @@ export function applyProposals(list: Proposal[], hooks: ApplyHooks = {}): { done
   const sel = keep.selection && alive(keep.selection.type, keep.selection.id) ? keep.selection : null;
   const selected = keep.selected.filter((k) => { const x = parseKey(k); return alive(x.type, x.id); });
   // 沒變就不要動（同一個物件 = 面板不會切換）
-  if (sel !== s.selection || selected.length !== s.selected.length) useStore.setState({ selection: sel, selected });
+  if (sel !== useSession.getState().selection || selected.length !== useSession.getState().selected.length) useSession.setState({ selection: sel, selected });
   if (useSession.getState().leftTab !== keep.leftTab) useSession.setState({ leftTab: keep.leftTab });
   return { done, skipped };
 }

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 /**
  * 時間軸的節拍格線：取得目前專案的節拍、在節拍處分割、依節拍排列片段。
  */
@@ -86,7 +87,7 @@ function noBeats() {
 export function splitAtBeats(every: number) {
   const beats = getBeats(useStore.getState(), 1);
   if (!beats.length) return noBeats();
-  if (!useStore.getState().selected.length) return toast($t('先選取要分割的片段'), 'error');
+  if (!useSession.getState().selected.length) return toast($t('先選取要分割的片段'), 'error');
   const n = useStore.getState().splitAtTimes(pick(beats, every).map((b) => b.t));
   toast(n ? $t('已在節拍處切 {0} 刀', n) : $t('選取的片段裡沒有節拍'), n ? undefined : 'error');
 }
@@ -107,7 +108,7 @@ export function fitToBeats(every: number) {
   const beats = getBeats(useStore.getState(), 1);
   if (!beats.length) return noBeats();
   const s = useStore.getState();
-  const clips = s.selected.map(parseKey).filter((k) => k.type === 'clip').map((k) => s.clips.find((c) => c.id === k.id)).filter((c): c is Clip => !!c);
+  const clips = useSession.getState().selected.map(parseKey).filter((k) => k.type === 'clip').map((k) => s.clips.find((c) => c.id === k.id)).filter((c): c is Clip => !!c);
   if (!clips.length) return toast($t('先選取要排列的片段'), 'error');
 
   const patches: Record<string, Partial<AnyItem>> = {};

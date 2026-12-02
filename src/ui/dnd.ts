@@ -131,7 +131,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   // 遮罩形狀：片段 → 加片段遮罩；特效 → 換遮罩形狀（拖到屬性面板 = 套用到選取的項目）
   if (payload.kind === 'mask') {
     if (insp) {
-      const sel = s.selection;
+      const sel = useSession.getState().selection;
       const t: DropTarget = sel?.type === 'clip' && s.clips.some((c) => c.id === sel.id) ? { kind: 'clip', clipId: sel.id, action: 'mask', valid: true } : sel?.type === 'effect' ? { kind: 'effect', fxId: sel.id } : null;
       insp.classList.toggle('drop-here', !!t);
       return t;
@@ -142,7 +142,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     return null;
   }
   if (insp && payload.kind === 'module') {
-    const sel = s.selection;
+    const sel = useSession.getState().selection;
     let t: DropTarget = null;
     // 動畫：拖到哪個圖層（圖層的區塊或它的特效區塊）就加到那個圖層
     if (payload.moduleKind === 'effect' && sel?.type === 'anim') {
@@ -446,7 +446,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     // 圖片：用放置目標算好的長度（放進空隙時已經縮短）
     else st.addClip(mediaId, time, target.lane === 'video' ? target.idx : 0, m.kind === 'image' && !files ? { in: 0, duration: target.duration } : undefined);
     const after = useStore.getState();
-    const sel = after.selection;
+    const sel = useSession.getState().selection;
     const it = sel && [...after.clips, ...after.audios].find((x) => x.id === sel.id);
     return it ? it.duration : 0;
   };
@@ -463,7 +463,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
         const known = new Set([...st.clips, ...st.audios].map((x) => x.id));
         place(id, target.time);
         const after = useStore.getState();
-        const keys = after.selected.filter((k) => !known.has(parseKey(k).id));
+        const keys = useSession.getState().selected.filter((k) => !known.has(parseKey(k).id));
         if (!keys.length) return;
         after.patchItems(Object.fromEntries(keys.map((k) => [k, { start: target.time }])));
         useStore.getState().resolveTimelineDrop(keys, mode);

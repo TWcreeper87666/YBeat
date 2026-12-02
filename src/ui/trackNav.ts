@@ -31,12 +31,12 @@ function find(s: S, type: ItemType, id: string): AnyItem | undefined {
 
 /** 目前操作的軌道：主選取所在的軌道 → 選中的軌道 → 最上面一條有東西的影片軌 */
 function currentRow(s: S): Row | null {
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   if (sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim')) {
     const it = find(s, sel.type, sel.id);
     if (it) return { kind: KIND_OF[sel.type], idx: trackIndex(s.tracks, KIND_OF[sel.type], it.trackId) };
   }
-  if (s.activeTrack) return { kind: s.activeTrack.kind, idx: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id) };
+  if (useSession.getState().activeTrack) return { kind: useSession.getState().activeTrack!.kind, idx: trackIndex(s.tracks, useSession.getState().activeTrack!.kind, useSession.getState().activeTrack!.id) };
   return displayRows(s.tracks, useSession.getState().upperAt).find((r) => itemsOn(s, r).length) ?? null;
 }
 
@@ -64,8 +64,8 @@ function extendTo(r: Ref) {
 
 /** 目前「游標」在哪一個項目：延伸中 = focus，不然 = 主選取 */
 function cursor(s: S, list: Ref[]): number {
-  const sel = s.selection;
-  const f = focus && s.selected.includes(keyOf(focus.type, focus.id)) ? focus : sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim') ? { type: sel.type, id: sel.id } : null;
+  const sel = useSession.getState().selection;
+  const f = focus && useSession.getState().selected.includes(keyOf(focus.type, focus.id)) ? focus : sel && (sel.type === 'clip' || sel.type === 'effect' || sel.type === 'audio' || sel.type === 'anim') ? { type: sel.type, id: sel.id } : null;
   return f ? list.findIndex((r) => r.type === f.type && r.it.id === f.id) : -1;
 }
 
@@ -85,7 +85,7 @@ export function navItem(dir: -1 | 1, extend: boolean) {
     return pickOne(list[j]);
   }
   j = Math.max(0, Math.min(list.length - 1, i + dir));
-  if (extend && s.selection) extendTo(list[j]);
+  if (extend && useSession.getState().selection) extendTo(list[j]);
   else pickOne(list[j]);
 }
 
@@ -97,7 +97,7 @@ export function navEdge(edge: 'first' | 'last', extend: boolean) {
   const list = itemsOn(s, row);
   if (!list.length) return;
   const r = list[edge === 'first' ? 0 : list.length - 1];
-  if (extend && s.selection && cursor(s, list) >= 0) extendTo(r);
+  if (extend && useSession.getState().selection && cursor(s, list) >= 0) extendTo(r);
   else pickOne(r);
 }
 

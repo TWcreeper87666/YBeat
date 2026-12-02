@@ -54,7 +54,7 @@ interface Target { key: string; label: string; mask: Mask; set(v: Vals): void; a
 
 /** 依目前選取，收集要顯示的遮罩 */
 function useTargets(): Target[] {
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const time = useSession((s) => s.time);
   const effects = useStore((s) => s.effects);
   const clips = useStore((s) => s.clips);

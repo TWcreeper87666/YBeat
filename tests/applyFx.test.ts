@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { strict as assert } from 'node:assert';
 (globalThis as { requestAnimationFrame?: (f: () => void) => number }).requestAnimationFrame = () => 0;
 import { makeClip, useStore, type ClipFx, type FxItem } from '../src/store';
@@ -72,15 +73,12 @@ console.log('PASS 特效複製貼上');
 
 // ── 片段本身的屬性 ──
 import { applyClipGroups, applyClipProps, copyClipAttrs, pasteClipAttrs } from '../src/ui/applyAll';
-const resetCl = () => useStore.setState({
-  selected: [],
-  clips: [
+const resetCl = () => (useStore.setState({ clips: [
     makeClip({ id: 'a', mediaId: 'm', trackId: 'video-0', start: 0, transform: { x: 0.1, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 }, keys: { scaleX: [{ id: 'k1', t: 0, v: 1.2 }, { id: 'k2', t: 0.5, v: 1 }] } as never, blend: 'screen' }),
     makeClip({ id: 'b', mediaId: 'm', trackId: 'video-0', start: 2, keys: { x: [{ id: 'k3', t: 0, v: 0.3 }] } as never }),
     makeClip({ id: 't', mediaId: '', trackId: 'video-0', start: 4, text: {} as never }),
     makeClip({ id: 'z', mediaId: 'm', trackId: 'video-1', start: 0 }),
-  ],
-});
+  ] }), useSession.setState({ selected: [] }));
 resetCl();
 assert.equal(applyClipProps('a', ['scaleX'], 0, false), 1, '文字片段 / 別軌不算');
 assert.equal(C('b').transform.scaleX, 1.2, '播放頭位置的值');
@@ -103,14 +101,14 @@ console.log('PASS 片段屬性分組套用');
 
 resetCl();
 copyClipAttrs('a');
-useStore.setState({ selected: ['clip:b', 'clip:z'] });
+useSession.setState({ selected: ['clip:b', 'clip:z'] });
 assert.equal(pasteClipAttrs('b'), 2, '貼到所有選取的片段');
 assert.equal(C('z').transform.x, 0.1);
 console.log('PASS 片段屬性複製貼上');
 
 // ── 套用到選取的 ──
 resetFx();
-useStore.setState({ selected: ['effect:d', 'effect:c'] });
+useSession.setState({ selected: ['effect:d', 'effect:c'] });
 assert.equal(applyFxToTrack({ kind: 'fx', id: 'a' }, 'selected'), 2, '選取的特效（不分軌道、種類）');
 assert.equal(E('d').moduleId, 'blur');
 assert.deepEqual(E('d').params, { r: 9 });
@@ -118,7 +116,7 @@ assert.deepEqual(E('b').params, { r: 1 }, '沒選的不動');
 console.log('PASS 特效套用到選取的');
 
 resetCl();
-useStore.setState({ selected: ['clip:z', 'clip:t'] });
+useSession.setState({ selected: ['clip:z', 'clip:t'] });
 assert.equal(applyClipProps('a', ['x'], 0, false, 'selected'), 2, '選取的片段（不分軌道、種類）');
 assert.equal(C('z').transform.x, 0.1);
 assert.equal(C('b').transform.x, 0, '沒選的不動');
@@ -127,7 +125,7 @@ console.log('PASS 片段屬性套用到選取的');
 // ── 區塊複製貼上：只貼複製的那一組 ──
 resetCl();
 copyClipAttrs('a', ['motion']);
-useStore.setState({ selected: [] });
+useSession.setState({ selected: [] });
 assert.equal(pasteClipAttrs('b', 'opacity'), 0, '複製的是運動，不能貼到不透明度');
 assert.equal(pasteClipAttrs('b', 'motion'), 1);
 assert.equal(C('b').keys.scaleX?.length, 2);

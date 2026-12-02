@@ -1,3 +1,4 @@
+import { useSession } from '../src/sessionStore';
 import { setTrackFixture, trackNumber } from './trackFixtures';
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 (globalThis as any).window = globalThis;
@@ -50,7 +51,7 @@ assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
   assert.equal(useStore.getState().clips[0].volume, 0);
   assert.equal(useStore.getState().clips[0].audioSplit, true);
   assert.equal(useStore.getState().audios.length, 0);
-  assert.equal(useStore.getState().selection?.id, clip.id);
+  assert.equal(useSession.getState().selection?.id, clip.id);
   undo();
   assert.equal(useStore.getState().audios.length, 1);
   assert.equal(useStore.getState().clips[0].volume, 1);

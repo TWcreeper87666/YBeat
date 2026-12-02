@@ -101,7 +101,7 @@ export function showPendingPlacement(result: Pick<PasteResult, 'fit' | 'preview'
 /** 貼上遇到重疊時才讓使用者決定如何處理；取消時不修改時間軸。 */
 export function pasteTimeline(at?: { time: number; track: number; kind: TrackKind }, point?: { x: number; y: number }) {
   const s = useStore.getState();
-  const target = at ?? (s.activeTrack ? { time: useSession.getState().time, track: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id), kind: s.activeTrack.kind } : undefined);
+  const target = at ?? (useSession.getState().activeTrack ? { time: useSession.getState().time, track: trackIndex(s.tracks, useSession.getState().activeTrack!.kind, useSession.getState().activeTrack!.id), kind: useSession.getState().activeTrack!.kind } : undefined);
   const result = s.paste(target);
   if (!result?.conflict) return;
   const head = document.querySelector('.timeline .playhead')?.getBoundingClientRect();
@@ -138,7 +138,7 @@ function selectTrackItems(kind: TrackKind, idx: number, from?: number) {
   if (!keys.length) return;
   const s = useStore.getState();
   s.selectKeys(keys);
-  useStore.setState({ selection: parseKey(keys[0]) });
+  useSession.setState({ selection: parseKey(keys[0]) });
 }
 
 function nearest(v: number, pts: number[], _pps?: number) {
@@ -286,9 +286,9 @@ function slipItem(e: React.PointerEvent, type: 'clip' | 'audio', it: AnyItem) {
 function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l' | 'r') {
   const S = useStore.getState();
   const key = keyOf(type, it.id);
-  if (!S.selected.includes(key)) S.select({ type, id: it.id });
+  if (!useSession.getState().selected.includes(key)) S.select({ type, id: it.id });
   const st = useStore.getState();
-  const group = st.selected
+  const group = useSession.getState().selected
     .map(parseKey)
     .map(({ type: t, id }) => ({ type: t, it: (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)! }))
     .filter((g) => g.it);
@@ -297,7 +297,7 @@ function stretchItems(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 
   const anchor = side === 'r' ? start : end;
   const edge0 = side === 'r' ? it.start + it.duration : it.start;
   const pps = useSession.getState().pps;
-  const pts = snapPoints(new Set(st.selected));
+  const pts = snapPoints(new Set(useSession.getState().selected));
   const sp0 = itemSpeed(type, it) ?? 1;
   const x0 = e.clientX;
   const g0 = timeAtX(e.clientX);
@@ -388,7 +388,7 @@ function clipMaxDur(c: Clip): number {
 /** 雙擊片段 / 特效：選取並打開編輯視窗 */
 function openItemEditor(type: 'clip' | 'effect' | 'anim' | 'audio', id: string) {
   const s = useStore.getState();
-  if (s.selection?.type !== type || s.selection.id !== id) s.select({ type, id });
+  if (useSession.getState().selection?.type !== type || useSession.getState().selection!.id !== id) s.select({ type, id });
   openEditorWindow();
 }
 
@@ -403,13 +403,13 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   const key = keyOf(type, it.id);
   if (e.ctrlKey || e.metaKey) return S.select({ type, id: it.id }, 'toggle');
   if (e.shiftKey) return S.select({ type, id: it.id }, 'range');
-  const already = S.selected.includes(key);
+  const already = useSession.getState().selected.includes(key);
   if (!already) S.select({ type, id: it.id });
-  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
+  else { useSession.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
 
   const st = useStore.getState();
   const timeBeforeDrag = useSession.getState().time;
-  const group = st.selected
+  const group = useSession.getState().selected
     .map(parseKey)
     .map(({ type: t, id }) => ({ type: t, it: (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)! }))
     .filter((g) => g.it);
@@ -417,9 +417,9 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   if (group.some((g) => trackLocked(st, g.type, g.it.trackId) || g.it.locked)) return;
   const pps = useSession.getState().pps;
   // 吸附點不含播放頭（播放頭會跟著片段走）
-  const pts = snapPoints(new Set(st.selected)).slice(0);
+  const pts = snapPoints(new Set(useSession.getState().selected)).slice(0);
   pts.splice(1, 1);
-  const movingKeys = new Set(st.selected);
+  const movingKeys = new Set(useSession.getState().selected);
   // 按下就移動播放頭（不等放開，沒有延遲）：點未選中的片段 → 移到片段開頭，但播放頭已經在片段裡就不動；
   // 點已選中的片段 → 回到片段開頭。接著拖曳的話，播放頭在片段裡就跟著片段一起移動（看到的還是同一格）
   let inside = useSession.getState().time >= it.start - 1e-6 && useSession.getState().time < it.start + it.duration;
@@ -512,7 +512,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
         endHistoryTransaction(true);
         clearMovePreview();
       }
-      if (!moved && already && useStore.getState().selected.length > 1 && !it.link && !it.group) S.select({ type, id: it.id });
+      if (!moved && already && useSession.getState().selected.length > 1 && !it.link && !it.group) S.select({ type, id: it.id });
     },
   );
 }
@@ -527,20 +527,20 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
   const before = useStore.getState();
   const key = keyOf(type, it.id);
   // 鎖住的片段：邊緣也不能拖，當作點片段本身
-  if (it.locked) return void (before.selected.includes(key) ? undefined : before.select({ type, id: it.id }));
+  if (it.locked) return void (useSession.getState().selected.includes(key) ? undefined : before.select({ type, id: it.id }));
   // Ctrl / Shift 多選中不小心點到邊緣：當作點片段本身（加選 / 範圍選取），不要打斷選取
-  if ((e.ctrlKey || e.metaKey) && !before.selected.includes(key)) return before.select({ type, id: it.id }, 'toggle');
+  if ((e.ctrlKey || e.metaKey) && !useSession.getState().selected.includes(key)) return before.select({ type, id: it.id }, 'toggle');
   if (e.shiftKey && !e.ctrlKey && !e.metaKey) return before.select({ type, id: it.id }, 'range');
-  if ((e.ctrlKey || e.metaKey) && (type !== 'clip' || before.selected.length > 1)) return stretchItems(e, type, it, side);
-  if (!before.selected.includes(key)) before.select({ type, id: it.id });
-  else { useStore.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
+  if ((e.ctrlKey || e.metaKey) && (type !== 'clip' || useSession.getState().selected.length > 1)) return stretchItems(e, type, it, side);
+  if (!useSession.getState().selected.includes(key)) before.select({ type, id: it.id });
+  else { useSession.setState({ selection: { type, id: it.id }, activeTrack: { kind: KIND_OF[type], id: it.trackId } }); useSession.setState({ leftTab: 'editor' }); }
   const S = useStore.getState();
   const edge0 = side === 'r' ? it.start + it.duration : it.start;
   const showEffectiveSnap = (snap: { v: number; d: number }, edge: number) => {
     showSnap(snapTargetIfApplied(snap, edge));
   };
   const trimItems = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((itemType) => {
-    const selectedIds = S.selected.map(parseKey).filter((selected) => selected.type === itemType).map((selected) => selected.id);
+    const selectedIds = useSession.getState().selected.map(parseKey).filter((selected) => selected.type === itemType).map((selected) => selected.id);
     if (itemType === type) selectedIds.push(it.id);
     return selectedItemsAtTime(S[LIST[itemType]] as AnyItem[], selectedIds, edge0, side === 'r' ? 'end' : 'start')
       .map((item) => ({ type: itemType, item }));
@@ -859,8 +859,8 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
   e.preventDefault();
   e.stopPropagation();
   const S = useStore.getState();
-  if (!S.selected.includes(keyOf(type, it.id))) S.select({ type, id: it.id });
-  const n = useStore.getState().selected.length;
+  if (!useSession.getState().selected.includes(keyOf(type, it.id))) S.select({ type, id: it.id });
+  const n = useSession.getState().selected.length;
   const nest = type === 'clip' && (it as Clip).nest ? it as Clip : null;
   const items: MenuItem[] = nest ? [
     { label: $t('在自動剪輯中編輯'), shortcut: $t('雙擊'), action: () => editNest(nest) },
@@ -875,7 +875,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     { separator: true },
     { label: n > 1 ? $t('複製 {0} 個項目', n) : $t('複製'), shortcut: 'Ctrl+C', action: S.copy },
     { label: $t('剪下'), shortcut: 'Ctrl+X', action: S.cut },
-    { label: $t('貼上到播放頭'), shortcut: 'Ctrl+V', action: S.clipboard ? () => pasteTimeline() : undefined },
+    { label: $t('貼上到播放頭'), shortcut: 'Ctrl+V', action: useSession.getState().clipboard ? () => pasteTimeline() : undefined },
     { label: $t('再製'), shortcut: 'Ctrl+D', action: duplicateTimeline },
     { separator: true },
     {
@@ -891,7 +891,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
       action: () => {
         // 多選：從最早的開頭到最晚的結尾
         const st = useStore.getState();
-        const its = st.selected.map(parseKey).map(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)).filter((x): x is AnyItem => !!x);
+        const its = useSession.getState().selected.map(parseKey).map(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)).filter((x): x is AnyItem => !!x);
         const list = its.length ? its : [it];
         useSession.getState().setLoop({ a: Math.min(...list.map((x) => x.start)), b: Math.max(...list.map((x) => x.start + x.duration)) });
       },
@@ -900,7 +900,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
   ];
   // 連結 / 群組 / 合併
   const st = useStore.getState();
-  const sel = st.selected.map(parseKey);
+  const sel = useSession.getState().selected.map(parseKey);
   const linked = sel.some(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)?.link);
   const grouped = sel.some(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)?.group);
   if (linked) items.push({ label: $t('取消影音連結'), action: () => S.unlinkSelected() });
@@ -937,7 +937,7 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
   } });
   // 動畫：複製 / 貼上圖片列表（多選 = 貼到所有選取的動畫）
   if (type === 'anim') {
-    const ids = useStore.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
+    const ids = useSession.getState().selected.filter((k) => k.startsWith('anim:')).map((k) => k.slice(5));
     items.push({ separator: true }, ...imageMenu(ids.length ? ids : [it.id]));
     if (triggerBeats(1).length && ids.some((id) => { const a = st.anims.find((x) => x.id === id); return a && !animBeatsAligned(a, triggerBeats(1)); }))
       items.push({ label: $t('對齊音樂節拍'), action: () => alignSelectedAnims(ids) });
@@ -1501,10 +1501,10 @@ export function Timeline() {
   const media = useStore((s) => s.media);
   const modules = useStore((s) => s.modules);
   const pps = useSession((s) => s.pps);
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   /** 一起選取的轉場（多選） */
   const trIds = useTrSel((s) => s.ids);
-  const selected = useStore((s) => s.selected);
+  const selected = useSession((s) => s.selected);
   const drag = useDrag((s) => s.drag);
   const placement = usePlacementPreview((s) => s.items);
   const upperAt = useLayout((s) => s.upperLayerAt);
@@ -1512,7 +1512,7 @@ export function Timeline() {
   useEffect(() => {
     if (useSession.getState().upperAt !== upperAt) useSession.setState({ upperAt });
   }, [upperAt]);
-  const activeTrack = useStore((s) => s.activeTrack);
+  const activeTrack = useSession((s) => s.activeTrack);
   const S = useStore.getState();
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [addTrack, setAddTrack] = useState<AddTrackState | null>(null);
@@ -1534,9 +1534,9 @@ export function Timeline() {
   // 點選片段（或用鍵盤換片段）→ 軌道選取變成只有那個片段所在的軌道
   useEffect(
     () =>
-      useStore.subscribe((s, p) => {
+      useSession.subscribe((s, p) => {
         if (s.selection === p.selection || !s.selection || !s.activeTrack) return;
-        const k = rowKey({ kind: s.activeTrack.kind, idx: trackIndex(s.tracks, s.activeTrack.kind, s.activeTrack.id) });
+        const k = rowKey({ kind: s.activeTrack.kind, idx: trackIndex(useStore.getState().tracks, s.activeTrack.kind, s.activeTrack.id) });
         useTrackSel.setState({ keys: [k], anchor: k, focus: false });
       }),
     [],
@@ -1567,7 +1567,7 @@ export function Timeline() {
   const reveal = useReveal((s) => s.n);
   useEffect(() => {
     if (!reveal) return;
-    const sel = useReveal.getState().target ?? useStore.getState().selection;
+    const sel = useReveal.getState().target ?? useSession.getState().selection;
     if (!sel) return;
     const el = innerRef.current?.querySelector<HTMLElement>(`[data-key="${sel.type}:${sel.id}"]`);
     if (!el) return;
@@ -1715,8 +1715,8 @@ export function Timeline() {
     stopPreviewFx();
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
     const st0 = useStore.getState();
-    const base = additive ? st0.selected : [];
-    const baseSel = (additive && base.find((k) => st0.selection && k === keyOf(st0.selection.type as ItemType, st0.selection.id))) || null;
+    const base = additive ? useSession.getState().selected : [];
+    const baseSel = (additive && base.find((k) => useSession.getState().selection && k === keyOf(useSession.getState().selection!.type as ItemType, useSession.getState().selection!.id))) || null;
     const x0 = e.clientX, y0 = e.clientY;
     const clamp = marqueeClamp(e.currentTarget);
     let moved = false;
@@ -1746,7 +1746,7 @@ export function Timeline() {
         // 主要選取放最後（store 用最後一個決定作用中軌道）
         s.selectKeys(primary ? [...keys.filter((k) => k !== primary), primary] : keys);
         const after = useStore.getState();
-        if (primary && after.selected.includes(primary)) useStore.setState({ selection: parseKey(primary) });
+        if (primary && useSession.getState().selected.includes(primary)) useSession.setState({ selection: parseKey(primary) });
       },
       () => {
         setMarquee(null);
@@ -1857,7 +1857,7 @@ export function Timeline() {
     const t = timeAt(e.clientX);
     const locked = !!tracks[kind][idx]?.locked;
     openMenu(e.clientX, e.clientY, [
-      { label: $t('貼上到這裡'), shortcut: 'Ctrl+V', action: S.clipboard ? () => pasteTimeline({ time: t, track: idx, kind }, { x: e.clientX, y: e.clientY }) : undefined },
+      { label: $t('貼上到這裡'), shortcut: 'Ctrl+V', action: useSession.getState().clipboard ? () => pasteTimeline({ time: t, track: idx, kind }, { x: e.clientX, y: e.clientY }) : undefined },
       { label: $t('選取軌道上所有片段'), action: !locked && trackItemKeys(kind, idx).length ? () => selectTrackItems(kind, idx) : undefined },
       { label: $t('選取這裡之後的片段'), action: !locked && trackItemKeys(kind, idx, t).length ? () => selectTrackItems(kind, idx, t) : undefined },
       ...(useSession.getState().loop ? [{ label: $t('停止循環'), action: () => useSession.getState().setLoop(null) }] : []),

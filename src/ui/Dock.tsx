@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useStore } from '../store';
+import { useSession } from '../sessionStore';
 import { Slot } from './PreviewPanel';
 import { useEditorWindow } from './EditorWindow';
 import { openMenu, useLayout, useLibFocus, type MenuItem } from './uiStore';
@@ -152,7 +153,7 @@ export const useDock = create<DockState>()(
 // 中間自己換過分頁就不切回
 let autoFrom: { group: string; panel: PanelId } | null = null;
 const activeOf = (t: { tabs: PanelId[]; active: PanelId }) => (t.tabs.includes(t.active) ? t.active : t.tabs[0]);
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
   if (s.selection && s.selection !== p.selection) {
     const g = findGroup(useDock.getState().layout, (t) => t.tabs.includes('inspector'));
     if (g && activeOf(g) !== 'inspector') autoFrom = { group: g.id, panel: activeOf(g) };

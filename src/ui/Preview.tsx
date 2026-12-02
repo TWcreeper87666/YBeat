@@ -193,7 +193,7 @@ export function Preview() {
           : m.kind === 'transition'
             ? sample
               ? trialTransitionAt(ctx, sample.cut, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1)
-              : trialTransitionAt(ctx, t, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1, st.activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', st.activeTrack.id) : undefined)
+              : trialTransitionAt(ctx, t, m, parseDuration(m.code, TRANSITION_PREVIEW), 0.1, useSession.getState().activeTrack?.kind === 'video' ? trackIndex(st.tracks, 'video', useSession.getState().activeTrack!.id) : undefined)
             : m.kind === 'remap'
               ? trialRemap(st, ctx, m.id, t)
               : null;
@@ -347,7 +347,7 @@ export function Preview() {
 
 /** 變速試看的對象：選取的影片片段，沒有就用播放頭底下最上層的影片片段 */
 function trialRemap(st: ReturnType<typeof useStore.getState>, ctx: ReturnType<typeof makeCtx>, moduleId: string, t: number) {
-  let c = st.selection?.type === 'clip' ? ctx.clips.find((x) => x.id === st.selection!.id) : undefined;
+  let c = useSession.getState().selection?.type === 'clip' ? ctx.clips.find((x) => x.id === useSession.getState().selection!.id) : undefined;
   if (!c) {
     for (let i = ctx.videoTracks.length - 1; i >= 0 && !c; i--) {
       if (st.tracks.video[i]?.hidden) continue;
@@ -393,7 +393,7 @@ function boxOf(clip: Clip, media: Media | undefined, local: number, W: number, H
  * 自訂目標：錨點那一格是實線，追出來的是虛線。
  */
 function SubjectOverlay({ W, H }: { W: number; H: number }) {
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const time = useSession((s) => s.time);
   const clips = useStore((s) => s.clips);
   const mediaList = useStore((s) => s.media);
@@ -658,7 +658,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
   /** 正在預覽上直接改字的文字片段 */
   const [editingText, setEditingText] = useState<string | null>(null);
   const layerRef = useRef<HTMLDivElement>(null);
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const clip = useStore((s) => (sel?.type === 'clip' ? s.clips.find((c) => c.id === sel.id) : undefined));
   const anim = useStore((s) => (sel?.type === 'anim' ? s.anims.find((a) => a.id === sel.id) : undefined));
   const keyFocus = useKeySel();
@@ -834,7 +834,7 @@ function Gizmo({ canvasRef }: { canvasRef: React.RefObject<HTMLCanvasElement> })
     // 編輯視窗：只能動正在編輯的那個片段（其他片段鎖住，不會被點選或拖走；被別的片段蓋住也點得到）
     if (useEditorWindow.getState().open) {
       if (animBoxClip && box && hit(box, p.x, p.y)) begin(e, animBoxClip, animMedia, 'move', anim!.id);
-      const sel = s.selection;
+      const sel = useSession.getState().selection;
       const c = sel?.type === 'clip' ? s.clips.find((x) => x.id === sel.id) : undefined;
       if (!c) return;
       const m = ctx.media.get(c.mediaId);

@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { useAutoEdit, type AeSong } from './autoEditSettings';
 import { allTakes } from './takes';
 import { colorBlob } from './colorBlob';
@@ -268,10 +269,14 @@ export function removeMediaEverywhere(ids: string[]): boolean {
     void deleteMediaCache(id).catch(() => {});
   }
   const idsLeft = new Set([...clips.map((c) => c.id), ...audios.map((a) => a.id), ...s.anims.map((a) => a.id), ...s.effects.map((e) => e.id)]);
+  const session = useSession.getState();
+  const selection = session.selection;
+  useSession.setState({
+    selected: session.selected.filter((k) => idsLeft.has(k.slice(k.indexOf(':') + 1))),
+    selection: selection && 'id' in selection && !idsLeft.has(selection.id) && selection.type !== 'module' ? null : selection,
+  });
   useStore.setState({
     media: s.media.flatMap((m) => !removing.has(m.id) ? [m] : inAnim.has(m.id) ? [{ ...m, url: '', missing: true }] : []), clips, audios,
-    selected: s.selected.filter((k) => idsLeft.has(k.slice(k.indexOf(':') + 1))),
-    selection: s.selection && 'id' in s.selection && !idsLeft.has(s.selection.id) && s.selection.type !== 'module' ? null : s.selection,
   });
   if (done) void done.finally(() => endHistoryTransaction(true)); else endHistoryTransaction(true);
   return true;

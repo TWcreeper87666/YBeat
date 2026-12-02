@@ -54,7 +54,8 @@ const st = stretchPatch('clip', c, 0, 2) as any;
 ok(near(st.remap.keys[1].t, 4) && near(st.remap.keys[2].t, 8) && near(st.remap.keys[1].v, 2), '片段拉長 2 倍：曲線時間 ×2、素材時間不變');
 
 // 分割：後段的素材時間要接得上
-useStore.setState({ media: [media], clips: [c], audios: [], effects: [], modules: BUILTIN_MODULES, tracks: { video: [{}], fx: [], audio: [] }, selection: { type: 'clip', id: 'c' }, selected: ['clip:c'] } as any);
+useStore.setState({ media: [media], clips: [c], audios: [], effects: [], modules: BUILTIN_MODULES, tracks: { video: [{}], fx: [], audio: [] } } as any);
+useSession.setState({ selection: { type: 'clip', id: 'c' }, selected: ['clip:c'] });
 useSession.setState({ time: 3 });
 useStore.getState().split();
 const s = useStore.getState();

@@ -66,10 +66,10 @@ export async function cancelEditorWindow() {
   closeEditorWindow(false);
 }
 
-type ScopeState = Pick<ReturnType<typeof useStore.getState>, 'selection' | 'clips' | 'effects' | 'anims' | 'audios'>;
+type ScopeState = Pick<ReturnType<typeof useStore.getState>, 'clips' | 'effects' | 'anims' | 'audios'>;
 /** 編輯視窗針對的項目時間範圍（影片 / 文字片段、特效軌的特效、轉場） */
 function scopeOf(s: ScopeState): { a: number; b: number } | null {
-  const sel = s.selection;
+  const sel = useSession.getState().selection;
   if (sel?.type === 'transition') {
     const { clipId, side } = parseTrSel(sel.id);
     const c = s.clips.find((x) => x.id === clipId);
@@ -87,15 +87,18 @@ function scopeOf(s: ScopeState): { a: number; b: number } | null {
 /** 預覽的播放列用：編輯視窗開著時回傳項目的範圍，否則 null（整個專案） */
 export function useEditorScope(): { a: number; b: number } | null {
   const open = useEditorWindow((s) => s.open);
+  useSession((s) => s.selection);
   const a = useStore((s) => scopeOf(s)?.a);
   const b = useStore((s) => scopeOf(s)?.b);
   return open && a !== undefined && b !== undefined ? { a, b } : null;
 }
 
 // 視窗開著時：項目被修剪 / 移動 → 播放範圍跟著改；選取被清掉（例如刪掉了）→ 自動關閉
-useStore.subscribe((s, p) => {
+useSession.subscribe((s, p) => {
+  if (useEditorWindow.getState().open && p.selection && !s.selection) closeEditorWindow();
+});
+useStore.subscribe((s) => {
   if (!useEditorWindow.getState().open) return;
-  if (p.selection && !s.selection) return closeEditorWindow();
   const r = scopeOf(s);
   if (r && (!useSession.getState().loop || Math.abs(useSession.getState().loop!.a - r.a) > 1e-9 || Math.abs(useSession.getState().loop!.b - r.b) > 1e-9)) {
     useSession.setState({ loop: r, ...(useSession.getState().time < r.a || useSession.getState().time >= r.b ? { time: r.a } : {}) });
@@ -104,7 +107,7 @@ useStore.subscribe((s, p) => {
 
 export function EditorWindow({ hosts }: { hosts: Record<PanelId, HTMLElement> }) {
   const open = useEditorWindow((s) => s.open);
-  const sel = useStore((s) => s.selection);
+  const sel = useSession((s) => s.selection);
   const name = useStore((s) => {
     if (sel?.type === 'transition') {
       const { clipId, side } = parseTrSel(sel.id);

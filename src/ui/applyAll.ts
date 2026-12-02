@@ -1,3 +1,4 @@
+import { useSession } from '../sessionStore';
 import { $t } from '../i18n';
 import { uid, useStore, type AudioDrive, type Clip, type ClipFx, type FxItem, type TrSide, type TransitionRef } from '../store';
 import { pointCh, type ParamValue, type ParamValues } from '../engine/params';
@@ -16,7 +17,7 @@ import { toast, type MenuItem } from './uiStore';
  */
 
 type S = ReturnType<typeof useStore.getState>;
-const selectedIds = (s: S, type: 'clip' | 'effect') => s.selected.filter((k) => k.startsWith(type + ':')).map((k) => k.slice(type.length + 1));
+const selectedIds = (s: S, type: 'clip' | 'effect') => useSession.getState().selected.filter((k) => k.startsWith(type + ':')).map((k) => k.slice(type.length + 1));
 
 // ───────── 轉場 ─────────
 

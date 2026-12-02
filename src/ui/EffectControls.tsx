@@ -364,7 +364,7 @@ const sameKey = (a: KeyRef, b: KeyRef) => a.ch === b.ch && a.id === b.id;
 
 /** 目前屬性面板顯示的對象（片段 / 特效） */
 function currentHost(): Host | null {
-  const s = useStore.getState().selection;
+  const s = useSession.getState().selection;
   if (!s) return null;
   const keySel = useKeySel.getState();
   if (keySel.focus && keySel.owner?.startsWith('audio:') && s.type === 'clip') {
@@ -472,7 +472,7 @@ export function selectAllKeys(): boolean {
   const host = currentHost();
   if (!host) return false;
   const s = useStore.getState();
-  const sel = s.selection!;
+  const sel = useSession.getState().selection!;
   const keys: KeyRef[] = [];
   if (host.owner.startsWith('audio:') && sel.type === 'clip') {
     keys.push(...hostKinds.audio.all(host.owner.slice(6)));
