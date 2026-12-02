@@ -39,7 +39,7 @@ void (async () => {
   console.log('PASS local upgrade converts and writes once');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
-const media = { id: 'm', name: 'm', kind: 'image' as const, url: '', thumb: '', width: 1, height: 1, duration: 2, hasAudio: false };
+const media = { id: 'm', name: 'm', kind: 'image' as const, url: '', width: 1, height: 1, duration: 2, hasAudio: false };
 const tracks = DEFAULT_TRACKS();
 const clip = makeClip({ id: 'main', mediaId: 'm', trackId: tracks.video[0].id });
 const pack = { media: [media], clips: [clip], effects: [], audios: [], anims: [], markers: [], tracks };

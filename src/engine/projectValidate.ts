@@ -132,7 +132,7 @@ export function validateProject(input: unknown): ValidProject {
     value.effects.forEach((fx, i) => { drive(fx, `${base}effects[${i}]`); fx.stack?.forEach((sub, j) => drive(sub, `${base}effects[${i}].stack[${j}]`)); });
     value.anims.forEach((anim, i) => anim.layers.forEach((layer, j) => layer.effects?.forEach((fx, k) => drive(fx, `${base}anims[${i}].layers[${j}].effects[${k}]`))));
   };
-  media.forEach((x, i) => { const path = `media[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); if (!['image', 'video', 'audio'].includes(String(v.kind))) fail(`${path}.kind`); time(v, path, ['width', 'height', 'duration']); });
+  media.forEach((x, i) => { const path = `media[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); if (!['image', 'video', 'audio'].includes(String(v.kind))) fail(`${path}.kind`); time(v, path, ['width', 'height', 'duration']); for (const field of ['peaks', 'peaksPerSec', 'thumb']) if (field in v) fail(`${path}.${field}`); });
   modules.forEach((x, i) => { const path = `modules[${i}]`, v = obj(x, path); str(v.name, `${path}.name`); str(v.code, `${path}.code`); if (!['effect', 'transition', 'remap'].includes(String(v.kind))) fail(`${path}.kind`); });
   timeline({ clips, effects, audios, anims, tracks } as unknown as Timeline, '');
   markers.forEach((x, i) => { const v = obj(x, `markers[${i}]`); num(v.t, `markers[${i}].t`); str(v.name, `markers[${i}].name`); });

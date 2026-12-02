@@ -234,6 +234,7 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
 .media-item { cursor: grab; }
 .thumb { aspect-ratio: 9/12; background: #000 center/cover; border-radius: 6px; border: 1px solid var(--line); position: relative; }
+.cache-loading { position: absolute; left: 4px; bottom: 4px; padding: 1px 4px; color: var(--text); background: #000a; border-radius: 3px; font-size: 10px; pointer-events: none; }
 .thumb .dur { position: absolute; right: 4px; bottom: 4px; background: #000a; color: #fff; padding: 0 4px; border-radius: 3px; font-size: 11px; }
 .media-name { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
 .module-list { display: flex; flex-direction: column; gap: 6px; }

@@ -18,7 +18,7 @@ const ok = (cond: boolean, msg: string) => {
   if (!cond) fails++;
 };
 
-const media = [{ id: 'm1', name: 'v.mp4', kind: 'video', url: '', width: 1080, height: 1920, duration: 30, thumb: '', hasAudio: false }];
+const media = [{ id: 'm1', name: 'v.mp4', kind: 'video', url: '', width: 1080, height: 1920, duration: 30, hasAudio: false }];
 const mk = (id: string, start: number, duration: number, track = 0) => ({
   id, mediaId: 'm1', track, start, duration, in: 0, fit: 'cover', transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 },
   keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, rate: 1, flipX: false,

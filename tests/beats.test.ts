@@ -63,7 +63,8 @@ ok(lay.length === 3 && lay.every(([a, b], i) => Math.abs(a - want[i][0]) < 1e-9 
 {
   // 120 BPM 的脈衝（每 0.5 秒一下）
   const peaks = Float32Array.from({ length: 1000 }, (_, i) => (i % 50 === 0 ? 1 : i % 50 < 4 ? 0.5 : 0.05));
-  const media: any = { id: 'm', kind: 'audio', duration: 10, peaks, peaksPerSec: 100 };
+  const media: any = { id: 'm', kind: 'audio', duration: 10 };
+  seedPeaks('m', peaks);
   const a: any = { id: 'a', mediaId: 'm', start: 2, duration: 5, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, track: 0 };
   const base = timelineBeats({ audios: [a], clips: [], media: [media] }, new Set());
   const early = timelineBeats({ audios: [a], clips: [], media: [media] }, new Set(), 5 / 60);
@@ -88,3 +89,4 @@ ok(lay.length === 3 && lay.every(([a, b], i) => Math.abs(a - want[i][0]) < 1e-9 
 
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 if (fails) process.exit(1);
+import { seedPeaks } from './mediaCacheFixture';

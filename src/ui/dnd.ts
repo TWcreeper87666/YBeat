@@ -1,3 +1,4 @@
+import { thumbOf } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 import { snapFrame } from '../engine/rulerTicks';
 import { snapActive } from './snapKey';
@@ -469,7 +470,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       const id = await mediaId();
       if (id && useStore.getState().replaceClipMedia(replaceId, id)) toast($t('已取代片段的素材'));
     } : undefined;
-    const preview: PlacementGhost[] = [{ type: target.lane === 'audio' ? 'audio' : 'clip', track: target.idx, start: target.time, duration: target.duration, label: target.label, thumb: payload.kind === 'media' ? s.media.find((m) => m.id === payload.id)?.thumb : undefined }];
+    const preview: PlacementGhost[] = [{ type: target.lane === 'audio' ? 'audio' : 'clip', track: target.idx, start: target.time, duration: target.duration, label: target.label, thumb: payload.kind === 'media' ? thumbOf(s.media.find((m) => m.id === payload.id)) : undefined }];
     const p = point ?? { x: innerWidth / 2, y: innerHeight / 2 };
     showPendingPlacement({ fit: overlap.fit, preview }, p.x, p.y, (mode) => { void choose(mode); }, replace);
     return;

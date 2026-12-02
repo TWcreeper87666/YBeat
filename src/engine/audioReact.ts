@@ -4,14 +4,15 @@
  * - beat：偵測到節拍（音量突然上升）時 = 1，之後快速衰減到 0
  * 全部是從預先算好的 peaks 查表，匯出時結果跟預覽完全一樣。
  */
+import { peaksOf, peaksPerSecOf } from './mediaCache';
 import type { AudioClip, AudioFrom, Clip, Media, Tracks } from '../store';
 import { audioMuted } from './audio';
 import { audioLocalTime, audioSourceTime } from './audioFx';
 
-const onsetCache = new WeakMap<number[], number[]>();
+const onsetCache = new WeakMap<ArrayLike<number>, number[]>();
 
 /** 素材的節拍時間點（素材內秒數） */
-function onsets(peaks: number[], pps: number): number[] {
+function onsets(peaks: ArrayLike<number>, pps: number): number[] {
   const hit = onsetCache.get(peaks);
   if (hit) return hit;
   const out: number[] = [];
@@ -70,7 +71,7 @@ export function audioSignal(
     const owner = f && a.link && s.linked.has(a.link) ? s.clips.find((c) => c.link === a.link) : undefined;
     if (f && (owner ? !f.video?.includes(owner.trackId) : !f.audio?.includes(a.trackId))) continue;
     const m = s.media.get(a.mediaId);
-    if (!m?.peaks || m.missing) continue;
+    if (!m || !peaksOf(m) || m.missing) continue;
     const rate = a.rate ?? 1;
     srcs.push({ media: m, src: audioSourceTime(a, t - a.start), gain: a.volume, rate, local: t - a.start, clip: a });
   }
@@ -78,14 +79,14 @@ export function audioSignal(
     if (t < c.start || t >= c.start + c.duration || c.muted || (c.link && s.linked.has(c.link)) || s.tracks.video.find((tr) => tr.id === c.trackId)?.muted) continue;
     if (f && !f.video?.includes(c.trackId)) continue;
     const m = s.media.get(c.mediaId);
-    if (!m?.peaks || m.missing || m.kind !== 'video') continue;
+    if (!m || !peaksOf(m) || m.missing || m.kind !== 'video') continue;
     const rate = c.rate ?? 1;
     srcs.push({ media: m, src: c.in + (t - c.start) * rate, gain: c.volume, rate, local: t - c.start });
   }
   let level = 0, beat = 0;
   for (const x of srcs) {
-    const pps = x.media.peaksPerSec || 100;
-    const peaks = x.media.peaks!;
+    const pps = peaksPerSecOf(x.media);
+    const peaks = peaksOf(x.media)!;
     // 前後 30ms 取最大，避免數值跳動
     const i0 = Math.max(0, Math.floor((x.src - 0.03) * pps));
     const i1 = Math.min(peaks.length - 1, Math.ceil((x.src + 0.03) * pps));

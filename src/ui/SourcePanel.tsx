@@ -1,3 +1,4 @@
+import { peaksOf, useMediaCache } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { useMonitor } from '../engine/audio';
@@ -295,11 +296,13 @@ function SourceView({ media, range, label, crop }: { media: Media; range: [numbe
 const cropRect = (c: Crop) => ({ left: `${c.x * 100}%`, top: `${c.y * 100}%`, width: `${c.w * 100}%`, height: `${c.h * 100}%` });
 
 function SourceWave({ media }: { media: Media }) {
+  const entries = useMediaCache((s) => s.entries);
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current;
-    const peaks = media.peaks;
-    if (!c || !peaks) return;
+    const peaks = peaksOf(media);
+    if (!c) return;
+    if (!peaks) { c.width = c.width; return; }
     const W = 800, H = 160;
     c.width = W;
     c.height = H;
@@ -313,6 +316,6 @@ function SourceWave({ media }: { media: Media }) {
       const h = Math.max(1, m * H);
       g.fillRect(x, (H - h) / 2, 1, h);
     }
-  }, [media]);
+  }, [media, entries]);
   return <canvas ref={ref} className="source-wave" />;
 }

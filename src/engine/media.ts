@@ -6,6 +6,7 @@ import { uid, usedMediaIds, useStore, type AnimItem, type Media } from '../store
 import { ITEM_TYPES } from './itemTypes';
 import { PEAKS_PER_SEC, computePeaks, getAudioBuffer } from './audio';
 import { saveMediaBlob } from './project';
+import { deleteMediaCache, saveMediaCache, useMediaCache, type MediaCacheEntry } from './mediaCache';
 import { detachedMedia, detachedMediaOrder } from './detachedMedia';
 import { beginHistoryTransaction, endHistoryTransaction, isApplyingHistory } from './history';
 import { setBusy, toast } from '../ui/uiStore';
@@ -37,7 +38,7 @@ export async function importFile(file: Blob, name: string): Promise<Media | null
     img.src = url;
     await img.decode();
     keepUrl = true;
-    return { id: uid(), name, kind: 'image', url, width: img.naturalWidth, height: img.naturalHeight, duration: 3600, thumb: url, hasAudio: false };
+    return { id: uid(), name, kind: 'image', url, width: img.naturalWidth, height: img.naturalHeight, duration: 3600, hasAudio: false };
   }
   if (type.startsWith('audio/')) {
     const info = await audioInfo(url, file.size);
@@ -45,7 +46,9 @@ export async function importFile(file: Blob, name: string): Promise<Media | null
       throw new Error($t('無法解碼音訊'));
     }
     keepUrl = true;
-    return { id: uid(), name, kind: 'audio', url, width: 0, height: 0, duration: info.duration, thumb: '', hasAudio: true, peaks: info.peaks, peaksPerSec: info.peaksPerSec };
+    const id = uid();
+    await saveMediaCache(id, { peaks: Float32Array.from(info.peaks ?? []), peaksPerSec: info.peaksPerSec });
+    return { id, name, kind: 'audio', url, width: 0, height: 0, duration: info.duration, hasAudio: true };
   }
   if (type.startsWith('video/')) {
     const v = document.createElement('video');
@@ -90,11 +93,13 @@ export async function importFile(file: Blob, name: string): Promise<Media | null
     }
     const info = await audioInfo(url, file.size);
     keepUrl = true;
+    const id = uid();
+    const thumb = await new Promise<Blob>((resolve, reject) => c.toBlob((b) => b ? resolve(b) : reject(new Error('thumbnail')), 'image/jpeg', 0.7));
+    await saveMediaCache(id, { thumb, peaks: info.peaks ? Float32Array.from(info.peaks) : undefined, peaksPerSec: info.peaksPerSec });
     return {
-      id: uid(), name, kind: 'video', url,
+      id, name, kind: 'video', url,
       width: v.videoWidth, height: v.videoHeight, duration: v.duration,
-      thumb: c.toDataURL('image/jpeg', 0.7),
-      hasAudio: info.hasAudio, peaks: info.peaks, peaksPerSec: info.peaksPerSec,
+      hasAudio: info.hasAudio,
     };
   }
   return null;
@@ -113,6 +118,7 @@ export async function addMediaBlob(blob: Blob, name: string) {
     await saveMediaBlob(m.id, blob);
   } catch (e) {
     console.warn($t('素材存檔失敗'), name, e);
+    void deleteMediaCache(m.id).catch(() => {});
     URL.revokeObjectURL(m.url);
     toast($t('素材存檔失敗：{0}', name), 'error');
     return null;
@@ -201,7 +207,7 @@ export function removeMedia(id: string, quiet = false) {
   if (!usedMediaIds(s).has(id)) { removeMediaEverywhere([id]); return; }
   beginHistoryTransaction();
   const done = dropMediaFromTakes(new Set([id]));
-  useStore.setState({ media: useStore.getState().media.map((x) => (x.id === id ? { ...x, url: '', thumb: x.kind === 'image' ? '' : x.thumb, missing: true } : x)) });
+  useStore.setState({ media: useStore.getState().media.map((x) => (x.id === id ? { ...x, url: '', missing: true } : x)) });
   if (done) void done.finally(() => endHistoryTransaction(true)); else endHistoryTransaction(true);
   if (!quiet) toast($t('「{0}」已移除，使用中的片段標記為遺失', m.name));
 }
@@ -256,9 +262,14 @@ export function removeMediaEverywhere(ids: string[]): boolean {
   animMediaIds(s.anims, removing, inAnim);
   for (const t of useAutoEdit.getState().takes) animMediaIds(t.anims, removing, inAnim);
   s.media.forEach((m, i) => { if (removing.has(m.id) && !inAnim.has(m.id)) { detachedMedia.set(m.id, m); detachedMediaOrder.set(m.id, i); } });
+  for (const id of removing) if (!inAnim.has(id)) {
+    const entry = useMediaCache.getState().entries[id];
+    if (entry) detachedCache.set(id, entry);
+    void deleteMediaCache(id).catch(() => {});
+  }
   const idsLeft = new Set([...clips.map((c) => c.id), ...audios.map((a) => a.id), ...s.anims.map((a) => a.id), ...s.effects.map((e) => e.id)]);
   useStore.setState({
-    media: s.media.flatMap((m) => !removing.has(m.id) ? [m] : inAnim.has(m.id) ? [{ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: true }] : []), clips, audios,
+    media: s.media.flatMap((m) => !removing.has(m.id) ? [m] : inAnim.has(m.id) ? [{ ...m, url: '', missing: true }] : []), clips, audios,
     selected: s.selected.filter((k) => idsLeft.has(k.slice(k.indexOf(':') + 1))),
     selection: s.selection && 'id' in s.selection && !idsLeft.has(s.selection.id) && s.selection.type !== 'module' ? null : s.selection,
   });
@@ -275,13 +286,23 @@ useStore.subscribe((s, prev) => {
   const gone = s.media.filter((m) => (m.missing || m.color) && before.has(m.id) && !after.has(m.id));
   const back = isApplyingHistory() ? [...after].filter((id) => !s.media.some((m) => m.id === id) && detachedMedia.has(id)).map((id) => detachedMedia.get(id)!) : [];
   if (!gone.length && !back.length) return;
-  for (const m of gone) { detachedMedia.set(m.id, m); detachedMediaOrder.set(m.id, s.media.findIndex((x) => x.id === m.id)); }
+  for (const m of gone) {
+    detachedMedia.set(m.id, m);
+    detachedMediaOrder.set(m.id, s.media.findIndex((x) => x.id === m.id));
+    const entry = useMediaCache.getState().entries[m.id];
+    if (entry) detachedCache.set(m.id, entry);
+    void deleteMediaCache(m.id).catch(() => {});
+  }
   const media = s.media.filter((m) => !gone.some((g) => g.id === m.id));
   for (const m of back.sort((a, b) => (detachedMediaOrder.get(a.id) ?? 0) - (detachedMediaOrder.get(b.id) ?? 0))) {
+    const entry = detachedCache.get(m.id);
+    if (entry) void saveMediaCache(m.id, entry).catch(() => {});
     media.splice(Math.min(media.length, detachedMediaOrder.get(m.id) ?? media.length), 0, m);
     detachedMedia.delete(m.id);
     detachedMediaOrder.delete(m.id);
   }
   useStore.setState({ media });
 });
+
+const detachedCache = new Map<string, MediaCacheEntry>();
 

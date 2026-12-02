@@ -59,7 +59,7 @@ function sampleMedia(fw: number, fh: number): [Media, Media] {
   const key = `${w}x${h}`;
   let hit = cache.get(key);
   if (!hit) {
-    const mk = (id: string, url: string, name: string): Media => ({ id, name, kind: 'image', url, width: w, height: h, duration: 3600, thumb: '', hasAudio: false });
+    const mk = (id: string, url: string, name: string): Media => ({ id, name, kind: 'image', url, width: w, height: h, duration: 3600, hasAudio: false });
     hit = [
       mk(`sample-a-${key}`, sampleCard(w, h, '#ff3d6e', '#6a2c70', 'A'), 'A'),
       mk(`sample-b-${key}`, sampleCard(w, h, '#29d3c2', '#3a0ca3', 'B'), 'B'),
@@ -140,7 +140,7 @@ export function animSampleMedia(fw: number, fh: number): AnimSample {
   const key = `${w}x${h}`;
   let hit = animCache.get(key);
   if (!hit) {
-    const mk = (id: string, url: string, name: string): Media => ({ id, name, kind: 'image', url, width: w, height: h, duration: 3600, thumb: '', hasAudio: false });
+    const mk = (id: string, url: string, name: string): Media => ({ id, name, kind: 'image', url, width: w, height: h, duration: 3600, hasAudio: false });
     const matte = personMatte(w, h);
     const people = PERSON_TONES.map((tone, i) => {
       const { c, g } = backdrop(w, h, '#ff3d6e', '#6a2c70');

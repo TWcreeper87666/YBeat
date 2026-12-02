@@ -18,7 +18,8 @@ const expected = (src: number) => (src < 1 ? src : src < 2 ? 1 + (src - 1) * 2 :
 // ── 節拍點 ──
 {
   const peaks = Float32Array.from({ length: 1000 }, (_, i) => (i % 50 === 0 ? 1 : i % 50 < 4 ? 0.5 : 0.05));
-  const media: any = { id: 'm', kind: 'audio', duration: 10, peaks, peaksPerSec: 100 };
+  const media: any = { id: 'm', kind: 'audio', duration: 10 };
+  seedPeaks('m', peaks);
   const plain: any = { id: 'a', mediaId: 'm', start: 0, duration: 6, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, track: 0 };
   const base = timelineBeats({ audios: [plain], clips: [], media: [media] }, new Set());
   const warped = timelineBeats({ audios: [{ ...plain, duration: 7, regions: note }], clips: [], media: [media] }, new Set());
@@ -145,3 +146,4 @@ const assertSync = (v: Clip, a: AudioClip, msg: string) => {
   }
   console.log('PASS 在拉長的音符後面分割：兩半接起來跟分割前一樣');
 }
+import { seedPeaks } from './mediaCacheFixture';

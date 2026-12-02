@@ -5,8 +5,8 @@ import { strict as assert } from 'node:assert';
 import { applyMediaBatch, planMediaBatch } from '../src/engine/mediaBatch';
 import { useStore } from '../src/store';
 
-const image = (id: string) => ({ id, name: id, kind: 'image' as const, url: 'blob:test', width: 10, height: 10, duration: 3600, thumb: '', hasAudio: false });
-const audio = { id: 'music', name: 'music', kind: 'audio' as const, url: 'blob:test', width: 0, height: 0, duration: 3, thumb: '', hasAudio: true };
+const image = (id: string) => ({ id, name: id, kind: 'image' as const, url: 'blob:test', width: 10, height: 10, duration: 3600, hasAudio: false });
+const audio = { id: 'music', name: 'music', kind: 'audio' as const, url: 'blob:test', width: 0, height: 0, duration: 3, hasAudio: true };
 useStore.setState({ media: [image('one'), image('two'), audio], clips: [], audios: [], effects: [], tracks: { video: [{}], audio: [{}], fx: [] }, selection: null, selected: [] });
 useSession.setState({ time: 1 });
 const plan = planMediaBatch(['one', 'two', 'music'], 1, { kind: 'video', track: 0 })!;

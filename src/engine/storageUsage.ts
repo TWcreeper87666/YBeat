@@ -3,6 +3,7 @@
  * 依 IndexedDB 資料庫 / store 逐筆加總大小（Blob、ArrayBuffer 用實際大小，其他約略估算），加上 localStorage。
  */
 import { $t } from '../i18n';
+import { deleteMediaCache, useMediaCache } from './mediaCache';
 
 export interface UsagePart { label: string; bytes: number }
 export interface Usage { parts: UsagePart[]; used: number | null; quota: number | null }
@@ -10,6 +11,7 @@ export interface Usage { parts: UsagePart[]; used: number | null; quota: number 
 /** [資料庫, store（沒有 = 整個資料庫）, 名稱] */
 const PARTS: [string, string | null, () => string][] = [
   ['ybeat', 'media', () => $t('素材檔案')],
+  ['ybeat', 'mediaCache', () => $t('素材快取')],
   ['ybeat-proxy', null, () => $t('預覽代理檔')],
   ['ybeat', 'project', () => $t('專案')],
   ['ybeat-matte', null, () => $t('去背')],
@@ -101,6 +103,7 @@ export function formatBytes(n: number): string {
 
 /** 快取裡每筆屬於哪些素材：[資料庫, store, key → 素材 id] */
 const CACHES: [string, string, (key: string) => string[]][] = [
+  ['ybeat', 'mediaCache', (k) => [k]],
   ['ybeat-matte', 'frames', (k) => [k]],
   ['ybeat-face', 'tracks', (k) => [k]],
   ['ybeat-track', 'tracks', (k) => [k.split('|')[0]]],
@@ -115,6 +118,8 @@ const CACHES: [string, string, (key: string) => string[]][] = [
 /** 刪掉不屬於目前專案素材的快取（去背、追蹤、自動剪輯分析）：開專案、開新專案、匯入專案包後呼叫 */
 export async function pruneCaches(keep: Set<string>): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
+  // Keep the runtime URLs in sync with deleted persistent entries.
+  for (const id of Object.keys(useMediaCache.getState().entries)) if (!keep.has(id)) await deleteMediaCache(id);
   for (const dbName of new Set(CACHES.map(([n]) => n))) {
     const d = await openDb(dbName);
     if (!d) continue;

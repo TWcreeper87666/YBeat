@@ -1,3 +1,4 @@
+import { thumbOf, useMediaCache } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useAutoEdit } from '../engine/autoEditSettings';
@@ -85,6 +86,8 @@ import { closeEditorWindow, openEditorWindow } from './EditorWindow';
 const KIND_LABEL = { video: $t('影片'), image: $t('圖片'), audio: $t('音訊') } as const;
 
 export function MediaPanel() {
+  useMediaCache((s) => s.urls);
+  const cacheLoaded = useMediaCache((s) => s.loaded);
   const panelRef = useRef<HTMLDivElement>(null);
   const media = useStore((s) => s.media);
   const clips = useStore((s) => s.clips);
@@ -289,14 +292,15 @@ export function MediaPanel() {
               onPointerDown={(e) => {
                 if (e.ctrlKey || e.metaKey || e.shiftKey || !mediaUsable(m)) return;
                 const batch = selected.has(m.id) && picked.length > 1 ? picked.filter(mediaUsable) : [];
-                if (batch.length > 1) startLibraryDrag(e, { kind: 'mediaBatch', ids: batch.map((x) => x.id) }, $t('{0} 個素材', batch.length), m.kind === 'audio' ? undefined : m.thumb);
-                else startLibraryDrag(e, { kind: 'media', id: m.id }, m.name, m.kind === 'audio' ? undefined : m.thumb);
+                if (batch.length > 1) startLibraryDrag(e, { kind: 'mediaBatch', ids: batch.map((x) => x.id) }, $t('{0} 個素材', batch.length), m.kind === 'audio' ? undefined : thumbOf(m));
+                else startLibraryDrag(e, { kind: 'media', id: m.id }, m.name, m.kind === 'audio' ? undefined : thumbOf(m));
               }}
               onClick={(e) => selectMedia(e, m)}
               onContextMenu={(e) => itemMenu(e, m)}
               title={m.missing ? $t('{0}（遺失，點擊重新連結）', m.name) : m.name}
             >
-              <div className={`lib-thumb ${m.kind}`} style={m.thumb ? { backgroundImage: `url(${m.thumb})` } : undefined}>
+              <div className={`lib-thumb ${m.kind}`} style={thumbOf(m) ? { backgroundImage: `url(${thumbOf(m)})` } : undefined}>
+                {m.kind === 'video' && !cacheLoaded[m.id] && <span className="cache-loading">{$t('讀取中…')}</span>}
                 {m.kind === 'audio' && <span className="note"><Music size={18} /></span>}
                 {m.missing && <span className="miss"><TriangleAlert size={11} /> {$t('遺失')}</span>}
                 {view === 'grid' && m.kind !== 'image' && <span className="dur">{m.duration.toFixed(1)}s</span>}

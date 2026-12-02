@@ -45,8 +45,29 @@ export function upgradeLocalProject<T>(saved: T): { project: T; changed: boolean
 }
 
 /** Reads the local autosave and persists a one-time upgrade before the caller restores it. */
-export async function loadUpgradedLocalProject<T>(read: () => Promise<T>, write: (project: T) => Promise<unknown>): Promise<T> {
-  const { project, changed } = upgradeLocalProject(await read());
-  if (changed) await write(project);
-  return project;
+export async function loadUpgradedLocalProject<T>(read: () => Promise<T>, write: (project: T) => Promise<unknown>, writeCache?: (id: string, entry: { thumb?: Blob; peaks?: Float32Array; peaksPerSec?: number }) => Promise<unknown>): Promise<T> {
+  const tracks = upgradeLocalProject(await read());
+  const media = writeCache ? await upgradeLocalMediaCache(tracks.project, writeCache) : { project: tracks.project, changed: false };
+  if (tracks.changed || media.changed) await write(media.project);
+  return media.project;
+}
+
+/** Move legacy autosave payloads to the cache before committing the smaller document. */
+export async function upgradeLocalMediaCache<T>(saved: T, writeCache: (id: string, entry: { thumb?: Blob; peaks?: Float32Array; peaksPerSec?: number }) => Promise<unknown>): Promise<{ project: T; changed: boolean }> {
+  if (!saved || typeof saved !== 'object') return { project: saved, changed: false };
+  const project = structuredClone(saved) as Record<string, unknown>;
+  const media = project.media;
+  if (!Array.isArray(media)) return { project: saved, changed: false };
+  let changed = false;
+  for (const item of media) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Record<string, unknown>;
+    const entry: { thumb?: Blob; peaks?: Float32Array; peaksPerSec?: number } = {};
+    if (Array.isArray(m.peaks) || m.peaks instanceof Float32Array) entry.peaks = Float32Array.from(m.peaks as ArrayLike<number>);
+    if (typeof m.peaksPerSec === 'number') entry.peaksPerSec = m.peaksPerSec;
+    if (typeof m.thumb === 'string' && m.thumb.startsWith('data:')) entry.thumb = await (await fetch(m.thumb)).blob();
+    if (Object.keys(entry).length && typeof m.id === 'string') await writeCache(m.id, entry);
+    for (const key of ['peaks', 'peaksPerSec', 'thumb']) if (key in m) { delete m[key]; changed = true; }
+  }
+  return { project: changed ? project as T : saved, changed };
 }

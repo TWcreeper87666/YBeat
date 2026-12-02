@@ -1,6 +1,7 @@
 /**
  * 動畫的圖片位置：點了打開的挑選小視窗（跟遮罩形狀一樣），列出專案裡的圖片 / 影片，點一下就換。
  */
+import { thumbOf, useMediaCache } from '../engine/mediaCache';
 import React, { useState } from 'react';
 import { $t } from '../i18n';
 import { mediaUsable, useStore } from '../store';
@@ -8,6 +9,7 @@ import { LibFilter, LibToolbar, match } from './Library';
 import { useLayout } from './uiStore';
 
 export function AnimMediaPicker({ current, onPick }: { current?: string; onPick: (mediaId: string) => void }) {
+  useMediaCache((s) => s.urls);
   const media = useStore((s) => s.media);
   const view = useLayout((s) => s.libView.animMedia ?? 'grid');
   const cat = useLayout((s) => (s.libFilterOpen.animMedia ? s.modCat.animMedia ?? 'all' : 'all'));
@@ -28,7 +30,7 @@ export function AnimMediaPicker({ current, onPick }: { current?: string; onPick:
         <div className={view === 'grid' ? 'lib-grid' : 'lib-list'}>
           {list.map((m) => (
             <div key={m.id} className={`lib-item ${current === m.id ? 'current' : ''}`} title={m.name} onClick={() => onPick(m.id)}>
-              <div className={`lib-thumb ${m.kind}`} style={m.thumb ? { backgroundImage: `url(${m.thumb})` } : undefined}>
+              <div className={`lib-thumb ${m.kind}`} style={thumbOf(m) ? { backgroundImage: `url(${thumbOf(m)})` } : undefined}>
                 {view === 'grid' && m.kind === 'video' && <span className="dur">{m.duration.toFixed(1)}s</span>}
               </div>
               <div className="lib-meta"><div className="lib-name">{m.name}</div></div>

@@ -1,3 +1,4 @@
+import { thumbOf, peaksOf, peaksPerSecOf, useMediaCache } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 import { TRACK_SCALE } from '../engine/tracks';
 import { ClipBars } from './clipBars';
@@ -1215,6 +1216,8 @@ const NestView = React.memo(function NestView({ c, pps, sel }: { c: Clip; pps: n
 });
 
 const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel, remapName, drop, dropThumb }: ClipViewProps) {
+  useMediaCache((s) => s.urls);
+  const cacheLoaded = useMediaCache((s) => s.loaded);
   const key = keyOf('clip', c.id);
   const preview = movePreview(key);
   const dropAffected = animDropAffected(c, pps);
@@ -1233,7 +1236,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
         width: Math.max(1, c.duration * pps),
         '--x': `${c.start * pps}px`, '--w': `${Math.max(1, c.duration * pps)}px`,
         '--overlap-left': `${(preview.affected ?? dropAffected)?.left ?? 0}px`, '--overlap-width': `${(preview.affected ?? dropAffected)?.width ?? 0}px`,
-        backgroundImage: relinkGhost ? dropThumb : !isText && ok && m!.thumb ? `url(${m!.thumb})` : undefined,
+        backgroundImage: relinkGhost ? dropThumb : !isText && thumbOf(m) ? `url(${thumbOf(m)})` : undefined,
       } as React.CSSProperties}
       title={ok ? undefined : $t('素材遺失：把素材拖到這裡、或右鍵「重新連結素材…」')}
       onPointerDown={(e) => itemPointerDown(e, 'clip', c)}
@@ -1242,6 +1245,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
     >
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'clip', c, 'l', m?.kind === 'video')} />
       {isText && <JumpBadge type="clip" item={c} section="text" title={$t('文字')} className="icon text-ico">T</JumpBadge>}
+      {m?.kind === 'video' && !cacheLoaded[m.id] && <span className="cache-loading">{$t('讀取中…')}</span>}
       {!ok && <JumpBadge type="clip" item={c} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
       {ok && !isText && m && <ClipBars clip={c} media={m} width={c.duration * pps} />}
       {c.link && <JumpBadge type="clip" item={c} section="info" title={$t('連結')} className="icon"><Link2 size={11} /></JumpBadge>}
@@ -1484,6 +1488,7 @@ function emptyTracks(): Row[] {
 }
 
 export function Timeline() {
+  useMediaCache((s) => s.urls);
   const clips = useStore((s) => s.clips);
   const anims = useStore((s) => s.anims);
   const effects = useStore((s) => s.effects);
@@ -1935,7 +1940,7 @@ export function Timeline() {
   const dropFx = drag?.target?.kind === 'effect' ? drag.target.fxId : null;
   const dropThumb = (() => {
     if (drag?.payload.kind === 'color') return `linear-gradient(${drag.payload.color}, ${drag.payload.color})`;
-    const t = drag?.payload.kind === 'media' ? mediaOf(drag.payload.id)?.thumb : undefined;
+    const t = drag?.payload.kind === 'media' ? thumbOf(mediaOf(drag.payload.id)) : undefined;
     return t ? `url(${t})` : undefined;
   })();
 
@@ -2229,13 +2234,15 @@ const gainAt = (g: Gain | undefined, local: number) => {
 };
 
 function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Media; inT: number; dur: number; width: number; gain?: Gain; muted?: boolean }) {
+  const entries = useMediaCache((s) => s.entries);
   const ref = useRef<HTMLCanvasElement>(null);
   const theme = useResolvedTheme((s) => s.theme);
   const gv = gain?.volume, gi = gain?.fadeIn, go = gain?.fadeOut, gl = gain?.len;
   useEffect(() => {
     const c = ref.current;
-    const peaks = media.peaks;
+    const peaks = peaksOf(media);
     if (!c) return;
+    c.width = c.width;
     const W = Math.max(1, Math.min(8192, Math.round(width)));
     const H = 40;
     c.width = W;
@@ -2250,8 +2257,8 @@ function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Medi
         g.fillRect(x, (H - h) / 2, 1, h);
       }
     };
-    if (peaks && media.peaksPerSec) {
-      const ps = media.peaksPerSec;
+    if (peaks) {
+      const ps = peaksPerSecOf(media);
       const levels = new Array<number>(W);
       for (let x = 0; x < W; x++) {
         const i0 = Math.floor((inT + (x / W) * dur) * ps);
@@ -2270,7 +2277,7 @@ function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Medi
     });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media, inT, dur, width, gv, gi, go, gl, theme]);
+  }, [media, inT, dur, width, gv, gi, go, gl, theme, entries]);
   return <canvas ref={ref} className={`wave ${muted ? 'off' : ''}`} />;
 }
 

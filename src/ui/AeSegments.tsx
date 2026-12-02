@@ -2,6 +2,7 @@
  * 自動剪輯的素材清單：從素材分頁把影片 / 圖片拖到自動剪輯分頁 → 選範圍加入（按住 Alt = 整段）。
  * 同一支影片可以加很多段，片段可以改名。「全部素材」時清單列出素材庫每個素材；改了任何一列就變成自選清單（可以清空）。
  */
+import { thumbOf, useMediaCache } from '../engine/mediaCache';
 import { applySettings, applySong } from '../engine/aeBoardEdit';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -131,6 +132,7 @@ export function revealInAutoEdit(c: Clip) {
 // ───────────── 清單 ─────────────
 
 export function SegList() {
+  useMediaCache((s) => s.urls);
   const segs = useAutoEdit((x) => x.segs);
   const list = useAutoEdit((x) => x.pick === 'list');
   const direction = useAutoEdit((x) => (x.director ? x.direction : null));
@@ -181,7 +183,7 @@ export function SegList() {
         const on = src === `${m.id}:${ranged ? `${g.a}-${g.b}` : ''}`;
         return (
           <div key={g.id} data-seg={g.id} className={`ae-seg ${on ? 'on' : ''} ${d?.weight === 0 ? 'dim' : ''}`} onClick={() => preview(g, m, video)}>
-            {m.thumb && <img src={m.thumb} alt="" />}
+            {thumbOf(m) && <img src={thumbOf(m)} alt="" />}
             {renaming === g.id ? (
               <input
                 className="text-input ae-seg-name" autoFocus defaultValue={g.name ?? m.name}

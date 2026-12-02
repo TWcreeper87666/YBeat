@@ -11,7 +11,7 @@
 
 export const PACK_MAGIC = 'YBEAT2\0\0';
 export const PACK_HEADER = 16;
-/** 清單上限：只有中繼資料（含影片縮圖 data URL），超過視為損壞 */
+/** 清單上限：只有中繼資料，超過視為損壞 */
 export const PACK_MAX_MANIFEST = 256 * 1024 * 1024;
 const CHUNK = 4 * 1024 * 1024;
 
@@ -22,6 +22,7 @@ export interface PackManifest<P = unknown> {
   project: P;
   /** mediaId → assets 的 key */
   mediaAssets: Record<string, string>;
+  cacheAssets: Record<string, string>;
   assets: Record<string, PackAsset>;
 }
 export type PackProgress = (done: number, total: number) => void;
@@ -107,8 +108,9 @@ export async function sha256Blob(blob: Blob): Promise<string> {
 // ───────────── 寫入 ─────────────
 
 /** 組出專案包：相同內容（雜湊＋長度）只放一次；用 Blob 片段串接，不複製素材內容 */
-export async function writePack<P>(project: P, media: { id: string; blob: Blob }[], onProgress?: PackProgress): Promise<Blob> {
+export async function writePack<P>(project: P, media: { id: string; blob: Blob }[], onProgress?: PackProgress, cache: { path: string; blob: Blob }[] = []): Promise<Blob> {
   const mediaAssets: Record<string, string> = {};
+  const cacheAssets: Record<string, string> = {};
   const assets: Record<string, PackAsset> = {};
   const byContent = new Map<string, string>();
   const parts: Blob[] = [];
@@ -129,7 +131,15 @@ export async function writePack<P>(project: P, media: { id: string; blob: Blob }
     mediaAssets[id] = key;
     onProgress?.(i + 1, media.length);
   }
-  const manifest: PackManifest<P> = { type: 'ybeat-project', version: 2, project, mediaAssets, assets };
+  for (const { path, blob } of cache) {
+    const sha256 = await sha256Blob(blob);
+    const key = String(byContent.size);
+    byContent.set(`cache:${path}`, key);
+    assets[key] = { type: blob.type, offset, size: blob.size, sha256 };
+    parts.push(blob); offset += blob.size;
+    cacheAssets[path] = key;
+  }
+  const manifest: PackManifest<P> = { type: 'ybeat-project', version: 2, project, mediaAssets, cacheAssets, assets };
   const json = new TextEncoder().encode(JSON.stringify(manifest));
   const head = new Uint8Array(PACK_HEADER);
   for (let i = 0; i < 8; i++) head[i] = PACK_MAGIC.charCodeAt(i);
@@ -158,7 +168,7 @@ export async function readManifest(file: Blob): Promise<{ manifest: PackManifest
   try {
     manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await file.slice(PACK_HEADER, dataStart).arrayBuffer()));
   } catch { fail('manifest json'); }
-  if (!isObj(manifest) || manifest.type !== 'ybeat-project' || manifest.version !== 2 || !isObj(manifest.project) || !isObj(manifest.mediaAssets) || !isObj(manifest.assets)) fail('manifest fields');
+  if (!isObj(manifest) || manifest.type !== 'ybeat-project' || manifest.version !== 2 || !isObj(manifest.project) || !isObj(manifest.mediaAssets) || !isObj(manifest.cacheAssets) || !isObj(manifest.assets)) fail('manifest fields');
   const m = manifest as unknown as PackManifest;
   const dataSize = file.size - dataStart;
   const ranges: [number, number][] = [];
@@ -175,11 +185,14 @@ export async function readManifest(file: Blob): Promise<{ manifest: PackManifest
     const key = m.mediaAssets[id];
     if (typeof key !== 'string' || !own(m.assets, key)) fail(`media ${id}`);
   }
+  for (const path of Object.keys(m.cacheAssets)) {
+    if (!/^cache\/[^/]+\.(thumb|peaks)$/.test(path) || typeof m.cacheAssets[path] !== 'string' || !own(m.assets, m.cacheAssets[path])) fail(`cache ${path}`);
+  }
   return { manifest: m, dataStart };
 }
 
 /** 讀出整包：每個素材驗證雜湊後才回傳（mediaId → Blob，切片自原檔不複製） */
-export async function readPack(file: Blob, onProgress?: PackProgress): Promise<{ manifest: PackManifest; blobs: Map<string, Blob> }> {
+export async function readPack(file: Blob, onProgress?: PackProgress): Promise<{ manifest: PackManifest; blobs: Map<string, Blob>; cache: Map<string, Blob> }> {
   const { manifest, dataStart } = await readManifest(file);
   const keys = Object.keys(manifest.assets);
   const byKey = new Map<string, Blob>();
@@ -193,5 +206,7 @@ export async function readPack(file: Blob, onProgress?: PackProgress): Promise<{
   }
   const blobs = new Map<string, Blob>();
   for (const id of Object.keys(manifest.mediaAssets)) blobs.set(id, byKey.get(manifest.mediaAssets[id])!);
-  return { manifest, blobs };
+  const cache = new Map<string, Blob>();
+  for (const path of Object.keys(manifest.cacheAssets)) cache.set(path, byKey.get(manifest.cacheAssets[path])!);
+  return { manifest, blobs, cache };
 }

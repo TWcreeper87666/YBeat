@@ -65,7 +65,7 @@ export function TabRecHost() {
     setBusy($t('處理錄影…'));
     recordingMp4(done).then((full) => {
       const name = `${$t('分頁錄影')} ${stamp()}`;
-      const m: Media = { id: 'tabrec-' + uid(), name, kind: 'video', url: URL.createObjectURL(full), width: done.w, height: done.h, duration: done.duration, thumb: '', hasAudio: !!done.audio };
+      const m: Media = { id: 'tabrec-' + uid(), name, kind: 'video', url: URL.createObjectURL(full), width: done.w, height: done.h, duration: done.duration, hasAudio: !!done.audio };
       picked.current = [];
       setRanges([]);
       setView({ rec: done, full, m });

@@ -1,3 +1,4 @@
+import { thumbOf } from './engine/mediaCache';
 import type { CutoutEdit } from './engine/cutoutEdit';
 import type { AeTake } from './engine/autoEditSettings';
 import { allTakes } from './engine/takes';
@@ -51,10 +52,7 @@ export interface Media {
   width: number;
   height: number;
   duration: number;
-  thumb: string;
   hasAudio: boolean;
-  peaks?: number[];
-  peaksPerSec?: number;
   /** 檔案遺失（重新整理後找不到 / 被移除），需要重新連結 */
   missing?: boolean;
   /** 色板素材（純色）：色碼。不顯示在素材分頁、資料不見時會重新產生，不會遺失 */
@@ -833,7 +831,7 @@ export const useStore = create<State>()(
         const preview: PlacementGhost[] = visible.map(({ type, item }) => {
           const media = type !== 'effect' ? s.media.find((m) => m.id === (item as Clip | AudioClip).mediaId) : undefined;
           const module = type === 'effect' ? s.modules.find((m) => m.id === (item as FxItem).moduleId) : undefined;
-          return { type, track: trackIndex(s.tracks, KIND_OF[type], item.trackId), start: item.start, duration: item.duration, label: item.name ?? media?.name ?? module?.name ?? '', thumb: type === 'clip' ? media?.thumb : undefined };
+          return { type, track: trackIndex(s.tracks, KIND_OF[type], item.trackId), start: item.start, duration: item.duration, label: item.name ?? media?.name ?? module?.name ?? '', thumb: type === 'clip' ? thumbOf(media) : undefined };
         });
         const moving = visible
           .map(({ type, item }) => ({ lane: laneOf(type, item.trackId), start: item.start, duration: item.duration }));

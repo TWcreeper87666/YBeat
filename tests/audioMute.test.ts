@@ -9,8 +9,10 @@ import { validateProject } from '../src/engine/projectValidate';
 import { packProject } from '../src/engine/project';
 import { writePack, readPack } from '../src/engine/ybeatPack';
 import { makeAudio, makeClip, useStore, type Media } from '../src/store';
+import { seedPeaks } from './mediaCacheFixture';
 
-const media: Media = { id: 'm', name: 'm', kind: 'video', url: 'test', thumb: '', width: 16, height: 9, duration: 2, hasAudio: true, peaks: new Float32Array(200).fill(.8), peaksPerSec: 100 };
+const media: Media = { id: 'm', name: 'm', kind: 'video', url: 'test', width: 16, height: 9, duration: 2, hasAudio: true };
+seedPeaks('m', new Float32Array(200).fill(.8));
 const audio = makeAudio({ id: 'a', mediaId: 'm', trackId: 'a0', duration: 2, volume: .7, muted: true,
   keys: { volume: [{ t: 0, v: 1 }, { t: 1, v: .5 }] } });
 const clip = makeClip({ id: 'c', mediaId: 'm', trackId: 'v0', duration: 2, volume: .9, muted: true });

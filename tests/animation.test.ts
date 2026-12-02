@@ -116,8 +116,8 @@ console.log('PASS animation store operations and undo');
 // 放到時間軸：吸附到拍、4 拍長、底下的片段當主體 / 背景、下一個鏡頭當揭露、放在上面的空軌
 {
   const media = [
-    { id: 'v1', name: 'v1', kind: 'video', url: '', thumb: '', duration: 20, width: 1920, height: 1080 },
-    { id: 'v2', name: 'v2', kind: 'video', url: '', thumb: '', duration: 20, width: 1920, height: 1080 },
+    { id: 'v1', name: 'v1', kind: 'video', url: '', duration: 20, width: 1920, height: 1080 },
+    { id: 'v2', name: 'v2', kind: 'video', url: '', duration: 20, width: 1920, height: 1080 },
   ] as any;
   resetHistory();
   setTrackFixture({ media, anims: [], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] },
@@ -242,7 +242,7 @@ console.log('PASS animation store operations and undo');
   const r2 = pasteSlots(triple, six, { usable, offset: r1.used });
   assert.deepEqual([r1, r2].map((r) => r.slots.filter((s) => s.role === 'subject').map((s) => s.mediaId)), [['1', '2', '3'], ['4', '5', '6']]);
   // 透過 store：複製 → 貼到兩個動畫
-  const media = ['bg', 'A', 'B', 'C', 'old'].map((id) => ({ id, name: id, kind: 'image', url: '', thumb: '', duration: 1, width: 10, height: 10 })) as any;
+  const media = ['bg', 'A', 'B', 'C', 'old'].map((id) => ({ id, name: id, kind: 'image', url: '', duration: 1, width: 10, height: 10 })) as any;
   const t2 = { ...triple, id: 't2', start: 3 };
   const src = { ...triple, id: 'src', start: 6, slots: filled };
   setTrackFixture({ media, anims: [triple, t2, src], clips: [], tracks: { video: [{}], fx: [], audio: [] } });

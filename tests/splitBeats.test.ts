@@ -13,7 +13,7 @@ const ok = (cond: boolean, msg: string) => {
 };
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
 
-const media = [{ id: 'm1', name: 'v', kind: 'video', url: '', width: 1080, height: 1920, duration: 10, thumb: '', hasAudio: true }];
+const media = [{ id: 'm1', name: 'v', kind: 'video', url: '', width: 1080, height: 1920, duration: 10, hasAudio: true }];
 const clip = { id: 'c1', mediaId: 'm1', track: 0, start: 0, duration: 4, in: 0, fit: 'cover', transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, link: 'L1' };
 const au = { id: 'a1', mediaId: 'm1', track: 0, start: 0, duration: 4, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, rate: 1, link: 'L1' };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -33,7 +33,7 @@ ok(pairs && new Set(s.clips.map((c) => c.link)).size === 4, '每段影片跟同�
 ok(s.selected.length === 8, '切完全部選取');
 
 {
-  const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, thumb: '', hasAudio: true };
+  const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, hasAudio: true };
   const clip = { id: 'sound-clip', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, fit: 'cover' as const, transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, link: 'pair' };
   const audio = { id: 'sound-track', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
   useStore.setState({

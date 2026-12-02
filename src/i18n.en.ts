@@ -1710,6 +1710,8 @@ export const EN: Record<string, string> = {
   '右鍵點尺規可新增、重新命名或刪除標記；M 在播放頭新增，點標記跳轉、拖曳移動，片段與播放頭可吸附標記；Shift+M / Ctrl+Shift+M 跳到上 / 下一個標記。': 'Right-click the ruler to add, rename or delete markers. M adds one at the playhead; click to jump and drag to move. Clips and the playhead snap to markers. Shift+M / Ctrl+Shift+M jumps to the previous / next marker.',
   // ── 儲存空間 ──
   "素材檔案": "Media files",
+  "素材快取": "Media cache",
+  "讀取中…": "Loading…",
   "去背": "Cutouts",
   "物件追蹤": "Object tracking",
   "自動剪輯分析": "Auto edit analysis",

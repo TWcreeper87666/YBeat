@@ -9,7 +9,7 @@ import { refsOf, sameRefs } from '../src/engine/project';
 import { mixToMono } from '../src/engine/audioSamples';
 import { extrapolateBeatTime } from '../src/engine/beats';
 
-const media = { id: 'm', name: 'm', kind: 'image' as const, url: '', thumb: '', width: 20, height: 20, duration: 5, hasAudio: false };
+const media = { id: 'm', name: 'm', kind: 'image' as const, url: '', width: 20, height: 20, duration: 5, hasAudio: false };
 const tracks = { video: [{ id: 'v' }], fx: [{ id: 'f' }], audio: [{ id: 'a' }] };
 const clip = makeClip({ id: 'c', mediaId: 'm', trackId: 'v', start: 0, duration: 2 });
 const valid = { media: [media], clips: [clip], effects: [], audios: [], anims: [], markers: [], tracks, autoEdit: { pick: 'all', segs: [], lead: null, song: null, takes: [] } };

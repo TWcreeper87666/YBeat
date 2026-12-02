@@ -7,7 +7,7 @@ import { validateProject } from '../src/engine/projectValidate';
 import { makeAudio, makeClip, projectModuleIds, usedMediaIds, type AnimItem, type FxItem } from '../src/store';
 import type { AeTake } from '../src/engine/autoEditSettings';
 
-const media = (id: string) => ({ id, name: id, kind: 'image' as const, url: '', thumb: '', width: 1, height: 1, duration: 1, hasAudio: false });
+const media = (id: string) => ({ id, name: id, kind: 'image' as const, url: '', width: 1, height: 1, duration: 1, hasAudio: false });
 const module = (id: string) => ({ id, name: id, kind: 'effect' as const, code: '' });
 const tracks = { video: [{ id: 'v0' }], fx: [{ id: 'f0' }], audio: [{ id: 'a0' }] };
 const clip = makeClip({ id: 'c', mediaId: 'm1', trackId: 'v0', remap: { moduleId: 'r', params: {} },

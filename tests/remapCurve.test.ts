@@ -13,7 +13,7 @@ const ok = (cond: boolean, msg: string) => {
 };
 const near = (a: number, b: number, e = 1e-3) => Math.abs(a - b) < e;
 
-const media: any = { id: 'v', name: 'v', kind: 'video', url: '', width: 100, height: 100, duration: 20, thumb: '', hasAudio: false };
+const media: any = { id: 'v', name: 'v', kind: 'video', url: '', width: 100, height: 100, duration: 20, hasAudio: false };
 const clip = (p: any = {}): any => ({ id: 'c', mediaId: 'v', track: 0, start: 0, duration: 4, in: 2, fit: 'cover', transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, ...p });
 const modules = new Map(BUILTIN_MODULES.map((m) => [m.id, m]));
 ok(near(clipSource(clip({ remap: { moduleId: 'remap-none', params: {} } }), 2, media, modules).src, 4), '無：保持正常播放');

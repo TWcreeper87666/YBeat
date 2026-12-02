@@ -1,3 +1,4 @@
+import { thumbOf } from './mediaCache';
 import type { Media } from '../store';
 import type { AeLead } from './autoEditSettings';
 import type { FaceBox } from './mediaAnalysis';
@@ -21,7 +22,7 @@ async function faceThumb(media: Media, t: number, face: FaceBox): Promise<string
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return media.thumb;
+  if (!ctx) return thumbOf(media) ?? '';
   const draw = (src: CanvasImageSource, w: number, h: number) => {
     const side = Math.max((face.w ?? face.h) * w, face.h * h) * 1.35;
     const sx = Math.max(0, Math.min(w - side, face.x * w - side / 2));
@@ -41,11 +42,11 @@ async function faceThumb(media: Media, t: number, face: FaceBox): Promise<string
         got = true;
         frame.close();
       } });
-      if (!got) return media.thumb;
+      if (!got) return thumbOf(media) ?? '';
     }
     return canvas.toDataURL('image/jpeg', 0.8);
   } catch {
-    return media.thumb;
+    return thumbOf(media) ?? '';
   }
 }
 

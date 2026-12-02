@@ -5,6 +5,7 @@
  * 規律的格線比「偵測到的每個起音」好用：剪接要的是穩定的拍子，不是每個鼓聲都算一次。
  * 全部是純函式，結果依 peaks 陣列快取。
  */
+import { peaksOf, peaksPerSecOf } from './mediaCache';
 import { withNestedAudios } from './takes';
 import type { AudioClip, Clip, Media } from '../store';
 import { beatResult, requestBeats, useBeatAnalysis } from './beatAnalysis';
@@ -168,23 +169,23 @@ const cache = new WeakMap<object, BeatInfo | null>();
 const aiCache = new WeakMap<object, BeatInfo>();
 /** 素材的節拍（依 peaks 快取；沒有 peaks = null） */
 export function mediaBeats(m: Media | undefined): BeatInfo | null {
-  if (!m?.peaks || m.missing) return null;
+  if (!m || !peaksOf(m) || m.missing) return null;
   const ai = usePrefs.getState().aiBeats ? beatResult(m.id) : undefined;
   if (ai && aiCache.has(ai)) return aiCache.get(ai)!;
   if (ai?.beats.length && ai.beats.length > 1) {
     const gaps = ai.beats.slice(1).map((t, i) => t - ai.beats[i]).filter((x) => x > 0).sort((a, b) => a - b);
     const period = gaps[Math.floor(gaps.length / 2)];
-    const env = onsetEnvelope(m.peaks, m.peaksPerSec || 100);
+    const env = onsetEnvelope(peaksOf(m)!, peaksPerSecOf(m));
     let ref = 1e-6;
     for (const v of env) ref = Math.max(ref, v);
     const downs = new Set(ai.downbeats);
-    const info: BeatInfo = { bpm: 60 / period, period, beats: ai.beats.map((t) => ({ t, s: Math.min(1, env[Math.min(env.length - 1, Math.round(t * (m.peaksPerSec || 100)))] / ref), down: downs.has(t) })) };
+    const info: BeatInfo = { bpm: 60 / period, period, beats: ai.beats.map((t) => ({ t, s: Math.min(1, env[Math.min(env.length - 1, Math.round(t * peaksPerSecOf(m)))] / ref), down: downs.has(t) })) };
     aiCache.set(ai, info);
     return info;
   }
-  if (cache.has(m.peaks)) return cache.get(m.peaks)!;
-  const info = estimateBeats(m.peaks, m.peaksPerSec || 100);
-  cache.set(m.peaks, info);
+  if (cache.has(peaksOf(m)!)) return cache.get(peaksOf(m)!)!;
+  const info = estimateBeats(peaksOf(m)!, peaksPerSecOf(m));
+  cache.set(peaksOf(m)!, info);
   return info;
 }
 
@@ -192,7 +193,7 @@ export function mediaBeats(m: Media | undefined): BeatInfo | null {
 const queueMusic = (s: ReturnType<typeof useStore.getState>) => {
   for (const a of s.audios) {
     const m = s.media.find((x) => x.id === a.mediaId);
-    if (m?.kind === 'audio' && m.peaks) void requestBeats(m);
+    if (m?.kind === 'audio' && peaksOf(m)) void requestBeats(m);
   }
 };
 useStore.subscribe((s, prev) => {

@@ -1,3 +1,4 @@
+import { thumbOf, useMediaCache } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 /**
  * 動畫：素材庫分頁（內建範本 + 我的動畫）與屬性面板。
@@ -276,6 +277,7 @@ registerHostKind('anim', {
 
 /** 圖片位置的一列：縮圖、名稱；從素材分頁拖素材到這一列 = 換這一張 */
 function SlotRow({ a, slot, name }: { a: AnimItem; slot: AnimSlot; name: string }) {
+  useMediaCache((s) => s.urls);
   const m = useStore((s) => (slot.mediaId ? s.media.find((x) => x.id === slot.mediaId) : undefined));
   const over = useDrag((x) => x.drag?.target?.kind === 'animSlot' && x.drag.target.animId === a.id && x.drag.target.slotId === slot.id);
   const ok = mediaUsable(m);
@@ -293,7 +295,7 @@ function SlotRow({ a, slot, name }: { a: AnimItem; slot: AnimSlot; name: string 
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, imageMenu([a.id], slot.id)); }}>
       <button ref={pickRef} data-picker-anchor className="anim-slot-pick" title={$t('選擇素材')}
         onClick={(e) => openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker current={slot.mediaId ?? undefined} onPick={(id) => { patchAnimSlot(a.id, slot.id, { mediaId: id, sourceTime: 0 }); close(); }} />)}>
-        <div className={`anim-slot-thumb ${ph ? 'placeholder' : ''}`} style={ok && m.thumb ? { backgroundImage: `url(${m.thumb})` } : ph ? { backgroundImage: `url(${ph.url})` } : undefined} />
+        <div className={`anim-slot-thumb ${ph ? 'placeholder' : ''}`} style={ok && thumbOf(m) ? { backgroundImage: `url(${thumbOf(m)})` } : ph ? { backgroundImage: `url(${ph.url})` } : undefined} />
         <div className="anim-slot-text">
           <span className="anim-slot-role">{name}</span>
           <span className="anim-slot-name">{ok ? m.name : slot.mediaId ? $t('（素材遺失）') : $t('待補')}</span>

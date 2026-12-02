@@ -2,6 +2,7 @@
  * 自動剪輯的套用端：選的歌（放在時間軸最後面）→ 分析 → planEdit → 換成秒數 → Proposal（add_items，一步復原）。
  * 計畫本身（拍號）由 autoEdit.ts 產生；這裡只負責拍號 ↔ 時間軸秒數、片段 / 特效方塊的細節。
  */
+import { peaksOf, peaksPerSecOf } from './mediaCache';
 import { animTemplate, type AnimItem } from './animation';
 import { attachedAudioIds, makeClip, projectDuration, uid, useStore, type AudioClip, type Clip, type ClipFx, type FxItem, type Media } from '../store';
 import { beatSource, mediaBeats, type Beat } from './beats';
@@ -104,7 +105,7 @@ export async function analyzeSource(src: MusicSource): Promise<MusicInfo> {
     return hit;
   }
   const bands = await bandsOf(src.media);
-  const info = analyzeMusic(src.beats, src.media.peaks ?? [], src.media.peaksPerSec || 100, bands);
+  const info = analyzeMusic(src.beats, peaksOf(src.media) ?? [], peaksPerSecOf(src.media), bands);
   musicCache.set(key, info);
   void saveAnalysis('music', key, info);
   useAutoEdit.getState().set({ analysis: { key: shown, info } });

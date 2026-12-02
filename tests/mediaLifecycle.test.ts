@@ -10,8 +10,8 @@ import { attachedAudioIds } from '../src/store';
 import { buildTake } from '../src/engine/takes';
 import { useAutoEdit } from '../src/engine/autoEditSettings';
 
-const a = { id: 'a', name: 'a', kind: 'image' as const, url: 'blob:a', width: 10, height: 10, duration: 3600, thumb: 'blob:a', hasAudio: false };
-const b = { ...a, id: 'b', name: 'b', url: 'blob:b', thumb: 'blob:b' };
+const a = { id: 'a', name: 'a', kind: 'image' as const, url: 'blob:a', width: 10, height: 10, duration: 3600, hasAudio: false };
+const b = { ...a, id: 'b', name: 'b', url: 'blob:b' };
 const ca = makeClip({ id: 'ca', mediaId: 'a', start: 0, duration: 2 });
 const cb = makeClip({ id: 'cb', mediaId: 'b', start: 3, duration: 2 });
 setTrackFixture({ media: [a, b], clips: [ca, cb], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
@@ -37,7 +37,7 @@ assert.deepEqual(useStore.getState().media.map((m) => m.id), ['b']);
 undo();
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
 {
-  const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, thumb: '', hasAudio: true };
+  const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, hasAudio: true };
   const clip = { ...makeClip({ id: 'sound-clip', mediaId: video.id, start: 0, duration: 2 }), link: 'pair' };
   const audio = { id: 'sound-track', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
   setTrackFixture({
@@ -87,7 +87,7 @@ console.log('PASS media follows timeline references and restores on undo');
 // 色板：最後一個片段刪掉時跟著移除、復原時回來
 {
 
-  const col = { id: 'col', name: '色板 #ff3d6e', kind: 'image' as const, url: 'blob:col', width: 108, height: 192, duration: 0, thumb: 'blob:col', hasAudio: false, color: '#ff3d6e' };
+  const col = { id: 'col', name: '色板 #ff3d6e', kind: 'image' as const, url: 'blob:col', width: 108, height: 192, duration: 0, hasAudio: false, color: '#ff3d6e' };
   const cc = makeClip({ id: 'cc', mediaId: col.id, start: 0, duration: 2 });
   setTrackFixture({ media: [col, b], clips: [cc], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } });
   resetHistory();
@@ -100,7 +100,7 @@ console.log('PASS media follows timeline references and restores on undo');
 
 // 色板 / 素材還有動畫的圖片位置在用：刪掉最後一個片段也不能移除；動畫也拿掉才移除
 {
-  const col = { id: 'col2', name: '色板 #29d3c2', kind: 'image' as const, url: 'blob:col2', width: 108, height: 192, duration: 0, thumb: 'blob:col2', hasAudio: false, color: '#29d3c2' };
+  const col = { id: 'col2', name: '色板 #29d3c2', kind: 'image' as const, url: 'blob:col2', width: 108, height: 192, duration: 0, hasAudio: false, color: '#29d3c2' };
   const cc = makeClip({ id: 'cc2', mediaId: col.id, start: 0, duration: 2 });
   const anim = { id: 'an', track: 1, start: 0, duration: 2, layers: [{ id: 'l', slotId: 's', fromBeat: 0, toBeat: 4, keys: {} }],
     slots: [{ id: 's', role: 'subject' as const, label: 'S', mediaId: col.id, sourceTime: 0 }] };

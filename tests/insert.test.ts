@@ -11,7 +11,7 @@ const ok = (cond: boolean, msg: string) => {
   if (!cond) fails++;
 };
 
-const img = { id: 'img', name: 'p', kind: 'image', url: '', width: 100, height: 100, duration: 0, thumb: '', hasAudio: false };
+const img = { id: 'img', name: 'p', kind: 'image', url: '', width: 100, height: 100, duration: 0, hasAudio: false };
 const clipAt = (id: string, track: number, start: number, duration: number) => ({ id, mediaId: 'img', track, start, duration, in: 0, fit: 'cover', transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1 });
 
 for (const upperAt of ['bottom', 'top'] as const) {
@@ -41,7 +41,7 @@ for (const upperAt of ['bottom', 'top'] as const) {
 
 // 拖素材到片段上：只取代這個片段的素材，位置 / 變換 / 特效保留
 {
-  const vid = { id: 'vid', name: 'v', kind: 'video', url: '', width: 100, height: 100, duration: 1.5, thumb: '', hasAudio: true };
+  const vid = { id: 'vid', name: 'v', kind: 'video', url: '', width: 100, height: 100, duration: 1.5, hasAudio: true };
   const img2 = { ...img, id: 'img2' };
   const a = { ...clipAt('a', 0, 2, 3), transform: { x: 0.2, y: 0, scaleX: 1.5, scaleY: 1.5, rotation: 10, opacity: 1 }, effects: [{ id: 'f', moduleId: 'fx', params: {} }] };
   const b = clipAt('b', 0, 6, 3);

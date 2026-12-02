@@ -1,6 +1,7 @@
 /**
  * 選範圍的視窗（共用）：自動剪輯加入影片片段、選歌的範圍（音訊：範圍條畫波形）、錄製分頁後挑要留的段落。
  */
+import { peaksOf, peaksPerSecOf, useMediaCache } from '../engine/mediaCache';
 import React, { useEffect, useRef, useState } from 'react';
 import { listenPointerDrag } from './pointerDrag';
 import { Pause, Play } from 'lucide-react';
@@ -355,16 +356,18 @@ export function RangePicker({ m, init, others = [], editing, outsideClose = true
 
 /** 音訊的波形（範圍條的背景；跟著縮放） */
 function Wave({ m, view }: { m: Media; view: [number, number] }) {
+  const entries = useMediaCache((s) => s.entries);
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const c = ref.current, peaks = m.peaks;
-    if (!c || !peaks?.length) return;
+    const c = ref.current, peaks = peaksOf(m);
+    if (!c) return;
+    if (!peaks?.length) { c.width = c.width; return; }
     const w = c.clientWidth * devicePixelRatio, h = c.clientHeight * devicePixelRatio;
     c.width = w; c.height = h;
     const g = c.getContext('2d')!;
     g.clearRect(0, 0, w, h);
     g.fillStyle = getComputedStyle(c).color;
-    const pps = m.peaksPerSec || 100;
+    const pps = peaksPerSecOf(m);
     let max = 1e-6;
     for (const v of peaks) max = Math.max(max, v);
     for (let x = 0; x < w; x++) {
@@ -374,7 +377,7 @@ function Wave({ m, view }: { m: Media; view: [number, number] }) {
       const bh = (v / max) * h * 0.9;
       g.fillRect(x, (h - bh) / 2, 1, Math.max(1, bh));
     }
-  }, [m, view]);
+  }, [m, view, entries]);
   return <canvas ref={ref} className="wave" />;
 }
 

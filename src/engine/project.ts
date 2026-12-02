@@ -14,6 +14,7 @@ import { useAutoEdit } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
 import { validateProject } from './projectValidate';
 import { loadUpgradedLocalProject } from './localUpgrade';
+import { clearMediaCacheMemory, hydrateMediaCache, loadMediaCache, packPeaks, saveMediaCache, unpackPeaks } from './mediaCache';
 import { aeDocOf, docOf, embeddedModulesOf, emptyDoc, sameAeDoc, sameDoc, sameEmbeddedModules, type AeDoc, type ProjectDoc, type Timeline } from './projectDoc';
 import { ITEM_ORDER, ITEM_TYPES, LIST, type AnyItem } from './itemTypes';
 
@@ -24,11 +25,12 @@ let dbp: Promise<IDBDatabase> | null = null;
 
 function db() {
   dbp ??= new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 3);
+    const r = indexedDB.open(DB_NAME, 4);
     r.onupgradeneeded = () => {
       const have = r.result.objectStoreNames;
       if (!have.contains('media')) r.result.createObjectStore('media');
       if (!have.contains('project')) r.result.createObjectStore('project');
+      if (!have.contains('mediaCache')) r.result.createObjectStore('mediaCache');
       // 代理檔改存在 ybeat-proxy（proxyStore.ts）
       if (have.contains('proxy')) r.result.deleteObjectStore('proxy');
     };
@@ -119,8 +121,7 @@ async function save() {
   const refs = refsOf(s);
   const data: Saved = {
     ...docOf(s),
-    // 圖片的 thumb 就是 blob URL，重新載入時再產生
-    media: s.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb })),
+    media: s.media.map((m) => ({ ...m, url: '' })),
     autoEdit: autoEditPart(),
     modules: projectModulesForSave(s),
   };
@@ -182,6 +183,7 @@ async function loadProject() {
     const data = await loadUpgradedLocalProject(
       () => run<Saved | undefined>('project', 'readonly', (os) => os.get('current')),
       (project) => run('project', 'readwrite', (os) => os.put(project, 'current')),
+      saveMediaCache,
     );
     if (data) {
       // 復原紀錄不跨重新載入；清除先前自動隱藏、已無引用的素材 Blob。
@@ -194,6 +196,7 @@ async function loadProject() {
         await pruneCaches(keep);
       } catch (e) { console.warn($t('素材清理失敗'), e); }
       const media: Media[] = [];
+      await hydrateMediaCache(data.media.map((m) => m.id));
       const referenced = usedMediaIds({ clips: data.clips ?? [], audios: data.audios ?? [], anims: data.anims ?? [] }, data.autoEdit?.takes ?? []);
       for (const m of data.media) {
         const color = m.color;
@@ -207,11 +210,11 @@ async function loadProject() {
         if (!blob) {
           // 檔案不見了：時間軸有用到 → 保留資訊（名稱、長度），標記為遺失，讓使用者重新連結；
           // 沒用到 → 直接不載入（跟刪掉最後一個片段時自動移除遺失素材一樣）
-          if (referenced.has(m.id)) media.push({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: true });
+          if (referenced.has(m.id)) media.push({ ...m, url: '', missing: true });
           continue;
         }
         const url = URL.createObjectURL(blob);
-        media.push({ ...m, url, thumb: m.kind === 'image' ? url : m.thumb, missing: false });
+        media.push({ ...m, url, missing: false });
       }
       // 片段引用了完全不存在的素材 → 補一筆遺失紀錄，才能在素材庫看到並重新連結
       const known = new Set(media.map((m) => m.id));
@@ -219,7 +222,7 @@ async function loadProject() {
         if ((c as Clip).text || known.has(c.mediaId)) continue;
         known.add(c.mediaId);
         const isAudio = (data.audios ?? []).some((a) => a.mediaId === c.mediaId);
-        media.push({ id: c.mediaId, name: $t('未知素材'), kind: isAudio ? 'audio' : 'video', url: '', width: 1080, height: 1920, duration: c.duration, thumb: '', hasAudio: isAudio, missing: true });
+        media.push({ id: c.mediaId, name: $t('未知素材'), kind: isAudio ? 'audio' : 'video', url: '', width: 1080, height: 1920, duration: c.duration, hasAudio: isAudio, missing: true });
       }
       useStore.setState({ ...docOf({ ...emptyDoc(), ...data, media,
         clips: (data.clips ?? []).map((c) => makeClip(c)), effects: data.effects ?? [],
@@ -249,6 +252,7 @@ export function applyImportedProjectState(next: Parameters<typeof useStore.setSt
 
 export async function newProject() {
   clearDetachedMedia();
+  clearMediaCacheMemory();
   useStore.setState({
     ...emptyDoc(),
     modules: projectModulesForLoad(useStore.getState().modules),
@@ -268,7 +272,7 @@ export const packProject = (s: ReturnType<typeof useStore.getState>): Saved => {
   const used = projectModuleIds(s, useAutoEdit.getState().takes);
   return {
     ...docOf(s),
-    media: s.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb })),
+    media: s.media.map((m) => ({ ...m, url: '' })),
     modules: s.modules.filter((m) => !m.builtin && used.has(m.id)),
     autoEdit: autoEditPart(),
   };
@@ -316,7 +320,14 @@ export async function exportProjectPack(onProgress?: PackProgress): Promise<Blob
     if (blob) media.push({ id: m.id, blob });
     onProgress?.(i + 1, s.media.length * 2);
   }
-  return writePack(project, media, (done) => { if (done) onProgress?.(s.media.length + done, s.media.length * 2); });
+  const cache: { path: string; blob: Blob }[] = [];
+  for (const m of s.media) {
+    const entry = await loadMediaCache(m.id);
+    if (entry?.thumb) cache.push({ path: `cache/${m.id}.thumb`, blob: entry.thumb });
+    const peaks = entry && packPeaks(entry);
+    if (peaks) cache.push({ path: `cache/${m.id}.peaks`, blob: peaks });
+  }
+  return writePack(project, media, (done) => { if (done) onProgress?.(s.media.length + done, s.media.length * 2); }, cache);
 }
 
 /** 先驗證整包（含素材雜湊），再取代目前專案；失敗時目前專案不動。 */
@@ -333,10 +344,19 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
   catch (e) { throw new Error($t('專案欄位錯誤：{0}', e instanceof Error ? e.message : 'project')); }
   const ids = new Set(project.media.map((m) => m.id));
   if ([...pack.blobs.keys()].some((id) => !ids.has(id))) throw new Error($t('無效的專案包'));
+  const cacheEntries = new Map<string, { thumb?: Blob; peaks?: Float32Array; peaksPerSec?: number }>();
+  for (const [path, blob] of pack.cache) {
+    const match = /^cache\/(.+)\.(thumb|peaks)$/.exec(path);
+    if (!match || !ids.has(match[1])) throw new Error($t('無效的專案包'));
+    const entry = cacheEntries.get(match[1]) ?? {};
+    if (match[2] === 'thumb') entry.thumb = blob;
+    else Object.assign(entry, await unpackPeaks(blob));
+    cacheEntries.set(match[1], entry);
+  }
   const resolved = resolveImportedModules(project, useStore.getState().modules);
   project = resolved.project;
   const decoded = pack.blobs;
-  const media: Media[] = project.media.map((m) => ({ ...m, url: '', thumb: m.kind === 'image' ? '' : m.thumb, missing: !decoded.has(m.id) }));
+  const media: Media[] = project.media.map((m) => ({ ...m, url: '', missing: !decoded.has(m.id) }));
   const next = {
     ...docOf({ ...emptyDoc(), ...project, media, clips: project.clips.map(makeClip),
       audios: project.audios.map(makeAudio), anims: projectAnims(project),
@@ -349,6 +369,7 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
   clearDetachedMedia();
   const old = useStore.getState().media;
   const d = await db();
+  clearMediaCacheMemory();
   await new Promise<void>((resolve, reject) => {
     const tx = d.transaction('media', 'readwrite');
     const os = tx.objectStore('media');
@@ -358,7 +379,9 @@ export async function importProjectPack(file: Blob, onProgress?: PackProgress): 
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
-  for (const m of media) { const blob = decoded.get(m.id); if (blob) { m.url = URL.createObjectURL(blob); if (m.kind === 'image') m.thumb = m.url; } }
+  await run('mediaCache', 'readwrite', (os) => os.clear());
+  for (const [id, entry] of cacheEntries) await saveMediaCache(id, entry);
+  for (const m of media) { const blob = decoded.get(m.id); if (blob) m.url = URL.createObjectURL(blob); }
   for (const m of old) if (m.url.startsWith('blob:')) URL.revokeObjectURL(m.url);
   applyImportedProjectState(next);
   setAutoEditPart(project.autoEdit, media);

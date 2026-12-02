@@ -15,6 +15,7 @@ import { overlaysForLane, pinBoardShot, readRowHeights, replaceBoardShot } from 
 import { preserveOverlayLanes, preserveTransitions, splitTrSpan, splitZone } from '../src/engine/aeBoardSplit';
 import { packProject } from '../src/engine/project';
 import { validateProject } from '../src/engine/projectValidate';
+import { seedPeaks } from './mediaCacheFixture';
 
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); console.log(`PASS ${message}`); };
 const fake = { beats: Array.from({ length: 16 }, () => ({})), time: (i: number) => i * .5 } as MusicSource;
@@ -36,9 +37,10 @@ async function main() {
   usePrefs.setState({ aiBeats: false });
   const peaks = Array.from({ length: 1600 }, (_, i) => i % 50 === 0 ? 1 : 0);
   const songMedia: Media = { id: 'music', name: 'music', kind: 'audio', url: '', width: 0, height: 0,
-    duration: 16, thumb: '', hasAudio: true, peaks, peaksPerSec: 100 };
+    duration: 16, hasAudio: true };
+  seedPeaks('music', peaks);
   const image = (id: string): Media => ({ id, name: id, kind: 'image', url: '', width: 1920, height: 1080,
-    duration: 0, thumb: '', hasAudio: false });
+    duration: 0, hasAudio: false });
   const song = { mediaId: 'music', a: 0, b: 16 };
   setTrackFixture({ media: [songMedia, image('a'), image('b')], clips: [], audios: [], effects: [],
     tracks: { video: [{}], fx: [{}], audio: [{}] } });

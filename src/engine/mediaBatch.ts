@@ -1,3 +1,4 @@
+import { thumbOf } from './mediaCache';
 import { fitStart } from './overlap';
 import { stillDur } from '../prefs';
 import { keyOf, mediaUsable, spansOf, useStore, type Media, type TrackKind } from '../store';
@@ -29,7 +30,7 @@ export function planMediaBatch(ids: string[], at: number, target?: { kind: Track
     const duration = m.kind === 'image' ? stillDur() : m.duration;
     const lane = `${kind}:${track}`;
     const start = fitStart(spans, lane, Math.max(0, cursor), duration);
-    plan.push({ id, kind, track, start, duration, label: m.name, thumb: kind === 'video' ? m.thumb : undefined });
+    plan.push({ id, kind, track, start, duration, label: m.name, thumb: kind === 'video' ? thumbOf(m) : undefined });
     spans.push({ lane, start, duration });
     cursor = start + duration;
   }

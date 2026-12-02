@@ -1,4 +1,5 @@
 /** 音樂素材的 Beat This! 結果：記憶體與 IndexedDB 共用。 */
+import { peaksOf } from './mediaCache';
 import { create } from 'zustand';
 import type { Media } from '../store';
 import { getAudioBuffer } from './audio';
@@ -78,7 +79,7 @@ async function mono22050(buf: AudioBuffer) {
   return resampleMono(buf, 22050);
 }
 export function requestBeats(m: Media): Promise<void> {
-  if (!usePrefs.getState().aiBeats || m.kind !== 'audio' || !m.peaks || m.missing) return Promise.resolve();
+  if (!usePrefs.getState().aiBeats || m.kind !== 'audio' || !peaksOf(m) || m.missing) return Promise.resolve();
   if (beatResult(m.id)) return Promise.resolve();
   const previous = jobs.get(m.id); if (previous) return previous;
   const p = (async () => {

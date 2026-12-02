@@ -1,3 +1,4 @@
+import { thumbOf, peaksOf, peaksPerSecOf, useMediaCache } from '../../engine/mediaCache';
 import { useSession } from '../../sessionStore';
 import React, { useEffect, useRef, useState } from 'react';
 import { listenPointerDrag } from '../pointerDrag';
@@ -43,6 +44,8 @@ const colors: Record<string, string> = {
 type Pt = { clientX: number; clientY: number; altKey: boolean };
 
 export function BoardRows(p: RowProps) {
+  useMediaCache((s) => s.entries);
+  useMediaCache((s) => s.urls);
   const { data, board, plan, view, width, selection } = p;
   const locked = (id: string) => rowLocked(board, id);
   const dropShot = useDrag((s) => s.drag?.target?.kind === 'aeShot' ? s.drag.target.b0 : null);
@@ -307,9 +310,9 @@ export function BoardRows(p: RowProps) {
           { label: $t('在素材分頁顯示'), action: () => revealMedia(data.song.mediaId) },
         ]);
       }}>
-      {source && peaks?.peaks && peaks.peaksPerSec && Array.from({ length: Math.ceil(span * 4) }, (_, i) => {
+      {source && peaksOf(peaks) && Array.from({ length: Math.ceil(span * 4) }, (_, i) => {
         const b = view[0] + i / 4, t = data.song.a + beatSeconds(source, b);
-        const v = peaks.peaks![Math.floor(t * peaks.peaksPerSec!)] ?? 0;
+        const v = peaksOf(peaks)![Math.floor(t * peaksPerSecOf(peaks))] ?? 0;
         return <i key={i} style={{ left: x(b), height: `${Math.max(2, Math.min(100, v * 100))}%` }} />;
       })}
       <div className="aeb-sections">
@@ -454,7 +457,7 @@ export function BoardRows(p: RowProps) {
           }}>
           {shot.b0 > 0 && <span className="aeb-edge" onPointerDown={(e) => cutDown(e, shot.b0)} />}
           {/* 主體跳出用的影片那一格不在素材清單裡：用這一版裡那個片段的素材縮圖 */}
-          {(item?.thumb ?? media.find((m) => m.id === clip?.mediaId)?.thumb) && <img src={item?.thumb ?? media.find((m) => m.id === clip?.mediaId)?.thumb} alt="" />}
+          {thumbOf(item ?? media.find((m) => m.id === clip?.mediaId)) && <img src={thumbOf(item ?? media.find((m) => m.id === clip?.mediaId))} alt="" />}
           {clip && (() => { const m = media.find((v) => v.id === clip.mediaId);
             return m ? <ClipBars clip={clip} media={m} width={x(shot.b1) - x(shot.b0)} /> : null; })()}
           <span className="aeb-shot-title">{item?.name ?? media.find((m) => m.id === clip?.mediaId)?.name}</span>
@@ -470,7 +473,7 @@ export function BoardRows(p: RowProps) {
           onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, [
             { label: $t('在自動剪輯清單顯示'), action: () => revealInAutoEdit(clip) },
             { label: $t('解鎖'), action: () => take && toggleTakeLock(take.id, [clip.id]) }]); }}>
-          {m?.thumb && <img src={m.thumb} alt="" />}
+          {thumbOf(m) && <img src={thumbOf(m)} alt="" />}
           {m && <ClipBars clip={clip} media={m} width={x(b1) - x(b0)} />}
           <span className="aeb-shot-name"><LockIco onUnlock={() => take && toggleTakeLock(take.id, [clip.id])} /></span>
         </div>;
@@ -496,7 +499,7 @@ export function BoardRows(p: RowProps) {
     }}>
       {plan.pops.filter((v) => visible(v.b0, v.b1)).map((pop, i) => {
         const d = blockDrag?.key === `pop:${pop.b0}` ? blockDrag : null;
-        const thumb = (id?: string) => id ? media.find((m) => m.id === id)?.thumb : undefined;
+        const thumb = (id?: string) => id ? thumbOf(media.find((m) => m.id === id)) : undefined;
         const look = dragLook(`pop:${pop.b0}`, 'pop:', d?.b0 ?? pop.b0, d?.b1 ?? pop.b1);
         return <div key={pop.b0} className={`aeb-block pop ${board.pops ? 'pin' : ''} ${look.cls} ${selection?.kind === 'pop' && selection.beats[0] === pop.b0 ? 'on' : ''}`}
           style={{ ...box(d?.b0 ?? pop.b0, d?.b1 ?? pop.b1), ...look.style }} data-narrow={narrow(d?.b0 ?? pop.b0, d?.b1 ?? pop.b1) || undefined}

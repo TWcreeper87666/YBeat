@@ -12,7 +12,7 @@ import { BUILTIN_MODULES } from '../src/modules/builtin';
 import { categoryOf } from '../src/modules/categories';
 
 const grid = [0, .5, 1, 1.5, 2, 2.5, 3];
-const media = { id: 'v', name: 'v', kind: 'video' as const, url: '', thumb: '', width: 20, height: 20, duration: 10, hasAudio: false };
+const media = { id: 'v', name: 'v', kind: 'video' as const, url: '', width: 20, height: 20, duration: 10, hasAudio: false };
 const modules = new Map(BUILTIN_MODULES.map((m) => [m.id, m]));
 const thumbnails = new Set<string>();
 for (const variant of SPEED_VARIANTS) {
