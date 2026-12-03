@@ -218,7 +218,7 @@ export function AutoEditPanel() {
           )}
 
           {tab === 'style' && (
-            <div className="ae-card">
+            <div className="ae-card ae-style-management">
               <div className="ae-card-head">
                 <span>{$t('風格')}</span>
                 <span className="ae-head-actions">

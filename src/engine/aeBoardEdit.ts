@@ -165,7 +165,7 @@ export function stablePlan(old: EditPlan, plan: EditPlan, ob: AeBoard, nb: AeBoa
     // 分段改了：鏡頭照舊，轉場照分段的新設定
     return reroll.tr || zones ? { ...o, transition: s.transition } : o;
   });
-  const sameCuts = ob.cuts.length === nb.cuts.length && ob.cuts.every((c, i) => Math.abs(c.b - nb.cuts[i].b) < 1e-6);
+  const sameCuts = (ob.cuts ?? []).length === nb.cuts.length && (ob.cuts ?? []).every((c, i) => Math.abs(c.b - nb.cuts[i].b) < 1e-6);
   const pops = !zones && sameCuts && !reroll.cuts && ob.pops === nb.pops ? old.pops : plan.pops;
   const overlays = !zones && sameCuts && !reroll.fx && ob.overlays === nb.overlays && pops === old.pops ? old.overlays : plan.overlays;
   return { ...plan, shots, pops, overlays };
@@ -308,7 +308,7 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
     const flags: BoardReroll = { cuts: (all || reroll.cuts) && !keepCuts, shots: (all || reroll.shots) && !locks.has('shots'),
       tr: (all || reroll.tr) && !locks.has('tr'), fx: all || reroll.fx };
     const base = all ? { ...next,
-      cuts: keepCuts ? next.cuts : next.cuts.map(({ b }) => ({ b })),
+      cuts: keepCuts ? next.cuts ?? [] : (next.cuts ?? []).map(({ b }) => ({ b })),
       shots: locks.has('shots') ? next.shots : [],
       pops: locks.has('pops') ? next.pops : undefined,
       overlays: next.overlays?.filter((o) => locks.has(o.rule)),
@@ -336,7 +336,7 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
       };
       if (locks.size) result.plan = preserveOverlayLanes(old, result.plan, useAutoEdit.getState().rules, [...locks]);
       if (preserveTransitions) result.plan = keepSplitTransitions(old, result.plan, preserveTransitions);
-      if (keepCuts) result.board.cuts = cur.board.cuts;
+      if (keepCuts) result.board.cuts = cur.board.cuts ?? result.board.cuts;
       if (locks.has('shots')) result.board.shots = cur.board.shots;
       if (locks.has('tr')) { result.board.trSpans = cur.board.trSpans; result.board.tr = cur.board.tr; }
       if (locks.has('speed')) result.board.speeds = cur.board.speeds;

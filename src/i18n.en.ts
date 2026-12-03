@@ -1,5 +1,11 @@
 /** 英文對照：key = 介面原文（中文） */
 export const EN: Record<string, string> = {
+  '符合畫面': 'Fit view',
+  '前奏': 'Intro',
+  '變化': 'Variation',
+  '在播放頭切開': 'Split at playhead',
+  '跟下一段合併': 'Merge with next',
+  '加到所有分段': 'Add to all sections',
   '對焦': 'Focus',
   '跟拍': 'Beat sync',
   '對齊節拍': 'Align beats',

@@ -46,7 +46,21 @@ export function upgradeLocalProject<T>(saved: T): { project: T; changed: boolean
   const upgradeSong = (value: unknown) => {
     if (!value || typeof value !== 'object') return;
     const song = value as Record<string, unknown>;
-    if (song.blockVersion === 1) return;
+    if (song.blockVersion === 1) {
+      const board = song.board as Record<string, unknown> | undefined;
+      if (board && typeof board === 'object') for (const key of ['seeds', 'cuts', 'pops', 'overlays', 'trSpans', 'tr', 'speeds']) {
+        if (key in board) { delete board[key]; changed = true; }
+      }
+      if (Array.isArray(song.zones)) for (const zone of song.zones) {
+        if (!zone || typeof zone !== 'object') continue;
+        const z = zone as Record<string, unknown>;
+        for (const key of ['trRate', 'fxRate', 'rules', 'beatsPerShot', 'noPop', 'noSpeed']) {
+          if (key in z) { delete z[key]; changed = true; }
+        }
+        if (Array.isArray(z.tr) || z.tr === null) { delete z.tr; changed = true; }
+      }
+      return;
+    }
     if ('zones' in song || 'board' in song || 'plan' in song) {
       delete song.zones;
       delete song.board;

@@ -907,8 +907,8 @@ export function lockedFor(prep: Prep): PlanOptions['locked'] | undefined {
 const nextSeed = () => (Math.random() * 2 ** 31) >>> 0;
 export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean; shots?: boolean; tr?: boolean; fx?: boolean; all?: boolean } = {}, replaceLast = !!board): { plan: EditPlan; board: AeBoard } {
   const valid = board?.n === prep.n ? board : undefined;
-  const seeds = { cuts: valid?.seeds.cuts ?? nextSeed(), shots: valid?.seeds.shots ?? nextSeed(),
-    tr: valid?.seeds.tr ?? nextSeed(), fx: valid?.seeds.fx ?? nextSeed() };
+  const seeds = { cuts: valid?.seeds?.cuts ?? nextSeed(), shots: valid?.seeds?.shots ?? nextSeed(),
+    tr: valid?.seeds?.tr ?? nextSeed(), fx: valid?.seeds?.fx ?? nextSeed() };
   for (const key of ['cuts', 'shots', 'tr', 'fx'] as const) if (reroll[key] || reroll.all) seeds[key] = nextSeed();
   const pins = reroll.all ? undefined : valid;
   const locked = replaceLast ? lockedFor(prep) : undefined;
@@ -922,8 +922,8 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
   if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
   const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
-    pins ? { cuts: pins.cuts, keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans, tr: pins.tr, speeds: pins.speeds } : undefined, seeds);
-  const pinnedCuts = pins?.cuts.filter((c) => c.pin) ?? [];
+    pins ? { cuts: pins.cuts ?? [], keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans, tr: pins.tr, speeds: pins.speeds } : undefined, seeds);
+  const pinnedCuts = pins?.cuts?.filter((c) => c.pin) ?? [];
   // 切點 = 每個鏡頭的開頭 + 鎖住的範圍的邊界（鎖住的片段不在 plan 裡，下次重抽才不會把那裡的切點弄丟）
   const bounds = [...plan.shots.map((shot) => shot.b0), ...(locked?.shots.flat() ?? [])]
     .filter((b) => b > 1e-6 && b < prep.n - 1e-6).sort((a, b) => a - b)

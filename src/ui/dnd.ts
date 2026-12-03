@@ -26,7 +26,7 @@ import { editBoard, useAeBoardEdit } from '../engine/aeBoardEdit';
 import { replaceBoardShot } from './aeboard/trackLayout';
 import { beatSeconds } from './aeboard/beatView';
 import { songSource } from '../engine/autoEditApply';
-import { currentZones, editZones } from '../engine/autoEditApply';
+import { currentZones, editZones, zoneBeat } from '../engine/autoEditApply';
 import { editZoneCells } from '../engine/aeBoardEdit';
 import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
 import { useAutoEdit } from '../engine/autoEditSettings';
@@ -95,9 +95,18 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const aeRow = els.find((e) => e.classList.contains('aeb-row-label') && e.dataset.aeRow);
   if (aeCell || aeRow) {
     const row = (aeCell ?? aeRow)!.dataset.aeRow!;
-    if (aeCell && row === 'joints' && payload.kind === 'anim') return { kind: 'aeJoint', zoneId: aeCell.dataset.aeZone! };
+    if (aeCell && row === 'joints' && (payload.kind === 'anim' || payload.kind === 'module' && payload.moduleKind === 'remap')) return { kind: 'aeJoint', zoneId: aeCell.dataset.aeZone! };
+    if (aeCell && row === 'auto' && payload.kind === 'anim') {
+      const zones = currentZones().list, index = zones.findIndex((z) => z.id === aeCell.dataset.aeZone);
+      const jointId = index > 0 ? aeCell.dataset.aeZone : zones[index + 1]?.id;
+      if (jointId) return { kind: 'aeJoint', zoneId: jointId };
+    }
+    if (aeCell && payload.kind === 'module' && row === 'auto') {
+      const dest = payload.moduleKind === 'transition' ? 'tr' : payload.moduleKind === 'remap' ? 'speed' : payload.moduleKind === 'effect' ? 'fx' : null;
+      if (dest) return { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row: dest };
+    }
     if (payload.kind === 'module' && (payload.moduleKind === 'transition' && row === 'tr' ||
-      payload.moduleKind === 'effect' && row.startsWith('fx:') || payload.moduleKind === 'remap' && row === 'speed'))
+      payload.moduleKind === 'effect' && (row === 'fx' || row.startsWith('fx:')) || payload.moduleKind === 'remap' && row === 'speed'))
       return aeCell ? { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row } : { kind: 'aeRow', row };
   }
   const clipEl = els.find((e) => e.dataset.key?.startsWith('clip:'));
@@ -377,12 +386,14 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     const row = target.kind === 'aeJoint' ? 'joints' : target.row;
     const ids = target.kind === 'aeRow' ? new Set(zones.map((z) => z.id)) : new Set([target.zoneId]);
     if (target.kind === 'aeJoint') {
-      if (payload.kind !== 'anim' || !POP_ORDER.includes(payload.id as typeof POP_ORDER[number])) return;
+      if (payload.kind !== 'anim' && !(payload.kind === 'module' && payload.moduleKind === 'remap')) return;
+      if (payload.kind === 'anim' && !POP_ORDER.includes(payload.id as typeof POP_ORDER[number])) return;
       const st = useAutoEdit.getState(), song = st.song;
       if (!song) return;
       const prior = song.joints?.[target.zoneId] ?? { on: true, pop: {}, speed: {}, seed: Math.random() * 0x100000000 >>> 0 };
       await editZoneCells(() => st.set({ song: { ...song, joints: { ...song.joints,
-        [target.zoneId]: { ...prior, on: true, pop: { ...prior.pop, [payload.id]: 1 } } } } }), row);
+        [target.zoneId]: payload.kind === 'anim' ? { ...prior, on: true, pop: { ...prior.pop, [payload.id]: 1 } }
+          : { ...prior, on: true, speed: { ...prior.speed, hitRamp: 1 } } } } }), row);
       return;
     }
     if (payload.kind !== 'module') return;
@@ -391,7 +402,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
       if (row === 'tr') return { ...z, tr: { ...block.tr, w: { ...block.tr.w, [payload.id]: 1 } } };
       if (row === 'speed') return { ...z, speed: { ...block.speed, w: { ...block.speed.w, beatPulse: 1 } } };
-      return { ...z, fx: [...block.fx.filter((r) => r.moduleId !== row.slice(3)), { moduleId: payload.id, when: 'beat', chance: 1 }] };
+      return { ...z, fx: [...block.fx.filter((r) => r.moduleId !== payload.id), { moduleId: payload.id, when: 'beat', chance: 1 }] };
     })), row);
     return;
   }
@@ -406,9 +417,12 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
   if (target.kind === 'aeShot') {
     if (payload.kind !== 'media') return;
     const { prep, board, plan } = useAeBoardEdit.getState();
+    const source = prep && songSource(s, prep.song);
+    const shotZone = currentZones().list.find((z) => source && prep && target.b0 >= zoneBeat(z.t0, source.beats, prep.song.b) &&
+      target.b0 < zoneBeat(z.t1, source.beats, prep.song.b));
+    if (shotZone && blockLocked(shotZone, 'shots', board?.locks)) return;
     const item = prep?.media.find((m) => m.id === target.mediaId && (m.id === payload.id || m.srcId === payload.id));
     const shot = plan?.shots.find((v) => v.b0 === target.b0);
-    const source = prep && songSource(s, prep.song);
     if (board && item && shot && source) {
       const next = replaceBoardShot(board, shot.b0, item, beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0));
       if (next) await editBoard(next);

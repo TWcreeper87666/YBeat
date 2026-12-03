@@ -24,3 +24,10 @@ const upgraded = upgradeLocalProject(saved);
 ok(upgraded.changed && upgraded.project.autoEdit.song.blockVersion === 1 && !('board' in upgraded.project.autoEdit.song) &&
   upgraded.project.autoEdit.takes[0].clips[0].id === 'rendered', 'local upgrade drops legacy plans but preserves rendered take');
 ok(!upgradeLocalProject(upgraded.project).changed, 'local upgrade runs only once');
+const blockSaved = { autoEdit: { song: { blockVersion: 1, mediaId: 'song', a: 0, b: 8,
+  zones: [{ ...zone, trRate: .5, fxRate: .7, rules: [], beatsPerShot: 4, noPop: true, noSpeed: true }],
+  board: { n: 8, shots: [], seeds: {}, cuts: [], pops: [], overlays: [], trSpans: [], tr: [], speeds: [] } } } };
+const cleaned = upgradeLocalProject(blockSaved);
+ok(cleaned.changed && Object.keys(cleaned.project.autoEdit.song.board).sort().join(',') === 'n,shots' &&
+  !('trRate' in cleaned.project.autoEdit.song.zones[0]) && !!cleaned.project.autoEdit.song.zones[0].cuts,
+  'local upgrade removes obsolete board and zone fields');
