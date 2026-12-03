@@ -600,27 +600,21 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
   for (const z of zones ?? []) {
     const b0 = zoneBeat(z.t0, beats, end), b1 = zoneBeat(z.t1, beats, end);
     if (b1 - b0 < 0.25) continue;
-    const blocks = z.cuts && z.speed && z.fx && z.seeds ? filledZone(z, zoneTemplate(st)) : null;
+    const blocks = filledZone(z, zoneTemplate(st));
     out.push({
-      b0, b1,
-      manual: !z.id.startsWith('auto:'),
-      ...(blocks ? { cuts: blocks.cuts, speedBlock: blocks.speed, seed: blocks.seeds } : {}),
-      ...(blocks ? { transitions: transitionOpts(st, s, Object.keys(blocks.tr.w).filter((id) => id !== '*' && blocks.tr.w[id] > 0)).map((t) => ({ ...t, weight: blocks.tr.w[t.id] })), transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats }
-        : z.tr !== undefined ? { transitions: z.tr === null ? null : Array.isArray(z.tr) ? transitionOpts(st, s, z.tr) : undefined } : {}),
-      ...(!blocks && z.trRate !== undefined ? { transitionRate: z.trRate } : {}),
-      ...(z.fxRate !== undefined ? { fxRate: z.fxRate } : {}),
-      ...(z.beatsPerShot ? { beatsPerShot: z.beatsPerShot } : {}),
-      ...(z.noPop ? { noPop: true as const } : {}),
-      ...(z.noSpeed ? { noSpeed: true as const } : {}),
+      b0, b1, manual: !z.id.startsWith('auto:'),
+      cuts: blocks.cuts, speedBlock: blocks.speed, seed: blocks.seeds,
+      transitions: transitionOpts(st, s, Object.keys(blocks.tr.w).filter((id) => id !== '*' && blocks.tr.w[id] > 0)).map((t) => ({ ...t, weight: blocks.tr.w[t.id] })),
+      transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats,
     });
-    const localRules = blocks?.fx.map((r) => ({ ...(st.rules.find((base) => base.moduleId === r.moduleId) ?? {}),
+    const localRules = blocks.fx.map((r) => ({ ...(st.rules.find((base) => base.moduleId === r.moduleId) ?? {}),
       id: r.moduleId, moduleId: r.moduleId, on: true, when: r.when, every: r.every,
-      chance: r.chance, levels: [0, 1, 2] as (0 | 1 | 2)[] })) ?? z.rules ?? [];
+      chance: r.chance, levels: [0, 1, 2] as (0 | 1 | 2)[] })) ;
     for (const r of localRules) {
       const o = ruleOpt(r, st, s);
       if (!o) continue;
       if (!lanes.includes(r.moduleId)) lanes.push(r.moduleId);
-      rules.push({ ...o, id: `${z.id}:${r.id}`, span: [b0, b1], lane: lane0 + lanes.indexOf(r.moduleId), seed: blocks?.seeds.fx });
+      rules.push({ ...o, id: `${z.id}:${r.id}`, span: [b0, b1], lane: lane0 + lanes.indexOf(r.moduleId), seed: blocks.seeds.fx });
     }
   }
   return { zones: out, rules };
@@ -907,10 +901,8 @@ export function lockedFor(prep: Prep): PlanOptions['locked'] | undefined {
 const nextSeed = () => (Math.random() * 2 ** 31) >>> 0;
 export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean; shots?: boolean; tr?: boolean; fx?: boolean; all?: boolean } = {}, replaceLast = !!board): { plan: EditPlan; board: AeBoard } {
   const valid = board?.n === prep.n ? board : undefined;
-  const seeds = { cuts: valid?.seeds?.cuts ?? nextSeed(), shots: valid?.seeds?.shots ?? nextSeed(),
-    tr: valid?.seeds?.tr ?? nextSeed(), fx: valid?.seeds?.fx ?? nextSeed() };
-  for (const key of ['cuts', 'shots', 'tr', 'fx'] as const) if (reroll[key] || reroll.all) seeds[key] = nextSeed();
-  const pins = reroll.all ? undefined : valid;
+  const seeds = { cuts: nextSeed(), shots: nextSeed(), tr: nextSeed(), fx: nextSeed() };
+  const pins = reroll.all || reroll.shots ? undefined : valid;
   const locked = replaceLast ? lockedFor(prep) : undefined;
   const src = songSource(useStore.getState(), prep.song);
   if (!src) throw new Error('Music source is unavailable');
@@ -922,20 +914,9 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
   if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
   const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
-    pins ? { cuts: pins.cuts ?? [], keepCuts: !reroll.cuts, shots: pins.shots, pops: pins.pops, overlays: pins.overlays, trSpans: pins.trSpans, tr: pins.tr, speeds: pins.speeds } : undefined, seeds);
-  const pinnedCuts = pins?.cuts?.filter((c) => c.pin) ?? [];
-  // 切點 = 每個鏡頭的開頭 + 鎖住的範圍的邊界（鎖住的片段不在 plan 裡，下次重抽才不會把那裡的切點弄丟）
-  const bounds = [...plan.shots.map((shot) => shot.b0), ...(locked?.shots.flat() ?? [])]
-    .filter((b) => b > 1e-6 && b < prep.n - 1e-6).sort((a, b) => a - b)
-    .filter((b, i, l) => !i || b - l[i - 1] > 1e-6);
-  const next: AeBoard = { n: prep.n, seeds, ...(valid?.locks?.length ? { locks: valid.locks } : {}), cuts: bounds.map((b) =>
-    ({ b, ...(pinnedCuts.some((c) => Math.abs(c.b - b) < 1e-6) ? { pin: true as const } : {}) })),
-    shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
-      plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [],
-    ...(pins?.pops ? { pops: pins.pops } : {}), ...(pins?.overlays?.length ? { overlays: pins.overlays } : {}),
-    ...(pins?.trSpans?.length ? { trSpans: pins.trSpans } : {}),
-    ...(pins?.tr?.length ? { tr: pins.tr.filter((t) => bounds.some((b) => Math.abs(b - t.b) < 1e-6)) } : {}),
-    ...(pins?.speeds?.length ? { speeds: pins.speeds.filter((t) => plan.shots.some((s) => Math.abs(s.b0 - t.b0) < 1e-6)) } : {}) };
+    pins ? { shots: pins.shots } : undefined, seeds);
+  const next: AeBoard = { n: prep.n, shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
+    plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [], ...(valid?.locks?.length ? { locks: valid.locks } : {}) };
   return { plan, board: next };
 }
 

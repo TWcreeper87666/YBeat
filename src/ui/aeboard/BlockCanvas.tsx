@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Dices, Lock, MoreHorizontal, Unlock } from 'lucide-react';
 import { $t, displayName } from '../../i18n';
 import { useStore, uid } from '../../store';
 import { useSession } from '../../sessionStore';
 import { useAutoEdit, saveZoneStyle, type AeZone } from '../../engine/autoEditSettings';
 import { currentZones, editZones, songSource, zoneBeat, zoneTime } from '../../engine/autoEditApply';
-import { applyTemplate, blockLocked, defaultJoint, filledZone, rerollZone, zoneSeeds, zoneTemplate, type BlockRow } from '../../engine/aeBlocks';
+import { applyTemplate, blockLocked, defaultJoint, deleteZone, filledZone, mergeZone, rerollZone, splitZone, zoneTemplate, type BlockRow } from '../../engine/aeBlocks';
 import { editBoard, editZoneCells, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { pickBoardShot } from '../../engine/aeSwap';
 import { pinBoardShot } from './trackLayout';
@@ -22,11 +22,24 @@ import { SPEED_NAMES, SPEED_VARIANTS } from '../../engine/speedRamp';
 import { animName } from '../PopPicker';
 import { revealMedia } from '../Dock';
 
-const CARD = 360, JOINT = 116, GAP = 30, STEP = CARD + JOINT + GAP * 2;
+const CARD = 360, JOINT = 220, GAP = 30, STEP = CARD + JOINT + GAP * 2;
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const num = (value: number, commit: (v: number) => void, max = 100) =>
   <CommitNumber variant="text" value={Math.round(value)} min={0} max={max} step={1} decimals={0} suffix="%" onCommit={commit} />;
+
+function CommitRange({ value, commit, label }: { value: number; commit: (v: number) => void; label: string }) {
+  const [preview, setPreview] = useState(value);
+  const draft = useRef(value);
+  const committed = useRef(value);
+  useEffect(() => { setPreview(value); draft.current = value; committed.current = value; }, [value]);
+  const finish = () => { if (Math.abs(draft.current - committed.current) > 1e-6) {
+    committed.current = draft.current; commit(draft.current);
+  } };
+  return <input aria-label={label} type="range" min="0" max="100" step="1" value={preview}
+    onChange={(e) => { draft.current = +e.target.value; setPreview(draft.current); }}
+    onPointerUp={finish} onKeyUp={finish} onBlur={finish} />;
+}
 
 function WeightRows({ values, names, change, remove }: { values: Record<string, number>; names: (id: string) => string;
   change: (id: string, value: number) => void; remove: (id: string) => void }) {
@@ -45,7 +58,7 @@ function WeightRows({ values, names, change, remove }: { values: Record<string, 
           : { ...z, speed: { ...block.speed, w: { ...block.speed.w, [id]: v } } };
       })), 'all') }]); }}>
       <span title={names(id)}>{names(id)}</span>
-      <input aria-label={names(id)} type="range" min="0" max="100" step="1" value={total ? v / total * 100 : 0} onChange={(e) => setPercent(id, +e.target.value)} />
+      <CommitRange label={names(id)} value={total ? v / total * 100 : 0} commit={(n) => setPercent(id, n)} />
       <CommitNumber variant="text" value={Math.round(total ? v / total * 100 : 0)} min={0} max={100} step={1} decimals={0} suffix="%" onCommit={(n) => setPercent(id, n)} />
       <button title={$t('刪除')} onClick={() => remove(id)}>×</button>
     </div>)}</div>;
@@ -100,13 +113,10 @@ function ZoneCard({ zone, index, active, head, takeStart, seek }: { zone: AeZone
     const t = zoneTime(head, source.beats, view.song.b);
     if (t <= zone.t0 + .1 || t >= zone.t1 - .1) return;
     const id = uid();
-    void editZoneCells(() => editZones((list) => list.flatMap((z) => z.id === zone.id ?
-      [{ ...z, t1: t }, { ...z, id, t0: t, seeds: zoneSeeds() }] : [z])), 'cuts');
+    void editZoneCells(() => editZones((list) => splitZone(list, zone.id, t, id)), 'cuts');
   };
-  const merge = () => { const next = currentZones().list[index + 1]; if (next) void editZoneCells(() => editZones((list) =>
-    list.filter((z) => z.id !== next.id).map((z) => z.id === zone.id ? { ...z, t1: next.t1 } : z)), 'cuts'); };
-  const remove = () => { if (index === 0) return; const prev = currentZones().list[index - 1];
-    void editZoneCells(() => editZones((list) => list.filter((z) => z.id !== zone.id).map((z) => z.id === prev.id ? { ...z, t1: zone.t1 } : z)), 'cuts'); };
+  const merge = () => void editZoneCells(() => editZones((list) => mergeZone(list, zone.id)), 'cuts');
+  const remove = () => { if (index > 0) void editZoneCells(() => editZones((list) => deleteZone(list, zone.id)), 'cuts'); };
   return <article className={`aeb-canvas-card ${active ? 'playing' : ''} ${selected ? 'selected' : ''} ${locked('all') ? 'locked' : ''}`}
     data-ae-zone={zone.id} data-ae-row="auto" style={{ left: index * STEP, width: CARD }}>
     <header className="aeb-canvas-card-title" onClick={() => select({ kind: 'column', zoneId: zone.id })}>
@@ -151,22 +161,44 @@ function ZoneCard({ zone, index, active, head, takeStart, seek }: { zone: AeZone
   </article>;
 }
 
+function JointWeights({ values, name, change, disabled }: { values: Record<string, number>; name: (id: string) => string;
+  change: (next: Record<string, number>) => void; disabled: boolean }) {
+  const total = Object.values(values).reduce((sum, v) => sum + Math.max(0, v), 0);
+  const setPercent = (id: string, percent: number) => {
+    const other = total - (values[id] ?? 0), fraction = Math.max(0, Math.min(1, percent / 100));
+    change({ ...values, [id]: other ? Math.min(100, other * fraction / Math.max(.001, 1 - fraction)) : fraction * 10 });
+  };
+  return <div className="aeb-canvas-weights">{Object.entries(values).filter(([, v]) => v > 0).map(([id, v]) =>
+    <div className="aeb-canvas-weight" key={id}>
+      <span title={name(id)}>{name(id)}</span>
+      <CommitRange label={name(id)} value={total ? v / total * 100 : 0} commit={(n) => !disabled && setPercent(id, n)} />
+      <CommitNumber variant="text" value={Math.round(total ? v / total * 100 : 0)} min={0} max={100} step={1} decimals={0} suffix="%"
+        onCommit={(n) => !disabled && setPercent(id, n)} />
+      <button title={$t('移除')} disabled={disabled} onClick={() => { const next = { ...values }; delete next[id]; change(next); }}>×</button>
+    </div>)}</div>;
+}
+
 function JointCard({ zone, index }: { zone: AeZone; index: number }) {
   const st = useAutoEdit();
+  const select = useAeBoardEdit((s) => s.select);
   const joint = st.song?.joints?.[zone.id] ?? defaultJoint(st.popVariants);
-  const change = (next: typeof joint) => { const song = useAutoEdit.getState().song; if (song && !joint.locked) void editZoneCells(() =>
+  const change = (next: typeof joint) => { const song = useAutoEdit.getState().song;
+    if (song && !joint.locked && !blockLocked(zone, 'joints', useAeBoardEdit.getState().board?.locks)) void editZoneCells(() =>
     useAutoEdit.getState().set({ song: { ...song, joints: { ...song.joints, [zone.id]: next } } }), 'joints'); };
   const lock = () => { const song = useAutoEdit.getState().song; if (song) void editZoneCells(() =>
     useAutoEdit.getState().set({ song: { ...song, joints: { ...song.joints, [zone.id]: { ...joint, locked: joint.locked ? undefined : true } } } }), 'joints'); };
-  return <article className={`aeb-canvas-joint ${joint.locked ? 'locked' : ''}`} data-ae-zone={zone.id} data-ae-row="joints"
+  return <article className={'aeb-canvas-joint ' + (joint.locked ? 'locked' : '')} data-ae-zone={zone.id} data-ae-row="joints"
+    onClick={() => select({ kind: 'joint', zoneId: zone.id })}
     style={{ left: index * STEP - JOINT - GAP, width: JOINT }}>
-    <header>◆ {$t('交界')}<button title={$t(joint.locked ? '解鎖' : '鎖住')} onClick={lock}>{joint.locked ? <Lock size={12} /> : <Unlock size={12} />}</button>
-      <button title={$t('重抽')} disabled={joint.locked} onClick={() => change({ ...joint, seed: Math.random() * 0x100000000 >>> 0 })}><Dices size={12} /></button></header>
+    <header>{$t('邊界')}<span className="spacer" /><button title={$t(joint.locked ? '解鎖' : '鎖定')} onClick={lock}>{joint.locked ? <Lock size={12} /> : <Unlock size={12} />}</button>
+      <button title={$t('重骰')} disabled={joint.locked} onClick={() => change({ ...joint, seed: Math.random() * 0x100000000 >>> 0 })}><Dices size={12} /></button></header>
     <Switch v={joint.on} on={(on) => change({ ...joint, on })} />
-    {Object.entries(joint.pop).filter(([, v]) => v > 0).map(([id, v]) => <div key={id}>{animName(id as Parameters<typeof animName>[0])}
-      <input type="range" min="0" max="10" step=".1" value={v} onChange={(e) => change({ ...joint, pop: { ...joint.pop, [id]: +e.target.value } })} /></div>)}
-    {Object.entries(joint.speed).filter(([, v]) => v > 0).map(([id, v]) => <div key={id}>{$t(SPEED_NAMES[id as keyof typeof SPEED_NAMES] ?? id)}
-      <input type="range" min="0" max="10" step=".1" value={v} onChange={(e) => change({ ...joint, speed: { ...joint.speed, [id]: +e.target.value } })} /></div>)}
+    <strong>{$t('跳出動畫')}</strong>
+    <JointWeights values={joint.pop} name={(id) => animName(id as Parameters<typeof animName>[0])} disabled={!!joint.locked}
+      change={(pop) => change({ ...joint, pop: pop as typeof joint.pop })} />
+    <strong>{$t('邊界變速')}</strong>
+    <JointWeights values={joint.speed} name={(id) => $t(SPEED_NAMES[id as keyof typeof SPEED_NAMES] ?? id)} disabled={!!joint.locked}
+      change={(speed) => change({ ...joint, speed: speed as typeof joint.speed })} />
   </article>;
 }
 
@@ -190,7 +222,18 @@ export function BlockCanvas({ head, takeStart, seek }: { head: number; takeStart
   const peaks = peaksOf(media), rate = peaksPerSecOf(media);
   const active = zones.findIndex((z) => source && head >= zoneBeat(z.t0, source.beats, view!.song.b) && head < zoneBeat(z.t1, source.beats, view!.song.b));
   return <div className="aeb-canvas-shell">
-    <div className="aeb-song-strip ae-song-drop" aria-label={$t('音樂')}>
+    <div className="aeb-song-strip ae-song-drop" aria-label={$t('音樂')} onClick={(e) => {
+      if (!view || !source) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      const t = view.song.a + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (view.song.b - view.song.a);
+      const i = zones.findIndex((z) => t >= z.t0 && t < z.t1);
+      moveTo(i < 0 ? zones.length - 1 : i);
+      seek(zoneBeat(t, source.beats, view.song.b));
+    }}>
+      <div className="aeb-song-energy">{view?.music && Array.from({ length: 100 }, (_, i) => {
+        const at = Math.floor(i / 100 * view.n);
+        return <i key={i} style={{ height: `${Math.max(2, Math.min(100, (view.music?.energy[at] ?? 0) * 100))}%` }} />;
+      })}</div>
       <div className="aeb-song-wave">{peaks && Array.from({ length: 100 }, (_, i) => { const t = view!.song.a + i / 100 * (view!.song.b - view!.song.a);
         return <i key={i} style={{ height: `${Math.max(5, Math.min(100, (peaks[Math.floor(t * rate)] ?? 0) * 100))}%` }} />; })}</div>
       <div className="aeb-song-sections">{zones.map((z, i) => {
@@ -200,7 +243,7 @@ export function BlockCanvas({ head, takeStart, seek }: { head: number; takeStart
         const level = energy.length ? energy.reduce((a, b) => a + b, 0) / energy.length : .4;
         return <button key={z.id} className={i === active ? 'playing' : ''}
           style={{ flex: Math.max(.01, z.t1 - z.t0), backgroundColor: `hsl(${section?.kind === 'drop' ? 13 : section?.kind === 'intro' ? 210 : 265} 45% ${20 + level * 30}%)` }}
-          onClick={() => { moveTo(i); seek(beat); }}>{String.fromCharCode(65 + i)} {clock(z.t0)}</button>;
+          >{String.fromCharCode(65 + i)} {clock(z.t0)}</button>;
       })}</div>
       {view && <div className="aeb-song-head" style={{ left: `${Math.max(0, Math.min(100, head / Math.max(1, view.n) * 100))}%` }} />}
     </div>

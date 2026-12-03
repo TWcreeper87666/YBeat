@@ -68,3 +68,18 @@ export function applyTemplate(zone: AeZone, template: AeZoneBlocks, rowLocks: re
   }
   return next;
 }
+
+export function splitZone(list: AeZone[], id: string, at: number, nextId: string): AeZone[] {
+  return list.flatMap((zone) => zone.id === id && at > zone.t0 && at < zone.t1
+    ? [{ ...zone, t1: at }, { ...zone, id: nextId, t0: at, seeds: zoneSeeds() }] : [zone]);
+}
+
+export function mergeZone(list: AeZone[], id: string): AeZone[] {
+  const index = list.findIndex((zone) => zone.id === id), next = list[index + 1];
+  return next ? list.filter((zone) => zone.id !== next.id).map((zone) => zone.id === id ? { ...zone, t1: next.t1 } : zone) : list;
+}
+
+export function deleteZone(list: AeZone[], id: string): AeZone[] {
+  const index = list.findIndex((zone) => zone.id === id), prior = list[index - 1], removed = list[index];
+  return prior && removed ? list.filter((zone) => zone.id !== id).map((zone) => zone.id === prior.id ? { ...zone, t1: removed.t1 } : zone) : list;
+}

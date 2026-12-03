@@ -72,28 +72,6 @@ const ranged = planEdit({ ...input, range: [16, 96] });
 ok(ranged.shots[0].b0 === 16 && ranged.shots.at(-1)?.b1 === 96, '指定範圍連續');
 const fractional = planEdit({ ...input, range: [1.5, 9.5] });
 ok(fractional.shots[0].b0 === 1.5 && fractional.shots.at(-1)?.b1 === 9.5, '小數拍範圍保留');
-const boardCuts = [{ b: 5.5, pin: true as const }, { b: 17.25 }, { b: 48.5 }];
-const boardInput = { ...input, board: { cuts: boardCuts, keepCuts: true, shots: [{ b0: 5.5, mediaId: 'a', in: 3 }] } };
-const boardPlan = planEdit(boardInput);
-const focusedBoardPlan = planEdit({ ...boardInput, board: { ...boardInput.board,
-  shots: [{ ...boardInput.board.shots[0], focus: { t: 3.5, x: .4, y: .5, w: .2, h: .2 } }] } });
-ok(focusedBoardPlan.shots.find((s) => s.b0 === 5.5)?.focus?.t === 3.5, '指定鏡頭的對焦傳入產生計畫');
-ok(JSON.stringify(boardPlan.shots.map((s) => s.b0)) === JSON.stringify([0, 5.5, 17.25, 48.5]), '保留切點精確重現 board');
-const pinnedA = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });
-const pinnedB = planEdit({ ...input, recipe: { ...RECIPES.rhythm, jitter: 0.7 }, seeds: { ...pinnedA.seeds, cuts: pinnedA.seeds.cuts + 1 }, board: { cuts: [{ b: 5.5, pin: true as const }] } });
-ok(pinnedA.shots.some((s) => s.b0 === 5.5) && pinnedB.shots.some((s) => s.b0 === 5.5) &&
-  JSON.stringify(pinnedA.shots.map((s) => s.b0)) !== JSON.stringify(pinnedB.shots.map((s) => s.b0)), '固定切點保留，重抽切點改變其他鏡頭');
-ok(boardPlan.shots.find((s) => s.b0 === 5.5)?.mediaId === 'a' && boardPlan.shots.find((s) => s.b0 === 5.5)?.in === 3, '固定鏡頭素材與起點');
-const shifted = planEdit({ ...boardInput, board: { ...boardInput.board,
-  shots: [{ ...boardInput.board.shots[0], speedShift: .5 }] } });
-ok(Math.abs((shifted.shots.find((s) => s.b0 === 5.5)?.in ?? 0) - 3.5) < 1e-6, 'shot speedShift changes only pinned source offset');
-ok(JSON.stringify(boardPlan) === JSON.stringify(planEdit(boardInput)), '相同 board 與種子產生相同 JSON');
-// 鎖住的範圍（上一版的片段原封不動放回去）：存下來的切點沒有它的邊界時，旁邊的鏡頭不能整段消失
-const lockedPlan = planEdit({ ...input, options: options({ locked: { shots: [[8, 12]], fx: [] } }), board: { cuts: [{ b: 4 }, { b: 16 }], keepCuts: true } });
-const covered = (a: number, b: number) => lockedPlan.shots.some((s) => s.b0 <= a && s.b1 >= b);
-ok(covered(0, 4) && covered(4, 8) && covered(12, 16) && !lockedPlan.shots.some((s) => s.b0 < 12 && s.b1 > 8), '保留切點時，鎖住範圍兩邊的鏡頭還在');
-
-// 輪流隨機：每輪每個素材用一次；同一支影片的片段盡量分開
 {
   const segs = [
     { id: 'A@1', srcId: 'A', kind: 'video', duration: 30 }, { id: 'A@2', srcId: 'A', kind: 'video', duration: 30 }, { id: 'A@3', srcId: 'A', kind: 'video', duration: 30 },
@@ -109,34 +87,6 @@ ok(covered(0, 4) && covered(4, 8) && covered(12, 16) && !lockedPlan.shots.some((
 const chosen = withOptions(options({ transitions: [{ id: 'soft', strength: 0.1 }, { id: 'hard', strength: 0.9 }] }));
 ok(chosen.shots.every((s) => !s.transition || ['soft', 'hard'].includes(s.transition.moduleId)), '轉場只用指定 id');
 ok(withOptions(options({ transitions: [] })).shots.every((s) => !s.transition), '空轉場清單全硬切');
-{
-  // 轉場區塊：區塊裡的切點只用區塊的轉場（100% = 每個都用、空 = 全部硬切），區塊外照風格
-  const tr = [{ id: 'soft', strength: 0.1 }, { id: 'hard', strength: 0.9 }];
-  const cuts = [4, 8, 12, 16, 20, 24, 28].map((b) => ({ b }));
-  const sp = planEdit({ ...input, options: options({ transitions: tr }), board: { cuts, keepCuts: true,
-    trSpans: [{ b0: 4, b1: 16, ids: ['special'], rate: 1, beats: 2 }, { b0: 16, b1: 28, ids: [] }] } });
-  const inA = sp.shots.filter((s) => s.b0 >= 4 && s.b0 < 16), inB = sp.shots.filter((s) => s.b0 >= 16 && s.b0 < 28);
-  ok(inA.every((s) => s.transition?.moduleId === 'special' && s.transition.beats === 2), '轉場區塊：指定一種 100% = 每個切點都用它');
-  ok(inB.every((s) => !s.transition), '轉場區塊：沒選轉場 = 這段全部硬切');
-  const perCut = planEdit({ ...input, options: options({ transitions: tr }), board: { cuts, keepCuts: true,
-    trSpans: [{ b0: 4, b1: 16, ids: ['special'], rate: 1 }],
-    tr: [{ b: 8, moduleId: 'hard', beats: 1.5 }, { b: 12, moduleId: null }] } });
-  ok(perCut.shots.find((s) => s.b0 === 8)?.transition?.moduleId === 'hard' &&
-    perCut.shots.find((s) => s.b0 === 8)?.transition?.beats === 1.5 &&
-    !perCut.shots.find((s) => s.b0 === 12)?.transition, '單切點指定蓋過轉場區塊，null 硬切');
-  // 權重：區塊自己的權重蓋過風格（0 = 不用）
-  const weighted = planEdit({ ...input, options: options({ transitions: tr }), board: { cuts, keepCuts: true,
-    trSpans: [{ b0: 4, b1: 28, ids: ['soft', 'hard'], rate: 1, w: { soft: 0 } }] } });
-  ok(weighted.shots.filter((s) => s.b0 >= 4 && s.b0 < 28).every((s) => s.transition?.moduleId === 'hard'), '轉場區塊：權重 0 的不用');
-  // 重抽一塊（換 seed）：區塊外的切點不變
-  const many = [{ id: 'a', strength: .5 }, { id: 'b', strength: .5 }, { id: 'c', strength: .5 }, { id: 'd', strength: .5 }];
-  const spanOf = (seed: number) => planEdit({ ...input, options: options({ transitions: many }), board: { cuts, keepCuts: true,
-    trSpans: [{ b0: 4, b1: 16, ids: ['a', 'b', 'c', 'd'], rate: 1, seed }] } });
-  const outside = (p: ReturnType<typeof spanOf>) => p.shots.filter((s) => s.b0 >= 16).map((s) => s.transition?.moduleId ?? '-').join();
-  const seeds = [1, 2, 3, 4, 5].map(spanOf);
-  ok(seeds.every((p) => outside(p) === outside(seeds[0])), '轉場區塊重抽：區塊外的切點不變');
-  ok(new Set(seeds.map((p) => p.shots.filter((s) => s.b0 >= 4 && s.b0 < 16).map((s) => s.transition?.moduleId).join())).size > 1, '轉場區塊重抽：區塊裡換了');
-}
 const always: Recipe = { ...RECIPES.rhythm, id: 'custom', transitionRate: 1, sectionTransitionRate: 1, accentsPer32: 12 };
 const single = withOptions(options({ transitions: [{ id: 'one', strength: 0.5 }] }), 42, always);
 ok(single.shots.filter((s) => s.transition?.moduleId === 'one').length > single.shots.length / 2, '只開一種轉場：每個剪接點都可以用（不再隔鏡）');
@@ -317,12 +267,6 @@ const speedRecipe: Recipe = { ...RECIPES.rhythm, beatsPerShot: [4, 4, 4], jitter
 const speedSettings = options({ speed: { variants: SPEED_VARIANTS, per32: 3.5, intensity: 0.7 } });
 const speedMedia: PlanMedia[] = [{ id: 'speedVideo', kind: 'video', duration: 80 }, { id: 'speedImage', kind: 'image', duration: 0 }];
 const speedInput = { ...input, recipe: speedRecipe, media: speedMedia };
-const pinnedSpeed = planEdit({ ...speedInput, options: options({ speed: { variants: ['beatPulse'], per32: 0, intensity: 0.4 } }),
-  board: { cuts: [{ b: 4, pin: true }, { b: 8, pin: true }], keepCuts: true,
-    shots: [{ b0: 0, mediaId: 'speedVideo' }, { b0: 4, mediaId: 'speedVideo' }],
-    speeds: [{ b0: 0, variant: 'rewindToCut', intensity: 0.8 }, { b0: 4, variant: null }] } });
-ok(pinnedSpeed.shots.find((s) => s.b0 === 0)?.speed?.variant === 'rewindToCut' &&
-  !pinnedSpeed.shots.find((s) => s.b0 === 4)?.speed, '變速指定可使用未啟用種類，null 移除');
 const speedPlan = planEdit({ ...speedInput, options: speedSettings });
 const plainSpeedPlan = planEdit({ ...speedInput, options: options({}) });
 ok(JSON.stringify(plainSpeedPlan) === JSON.stringify(planEdit({ ...speedInput, options: options({ speed: undefined }) })) &&
@@ -527,23 +471,6 @@ ok(rotated.shots.every((s, i) => i === 0 || s.mediaId !== rotated.shots[i - 1].m
   ok(lk.overlays.every((o) => o.b1 <= 20 || o.b0 >= 30), '鎖住的特效那幾拍不再疊特效');
 }
 // 編排分頁拖過的方塊：特效層只用使用者排的範圍、跳出照放而且前後是切點
-{
-  const sh = { id: 'sh', moduleId: 'fx-shake', when: 'beat' as const, every: 1 as const, levels: [0, 1, 2] as (0 | 1 | 2)[], chance: 1, group: 'shake' as const, hit: false };
-  const ed = planEdit({ ...input, options: options({ accents: [], dropHit: null, rules: [sh] }), board: { overlays: [{ rule: 'sh', spans: [[3, 7], [20, 22]] }] } });
-  const lane = ed.overlays.filter((o) => o.moduleId === 'fx-shake');
-  ok(JSON.stringify(lane.map((o) => [o.b0, o.b1])) === JSON.stringify([[3, 7], [20, 22]]) && lane.every((o) => o.trigger?.kind === 'beat'),
-    `改過的特效層只用指定範圍、照樣每拍觸發：${JSON.stringify(lane.map((o) => [o.b0, o.b1]))}`);
-  // 改過內容的方塊（edits 用開頭對應）：重排照樣帶著
-  const fxEdit = { moduleId: 'fx-grain', params: { amount: 0.5 } };
-  const ed2 = planEdit({ ...input, options: options({ accents: [], dropHit: null, rules: [sh] }), board: { overlays: [{ rule: 'sh', spans: [[3, 7], [20, 22]], edits: [{ b0: 20, fx: fxEdit }] }] } });
-  const l2 = ed2.overlays.filter((o) => o.lane === 0);
-  ok(l2.find((o) => o.b0 === 20)?.edit?.moduleId === 'fx-grain' && !l2.find((o) => o.b0 === 3)?.edit, '改過內容的特效方塊重排照樣帶著');
-  const pin = { ...popped.pops[0], b0: 36, b1: 40 };
-  const pp = planEdit({ ...input, media: popMedia, options: popOptions, board: { pops: [pin] } });
-  ok(pp.pops.length === 1 && pp.pops[0].b0 === 36 && pp.pops[0].b1 === 40, '排過的跳出照放、不再自動挑');
-  ok(pp.shots.some((s) => s.b0 === 36) && pp.shots.some((s) => s.b0 === 40), '排過的跳出前後是切點');
-  ok(planEdit({ ...input, media: popMedia, options: options({}), board: { pops: [pin] } }).pops.length === 0, '跳出關掉時排過的也不放');
-}
 {
   const zones: NonNullable<PlanOptions['zones']> = [
     { b0: 0, b1: 64, cuts: { mode: 'beats', beats: 4, jitter: .5 }, seed: { cuts: 11, tr: 12, speed: 13, fx: 14, shots: 15 } },

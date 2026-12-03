@@ -13,20 +13,11 @@ export const useAeView = create<{ tab: AeTab }>(() => ({ tab: 'feet' }));
 
 export function zoneSummary(z: AeZone, nameOf: (id: string) => string): string {
   const out: string[] = [];
-  if (z.tr === null) out.push($t('不轉場'));
-  else if (z.tr) {
-    const ids = Array.isArray(z.tr) ? z.tr : Object.keys(z.tr.w).filter((id) => z.tr && !Array.isArray(z.tr) && z.tr.w[id] > 0);
-    out.push(ids.length === 1 ? nameOf(ids[0]) : $t('{0} 種轉場', ids.length));
-  }
-  const fx = (z.rules ?? []).filter((r) => r.on).map((r) => nameOf(r.moduleId));
-  if (fx.length) out.push(fx.length > 2 ? `${fx.slice(0, 2).join('+')}…` : fx.join('+'));
-  if (z.fxRate === 0) out.push($t('關風格特效'));
-  else if (z.fxRate !== undefined) out.push(`${$t('特效')} ${Math.round(z.fxRate * 100)}%`);
-  if (z.tr !== null && z.trRate !== undefined) out.push(`${$t('轉場')} ${Math.round(z.trRate * 100)}%`);
-  if (z.beatsPerShot) out.push(`${z.beatsPerShot}${$t(' 拍')}`);
-  if (z.noPop) out.push($t('不跳出'));
-  if (z.noSpeed) out.push($t('不變速'));
-  return out.join(' · ') || $t('照風格');
+  const ids = Object.keys(z.tr.w).filter((id) => z.tr.w[id] > 0);
+  if (ids.length) out.push(ids.length === 1 ? nameOf(ids[0]) : String(ids.length));
+  if (z.fx.length) out.push(z.fx.slice(0, 2).map((r) => nameOf(r.moduleId)).join('+'));
+  if (z.cuts.beats) out.push(String(z.cuts.beats));
+  return out.join(' · ');
 }
 
 /** Carve an exact song-time range into the current zones and return its id. */

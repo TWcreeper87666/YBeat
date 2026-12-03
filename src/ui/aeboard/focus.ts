@@ -2,7 +2,7 @@ import { useSession } from '../../sessionStore';
 import { useStore, uid } from '../../store';
 import { editZoneCells, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { currentZones, editZones, songSource, zoneBeat, zoneTime } from '../../engine/autoEditApply';
-import { zoneSeeds } from '../../engine/aeBlocks';
+import { deleteZone, splitZone } from '../../engine/aeBlocks';
 import { blockLocked } from '../../engine/aeBlocks';
 import { useAutoEdit } from '../../engine/autoEditSettings';
 import { blocksOf } from '../../engine/takes';
@@ -20,8 +20,8 @@ export function boardKey(e: KeyboardEvent): boolean {
   if ((e.key === 'Delete' || e.key === 'Backspace') && (selection?.kind === 'column' || selection?.kind === 'zone')) {
     const id = 'zoneId' in selection ? selection.zoneId : selection.id;
     const at = zones.findIndex((z) => z.id === id);
-    if (at > 0 && !blockLocked(zones[at], 'cuts', board?.locks) && !zones[at].locks?.includes('all')) { const zone = zones[at], prev = zones[at - 1];
-      void editZoneCells(() => editZones((list) => list.filter((z) => z.id !== id).map((z) => z.id === prev.id ? { ...z, t1: zone.t1 } : z)), 'cuts')
+    if (at > 0 && !blockLocked(zones[at], 'cuts', board?.locks) && !zones[at].locks?.includes('all')) {
+      void editZoneCells(() => editZones((list) => deleteZone(list, id)), 'cuts')
         .then(() => select(null)); }
     e.preventDefault(); return true;
   }
@@ -36,7 +36,6 @@ export function boardKey(e: KeyboardEvent): boolean {
   const beat = timelineTimeBeat(src, scope.id === take?.id ? scope.time : useSession.getState().time, start);
   const zone = zones.find((z) => beat > zoneBeat(z.t0, src.beats, view.song.b) + .1 && beat < zoneBeat(z.t1, src.beats, view.song.b) - .1);
   if (zone && !zone.locks?.includes('all')) { const id = uid(), t = zoneTime(beat, src.beats, view.song.b);
-    void editZoneCells(() => editZones((list) => list.flatMap((z) => z.id === zone.id ?
-      [{ ...z, t1: t }, { ...z, id, t0: t, seeds: zoneSeeds() }] : [z])), 'cuts').then(() => select({ kind: 'column', zoneId: id })); }
+    void editZoneCells(() => editZones((list) => splitZone(list, zone.id, t, id)), 'cuts').then(() => select({ kind: 'column', zoneId: id })); }
   e.preventDefault(); return true;
 }

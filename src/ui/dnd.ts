@@ -31,6 +31,7 @@ import { editZoneCells } from '../engine/aeBoardEdit';
 import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
 import { useAutoEdit } from '../engine/autoEditSettings';
 import { POP_ORDER } from './PopPicker';
+import { beatVariantOf } from '../engine/beatRemap';
 import { confirmDialog, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
 const SNAP_PX = 10;
@@ -391,9 +392,12 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       const st = useAutoEdit.getState(), song = st.song;
       if (!song) return;
       const prior = song.joints?.[target.zoneId] ?? { on: true, pop: {}, speed: {}, seed: Math.random() * 0x100000000 >>> 0 };
+      if (prior.locked || blockLocked(zones.find((z) => z.id === target.zoneId)!, 'joints', useAeBoardEdit.getState().board?.locks)) return;
+      const speed = payload.kind === 'module' ? beatVariantOf(payload.id) : null;
+      if (payload.kind === 'module' && !speed || speed && !['hitRamp', 'tapeStop', 'whooshRamp'].includes(speed)) return;
       await editZoneCells(() => st.set({ song: { ...song, joints: { ...song.joints,
         [target.zoneId]: payload.kind === 'anim' ? { ...prior, on: true, pop: { ...prior.pop, [payload.id]: 1 } }
-          : { ...prior, on: true, speed: { ...prior.speed, hitRamp: 1 } } } } }), row);
+          : { ...prior, on: true, speed: { ...prior.speed, [speed!]: 1 } } } } }), row);
       return;
     }
     if (payload.kind !== 'module') return;
@@ -401,7 +405,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       if (!ids.has(z.id) || blockLocked(z, row as 'tr' | 'speed' | `fx:${string}`, useAeBoardEdit.getState().board?.locks)) return z;
       const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
       if (row === 'tr') return { ...z, tr: { ...block.tr, w: { ...block.tr.w, [payload.id]: 1 } } };
-      if (row === 'speed') return { ...z, speed: { ...block.speed, w: { ...block.speed.w, beatPulse: 1 } } };
+      if (row === 'speed') { const variant = beatVariantOf(payload.id); return variant ? { ...z, speed: { ...block.speed, w: { ...block.speed.w, [variant]: 1 } } } : z; }
       return { ...z, fx: [...block.fx.filter((r) => r.moduleId !== payload.id), { moduleId: payload.id, when: 'beat', chance: 1 }] };
     })), row);
     return;

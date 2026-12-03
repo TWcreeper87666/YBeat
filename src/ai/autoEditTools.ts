@@ -11,6 +11,7 @@ import { categoryOf } from '../modules/categories';
 import { BUILTIN_COMBOS } from '../modules/combos';
 import { RECIPES, type FxRule, type Recipe, type RecipeId, type RuleWhen } from '../engine/autoEdit';
 import { transitionOpt } from '../engine/autoEditPools';
+import { zoneTemplate } from '../engine/aeBlocks';
 import { aeSong, footage, lastTake, myStyleSettings, songKey, songMedia, styleSettings, trWeight, useAutoEdit, wholeSeg, type AeSong, type AeZone, type AutoEditSettings } from '../engine/autoEditSettings';
 import { STYLE_IDS } from '../engine/autoEditStyles';
 import type { BeatEvery } from '../engine/trigger';
@@ -138,10 +139,9 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const layerOut = (r: FxRule) => ({ effect: r.moduleId, when: r.when, ...(r.every ? { every: r.every } : {}), levels: r.levels, chance: r.chance, ...(r.beats ? { beats: r.beats } : {}), on: r.on });
 const zoneOut = (z: AeZone) => ({
   from_sec: r2(z.t0), to_sec: r2(z.t1), ...(z.prompt ? { prompt: z.prompt } : {}),
-  transitions_mode: z.tr === undefined ? 'style' : z.tr === null ? 'none' : 'only', ...(z.tr ? { transitions: z.tr } : {}),
-  ...(z.trRate !== undefined ? { transition_rate: z.trRate } : {}), ...(z.fxRate !== undefined ? { style_fx_rate: z.fxRate } : {}),
-  ...(z.rules?.length ? { fx_layers: z.rules.map(layerOut) } : {}), ...(z.beatsPerShot ? { beats_per_shot: z.beatsPerShot } : {}),
-  ...(z.noPop ? { subject_pop: false } : {}), ...(z.noSpeed ? { speed_ramps: false } : {}),
+  transitions_mode: 'only', transitions: Object.keys(z.tr.w).filter((id) => z.tr.w[id] > 0),
+  transition_rate: z.tr.rate, beats_per_shot: z.cuts.beats,
+  fx_layers: z.fx.map((r) => ({ effect: r.moduleId, when: r.when, every: r.every, chance: r.chance })),
 });
 
 /** 歌的秒數 → 最近的一拍（歌的範圍外 = 範圍的頭 / 尾） */
@@ -441,12 +441,12 @@ export function proposeAutoEdit(a: Record<string, unknown>, s: S, fail: (m: stri
       const rate = typeof x.transition_rate === 'number' && Number.isFinite(x.transition_rate) ? Math.min(1, Math.max(0, x.transition_rate)) : undefined;
       const bps = typeof x.beats_per_shot === 'number' && x.beats_per_shot >= 1 ? Math.min(32, Math.round(x.beats_per_shot)) : undefined;
       const rules = x.fx_layers !== undefined ? parseLayers(x.fx_layers, `zones[${i}].fx_layers`, P.effects, fail, true) : [];
-      list.push({
-        id: uid(), t0: snapToBeat(s, song!, t0), t1: snapToBeat(s, song!, t1),
-        ...(mode === 'none' ? { tr: null } : tr ? { tr } : {}), ...(rate !== undefined ? { trRate: rate } : {}),
-        ...(typeof x.style_fx_rate === 'number' && Number.isFinite(x.style_fx_rate) && x.style_fx_rate !== 1 ? { fxRate: Math.min(2, Math.max(0, x.style_fx_rate)) } : {}), ...(rules.length ? { rules } : {}),
-        ...(bps ? { beatsPerShot: bps } : {}), ...(x.subject_pop === false ? { noPop: true as const } : {}),
-        ...(x.speed_ramps === false ? { noSpeed: true as const } : {}),
+      const block = zoneTemplate(useAutoEdit.getState());
+      list.push({ id: uid(), t0: snapToBeat(s, song!, t0), t1: snapToBeat(s, song!, t1),
+        ...block,
+        tr: { ...block.tr, w: mode === 'none' ? {} : tr ? Object.fromEntries(tr.map((id) => [id, 1])) : block.tr.w, rate: rate ?? block.tr.rate },
+        cuts: { ...block.cuts, ...(bps ? { beats: bps } : {}) },
+        fx: rules.length ? rules.map((r) => ({ moduleId: r.moduleId, when: r.when, every: r.every, chance: r.chance })) : block.fx,
         ...(typeof x.prompt === 'string' && x.prompt.trim() ? { prompt: x.prompt.trim().slice(0, 300) } : {}),
       });
     }

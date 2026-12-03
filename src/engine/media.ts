@@ -226,7 +226,6 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
   const cleanSong = (song: AeSong | null): AeSong | null => song && ({ ...song,
     board: song.board && { ...song.board,
       shots: song.board.shots.filter((s) => !ids.has(s.mediaId)),
-      pops: song.board.pops?.filter((p) => !ids.has(p.mediaId) && (!p.revealMediaId || !ids.has(p.revealMediaId))),
     },
     plan: song.plan && { ...song.plan,
       shots: song.plan.shots.filter((s) => !ids.has(s.mediaId)),

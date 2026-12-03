@@ -11,7 +11,6 @@ import { useBeatAnalysis } from './beatAnalysis';
 import { toast } from '../ui/uiStore';
 import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
 import type { PlanPop } from './subjectPop';
-import { preserveOverlayLanes, preserveTransitions as keepSplitTransitions } from './aeBoardSplit';
 import { applyTemplate, zoneTemplate } from './aeBlocks';
 
 export type BoardSelection =
@@ -138,70 +137,23 @@ useBeatAnalysis.subscribe((state, prev) => { if (state.ver !== prev.ver) refresh
 refreshBoardView();
 
 /**
- * 只改動到的東西：重排之後，沒動到的部分照上一版的（不然改一個鏡頭的素材，後面的鏡頭都會換掉——抽素材是照順序的）。
- * - 鏡頭：範圍一樣、指定沒變 → 整個沿用（素材、起點、轉場、變速）；指定改了 → 用新的素材但轉場照舊；重抽鏡頭 / 轉場的照新的
- * - 跳出、特效方塊：切點沒變、自己的指定也沒變 → 沿用
+ * 換歌 / 改歌的範圍：存下新的歌，正在編輯的那一版照新的範圍重排（不然那一版裡還是舊範圍的東西，
+ * 時間軸上那一塊、展開出來的都是舊的長度）；一次復原。還沒有任何一版 = 只存歌
  */
-export function stablePlan(old: EditPlan, plan: EditPlan, ob: AeBoard, nb: AeBoard, reroll: BoardReroll, zones = false): EditPlan {
-  if (reroll.all) return plan;
-  const key = (s: { b0: number; b1: number }) => `${s.b0.toFixed(4)}|${s.b1.toFixed(4)}`;
-  const olds = new Map(old.shots.map((s) => [key(s), s]));
-  const pin = (b: AeBoard, b0: number) => JSON.stringify(b.shots.find((x) => Math.abs(x.b0 - b0) < 1e-6) ?? null);
-  // 轉場區塊改了（新增、拿掉、改設定、重抽）：只有那幾塊裡的切點換成新的轉場
-  const spanKey = (t: object) => JSON.stringify(t);
-  const oldSpans = new Set((ob.trSpans ?? []).map(spanKey)), newSpans = new Set((nb.trSpans ?? []).map(spanKey));
-  const changed = [...(ob.trSpans ?? []).filter((t) => !newSpans.has(spanKey(t))), ...(nb.trSpans ?? []).filter((t) => !oldSpans.has(spanKey(t)))];
-  const trIn = (b: number) => changed.some((t) => b >= t.b0 && b < t.b1);
-  const changedPin = (items: AeBoard['tr'] | AeBoard['speeds'], b: number, key: 'b' | 'b0') =>
-    JSON.stringify(items?.find((x) => Math.abs((key === 'b' ? 'b' in x ? x.b : x.b0 : 'b0' in x ? x.b0 : x.b) - b) < 1e-6) ?? null);
-  const shots = reroll.shots ? plan.shots : plan.shots.map((s) => {
-    const o = olds.get(key(s));
-    if (!o) return s;
-    const trChanged = trIn(s.b0) || changedPin(ob.tr, s.b0, 'b') !== changedPin(nb.tr, s.b0, 'b');
-    const speedChanged = changedPin(ob.speeds, s.b0, 'b0') !== changedPin(nb.speeds, s.b0, 'b0');
-    if (speedChanged) return { ...o, speed: s.speed, transition: trChanged ? s.transition : o.transition };
-    if (pin(ob, s.b0) !== pin(nb, s.b0)) return { ...s, transition: trChanged ? s.transition : o.transition };
-    if (trChanged) return { ...o, transition: s.transition };
-    // 分段改了：鏡頭照舊，轉場照分段的新設定
-    return reroll.tr || zones ? { ...o, transition: s.transition } : o;
-  });
-  const sameCuts = (ob.cuts ?? []).length === nb.cuts.length && (ob.cuts ?? []).every((c, i) => Math.abs(c.b - nb.cuts[i].b) < 1e-6);
-  const pops = !zones && sameCuts && !reroll.cuts && ob.pops === nb.pops ? old.pops : plan.pops;
-  const overlays = !zones && sameCuts && !reroll.fx && ob.overlays === nb.overlays && pops === old.pops ? old.overlays : plan.overlays;
-  return { ...plan, shots, pops, overlays };
+export async function applyZones(change: () => void): Promise<void> {
+  await editZoneCells(change, 'all');
 }
 
-/**
- * 改分段（新增、拖邊緣、刪除、改這段的設定）：存下分段，再照新的分段重排這一版的轉場、特效、跳出（鏡頭和切點不動）；一次復原
- */
-export async function applyZones(change: () => void, preserveTransitions?: [number, number]): Promise<void> {
-  beginHistoryTransaction();
-  let ok = false;
-  try {
-    change();
-    const board = useAeBoardEdit.getState().board;
-    if (board) await editBoard(board, {}, { zones: true, preserveTransitions });
-    ok = true;
-  } finally { endHistoryTransaction(ok); }
-}
-
-/** Replan after a table cell changes. The zone's own seeds keep neighboring
- * cells stable; a cut change permits rebuilding cut positions. */
 export async function editZoneCells(change: () => void, row: string): Promise<void> {
   beginHistoryTransaction();
   let ok = false;
   try {
     change();
     const board = useAeBoardEdit.getState().board;
-    if (board) ok = await editBoard(board, row === 'cuts' ? { cuts: true } : {}, { fresh: true, zones: true });
-    else ok = true;
+    ok = board ? await editBoard(board, row === 'shots' ? { shots: true } : {}, { fresh: true, zones: true }) : true;
   } finally { endHistoryTransaction(ok); }
 }
 
-/**
- * 換歌 / 改歌的範圍：存下新的歌，正在編輯的那一版照新的範圍重排（不然那一版裡還是舊範圍的東西，
- * 時間軸上那一塊、展開出來的都是舊的長度）；一次復原。還沒有任何一版 = 只存歌
- */
 export async function applySong(song: AeSong): Promise<void> {
   beginHistoryTransaction();
   let ok = false;
@@ -283,7 +235,7 @@ async function flushSettings() {
 }
 
 /** fresh = 設定變了（開關、風格）：整個照新的設定排，不沿用 */
-export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false, preserveTransitions }: { fresh?: boolean; zones?: boolean; preserveTransitions?: [number, number] } = {}): Promise<boolean> {
+export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false }: { fresh?: boolean; zones?: boolean } = {}): Promise<boolean> {
   if (!useAeBoardEdit.getState().prep) await ensurePrep();
   const prep = useAeBoardEdit.getState().prep;
   const take = useAutoEdit.getState().lastTake;
@@ -292,60 +244,8 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
   if (!canReplaceLast()) return false;
   try {
     const cur = useAeBoardEdit.getState();
-    if (cur.board && cur.board.n === next.n) {
-      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-      if ((cutsLocked(next) && !same(cur.board.cuts, next.cuts)) ||
-        (rowLocked(next, 'shots') && !same(cur.board.shots, next.shots)) ||
-        (rowLocked(next, 'tr') && (!same(cur.board.trSpans, next.trSpans) || !same(cur.board.tr, next.tr))) ||
-        (rowLocked(next, 'pops') && !same(cur.board.pops, next.pops)) ||
-        (rowLocked(next, 'speed') && !same(cur.board.speeds, next.speeds)) ||
-        (next.locks ?? []).some((rule) => !['cuts', 'shots', 'tr', 'pops', 'speed'].includes(rule) &&
-          !same(cur.board!.overlays?.find((o) => o.rule === rule), next.overlays?.find((o) => o.rule === rule)))) return false;
-    }
-    const locks = new Set(next.locks ?? []);
-    const keepCuts = cutsLocked(next);
-    const all = !!reroll.all;
-    const flags: BoardReroll = { cuts: (all || reroll.cuts) && !keepCuts, shots: (all || reroll.shots) && !locks.has('shots'),
-      tr: (all || reroll.tr) && !locks.has('tr'), fx: all || reroll.fx };
-    const base = all ? { ...next,
-      cuts: keepCuts ? next.cuts ?? [] : (next.cuts ?? []).map(({ b }) => ({ b })),
-      shots: locks.has('shots') ? next.shots : [],
-      pops: locks.has('pops') ? next.pops : undefined,
-      overlays: next.overlays?.filter((o) => locks.has(o.rule)),
-      trSpans: locks.has('tr') ? next.trSpans : undefined,
-      tr: locks.has('tr') ? next.tr : undefined,
-      speeds: locks.has('speed') ? next.speeds : undefined } : next;
-    // 鏡頭鎖住：每個鏡頭都當成指定的排（素材、起點不變），轉場、變速照新的鏡頭重算
-    const source = locks.has('shots') && cur.plan && cur.board?.n === next.n
-      ? { ...base, shots: cur.plan.shots.map((s) => ({ b0: s.b0, mediaId: s.mediaId, in: s.in, ...(cur.board?.shots.find((p) => p.b0 === s.b0)?.focus ? { focus: cur.board.shots.find((p) => p.b0 === s.b0)!.focus } : {}) })) } : base;
-    const result = planBoard(prep, source, flags);
-    if (!fresh && !all && cur.plan && cur.board && cur.board.n === next.n) result.plan = stablePlan(cur.plan, result.plan, cur.board, source, flags, zones);
-    if (cur.plan && cur.board && cur.board.n === next.n) {
-      const old = cur.plan;
-      const oldShots = new Map(old.shots.map((s) => [s.b0, s]));
-      result.plan = { ...result.plan,
-        shots: result.plan.shots.map((shot) => {
-          const prior = oldShots.get(shot.b0);
-          return !prior ? shot : locks.has('shots') ? { ...prior,
-            ...(locks.has('tr') ? {} : { transition: shot.transition }),
-            ...(locks.has('speed') ? {} : { speed: shot.speed }) } : { ...shot,
-            ...(locks.has('tr') ? { transition: prior.transition } : {}),
-            ...(locks.has('speed') ? { speed: prior.speed } : {}) };
-        }),
-        pops: locks.has('pops') ? old.pops : result.plan.pops,
-      };
-      if (locks.size) result.plan = preserveOverlayLanes(old, result.plan, useAutoEdit.getState().rules, [...locks]);
-      if (preserveTransitions) result.plan = keepSplitTransitions(old, result.plan, preserveTransitions);
-      if (keepCuts) result.board.cuts = cur.board.cuts ?? result.board.cuts;
-      if (locks.has('shots')) result.board.shots = cur.board.shots;
-      if (locks.has('tr')) { result.board.trSpans = cur.board.trSpans; result.board.tr = cur.board.tr; }
-      if (locks.has('speed')) result.board.speeds = cur.board.speeds;
-      if (locks.has('pops')) result.board.pops = cur.board.pops;
-      if (locks.size) result.board.overlays = [
-        ...(result.board.overlays ?? []).filter((o) => !locks.has(o.rule)),
-        ...(cur.board.overlays ?? []).filter((o) => locks.has(o.rule)),
-      ];
-    }
+    if (cur.board && rowLocked(next, 'shots') && JSON.stringify(cur.board.shots) !== JSON.stringify(next.shots)) return false;
+    const result = planBoard(prep, next, reroll);
     result.board.locks = next.locks;
     beginHistoryTransaction();
     let ok = false;
@@ -366,17 +266,6 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
 export function snapBeat(beat: number, n: number, snap: number, alt = false): number {
   const value = alt || !snap ? beat : Math.round(beat * snap) / snap;
   return Math.max(0.125, Math.min(n - 0.125, value));
-}
-
-export function moveBoardCut(board: AeBoard, from: number, to: number): AeBoard | null {
-  const i = board.cuts.findIndex((cut) => cut.b === from);
-  if (i < 0 || to <= (board.cuts[i - 1]?.b ?? 0) + 0.125 || to >= (board.cuts[i + 1]?.b ?? board.n) - 0.125) return null;
-  return { ...board,
-    cuts: board.cuts.map((cut, j) => j === i ? { b: to, pin: true } : cut),
-    shots: board.shots.map((shot) => shot.b0 === from ? { ...shot, b0: to } : shot),
-    tr: board.tr?.map((t) => t.b === from ? { ...t, b: to } : t),
-    speeds: board.speeds?.map((s) => s.b0 === from ? { ...s, b0: to } : s),
-  };
 }
 
 /**
@@ -414,7 +303,7 @@ onTakeAnimEdit((take, anim) => {
   if (!pop) return;
   const { id: _i, start: _s, duration: _d, trackId: _t, group: _g, take: _k, beatTimes: _b, ...edit } = anim;
   const put = (list: PlanPop[]) => list.map((p) => (at(p) ? { ...p, edit } : p));
-  st.set({ song: { ...song, board: { ...song.board, pops: put(song.board.pops ?? song.plan.pops) }, plan: { ...song.plan, pops: put(song.plan.pops) } } });
+  st.set({ song: { ...song, plan: { ...song.plan, pops: put(song.plan.pops) } } });
 });
 
 /** 屬性面板打開的特效方塊對到編排的哪一塊（特效 id → 特效層、開頭拍號）；屬性面板打開時記下 */
@@ -433,10 +322,6 @@ onTakeFxEdit((take, fx) => {
   const { id: _i, start: _s, duration: _d, trackId: _t, take: _k, group: _g, locked: _l, link: _n, ...edit } = fx as typeof fx & { group?: string; locked?: boolean; link?: string };
   const fxEdit = edit as OverlayFxEdit;
   const lane = song.plan.overlays.filter((o) => o.lane === target.lane);
-  const old = song.board.overlays?.find((o) => o.rule === rule.id);
-  const spans = old?.spans ?? lane.map((o): [number, number] => [o.b0, o.b1]);
-  const edits = [...(old?.edits ?? []).filter((e) => !near(e.b0, target.b0)), { b0: target.b0, fx: fxEdit }];
-  const overlays = [...(song.board.overlays ?? []).filter((o) => o.rule !== rule.id), { rule: rule.id, spans, edits }];
   const plan = { ...song.plan, overlays: song.plan.overlays.map((o) => (o.lane === target.lane && near(o.b0, target.b0) ? { ...o, edit: fxEdit } : o)) };
-  st.set({ song: { ...song, board: { ...song.board, overlays }, plan } });
+  st.set({ song: { ...song, plan } });
 });

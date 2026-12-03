@@ -2,7 +2,7 @@
 import { registerTakes } from './takes';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { RECIPES, type BoardOverlay, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
+import { RECIPES, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
 import { registerAutoEditRelink, uid, type AudioClip, type Clip, type Media, type useStore } from '../store';
@@ -11,10 +11,9 @@ import type { Timeline } from './projectDoc';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
 import { trackHistory } from './history';
-import type { PlanPop, PopVariant } from './subjectPop';
+import type { PopVariant } from './subjectPop';
 import type { BeatEvery } from './trigger';
 import type { RuleWhen } from './autoEdit';
-import type { TrSpan } from './autoEdit';
 import type { SpeedVariant } from './speedRamp';
 import { applyTemplate, filledZone, zoneTemplate } from './aeBlocks';
 import { isFullCrop, type Crop } from './transform';
@@ -126,43 +125,20 @@ export interface AeZoneBlocks {
 }
 
 export interface AeBoard {
-  locks?: string[];
-  /** 產生這一版時的歌（拍數）：不一樣 = 作廢 */
   n: number;
-  seeds: { cuts: number; shots: number; tr: number; fx: number };
-  /** 所有切點（小數拍號，排序）；pin = 指定 */
-  cuts: { b: number; pin?: true }[];
-  /** 指定的鏡頭（用 b0 對應）：footage id，起點相對 footage（秒） */
   shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[];
-  /** 排過的跳出（有 = 只用這些；「重抽」保留，「全部重抽」清掉） */
-  pops?: PlanPop[];
-  /** 改過的特效層（rule = 特效層 id；spans = 拍號範圍）：那一層只用這些 */
-  overlays?: BoardOverlay[];
-  /** 轉場區塊（拍號範圍、用哪些轉場、頻率、長度；「重抽」保留） */
-  trSpans?: TrSpan[];
-  tr?: { b: number; moduleId: string | null; beats?: number }[];
-  speeds?: { b0: number; variant: SpeedVariant | null; intensity?: number }[];
+  locks?: string[];
 }
 
-/**
- * 分段：歌的 t0..t1 秒（吸附在拍上、不重疊）；沒寫的欄位 = 照風格。
- * tr：null = 不用轉場、陣列 = 只用這些；fxRate = 風格特效層的機率倍數（0 = 不出現）；rules = 這段自己的特效層；prompt = 給 AI 的指示
- */
+/** 分段：歌的 t0..t1 秒（吸附在拍上、不重疊），每個欄位存獨立設定。 */
 export interface AeZone {
   id: string; t0: number; t1: number;
-  cuts?: AeZoneBlocks['cuts'];
-  /** New block settings. Legacy arrays are accepted only while existing board controls migrate. */
-  tr?: string[] | null | AeZoneBlocks['tr'];
-  speed?: AeZoneBlocks['speed'];
-  fx?: AeZoneBlocks['fx'];
+  cuts: AeZoneBlocks['cuts'];
+  tr: AeZoneBlocks['tr'];
+  speed: AeZoneBlocks['speed'];
+  fx: AeZoneBlocks['fx'];
   locks?: string[];
-  seeds?: AeZoneBlocks['seeds'];
-  trRate?: number;
-  fxRate?: number;
-  rules?: FxRule[];
-  beatsPerShot?: number;
-  noPop?: true;
-  noSpeed?: true;
+  seeds: AeZoneBlocks['seeds'];
   prompt?: string;
 }
 
@@ -309,7 +285,6 @@ const relinkSong = (song: AeSong | null | undefined, oldId: string, newId: strin
   mediaId: song.mediaId === oldId ? newId : song.mediaId,
   board: song.board && { ...song.board,
     shots: song.board.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),
-    pops: song.board.pops?.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId), revealMediaId: x.revealMediaId ? relinkFootageId(x.revealMediaId, oldId, newId) : x.revealMediaId })),
   },
   plan: song.plan && { ...song.plan,
     shots: song.plan.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),

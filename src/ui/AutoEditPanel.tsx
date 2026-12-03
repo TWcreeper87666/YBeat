@@ -20,7 +20,10 @@ import { AeRangeDialog, SegList, useAeFocus } from './AeSegments';
 import { pausePreviews } from './SourcePanel';
 import { AnimMediaPicker } from './AnimMediaPicker';
 import { openPicker } from './Library';
-import { editBoard, useAeBoardEdit } from '../engine/aeBoardEdit';
+import { editBoard, editZoneCells, useAeBoardEdit } from '../engine/aeBoardEdit';
+import { currentZones, editZones, zoneBeat } from '../engine/autoEditApply';
+import { applyTemplate, zoneTemplate } from '../engine/aeBlocks';
+import { saveZoneStyle } from '../engine/autoEditSettings';
 import { openMenu } from './uiStore';
 import { LeadDialog, openLeadDialog } from './LeadDialog';
 import { useDrag, usePreviewFx } from './uiStore';
@@ -250,50 +253,22 @@ export function AutoEditPanel() {
                   ...st.myStyles.map((m) => ({ v: `my:${m.id}` as StyleKey, label: m.name, title: m.name })),
                   ...(st.recipe === 'custom' ? [{ v: 'custom' as StyleKey, label: $t('自訂') }] : []),
                 ]} />
-              <div className="ae-grid3">
-                {knob($t('密度'), pct(st.density, (v) => set({ density: v }), 200))}
-                {knob($t('強度'), pct(st.intensity, (v) => set({ intensity: v })))}
+              <div className="ae-head-actions">
+                <button className="btn" onClick={() => void editZoneCells(() => editZones((list) => list.map((z) => {
+                  const view = useAeBoardEdit.getState().view;
+                  const source = view && songSource(useStore.getState(), view.song);
+                  const beat = source && view ? zoneBeat(z.t0, source.beats, view.song.b) : 0;
+                  const kind = view?.music?.sections.find((section) => section.b0 <= beat && beat < section.b1)?.kind;
+                  return applyTemplate(z, zoneTemplate(useAutoEdit.getState(), kind === 'drop' ? 2 : kind === 'intro' ? 0 : 1), useAeBoardEdit.getState().board?.locks);
+                })), 'all')}>
+                  {$t('套用到所有段落')}
+                </button>
+                <button className="btn" onClick={() => { const selected = useAeBoardEdit.getState().selection;
+                  const id = selected && 'zoneId' in selected ? selected.zoneId : selected?.kind === 'zone' ? selected.id : undefined;
+                  const zone = currentZones().list.find((z) => z.id === id) ?? currentZones().list[0];
+                  const name = window.prompt($t('風格名稱')); if (zone && name?.trim()) saveZoneStyle(name.trim(), zone);
+                }}>{$t('將段落另存風格')}</button>
               </div>
-
-              <Addon title={$t('鏡頭')} on right={null}>
-                <div className="ae-grid3">
-                  {knob($t('低能量鏡頭'), beatsKnob(0))}
-                  {knob($t('中能量鏡頭'), beatsKnob(1))}
-                  {knob($t('高能量鏡頭'), beatsKnob(2))}
-                  {knob($t('鏡頭最短'), <CommitNumber value={p.minShotSec} min={0.1} max={10} step={0.05} decimals={2} suffix="s" onCommit={(v) => setParam('minShotSec', Math.min(v, p.maxShotSec))} />)}
-                  {knob($t('鏡頭最長'), <CommitNumber value={p.maxShotSec} min={0.5} max={30} step={0.5} decimals={1} suffix="s" onCommit={(v) => setParam('maxShotSec', Math.max(v, p.minShotSec))} />)}
-                  {knob($t('隨機變化'), pct(p.jitter, (v) => setParam('jitter', v)))}
-                </div>
-                <Check v={st.kenBurns} on={(v) => set({ kenBurns: v })}>{$t('推近 / 拉遠')}</Check>
-              </Addon>
-
-              <Addon title={$t('轉場')} count={`${trOn}/${trMods.length}`} on right={<span className="ae-head-actions">{allNone(trMods.map((m) => m.id))}</span>}>
-                <div className="ae-grid3">
-                  {knob($t('一般剪接點'), pct(p.transitionRate, (v) => setParam('transitionRate', v)))}
-                  {knob($t('段落交界 / drop'), pct(p.sectionTransitionRate, (v) => setParam('sectionTransitionRate', v)))}
-                  {knob($t('轉場長度'), <CommitNumber value={p.transitionBeats} min={0.25} max={4} step={0.25} decimals={2} suffix={$t(' 拍')} onCommit={(v) => setParam('transitionBeats', v)} />)}
-                </div>
-                <div className="ec plain ae-weights">
-                  <WeightList groups={moduleGroups('transition', trMods)} weight={(id) => trWeight(trWeights, id)}
-                    setW={(ids, v) => setCustom({ trWeights: { ...trWeights, ...Object.fromEntries(ids.map((id) => [id, v])) } })}
-                    open={open} toggle={toggle} onPick={previewModule} />
-                </div>
-              </Addon>
-              <Addon title={$t('高潮')} on={!!st.peak} right={<Switch v={!!st.peak} on={(v) => setCustom({ peak: v ? { trWeights: { '*': 0, 'tr-crashzoom': 1 }, trRate: 1,
-                speed: { variants: ['rewindToCut'], every: true, intensity: 0.75 } } : undefined })} />}>
-                <div className="ae-grid3">
-                  {knob($t('轉場頻率'), pct(st.peak?.trRate ?? 1, (v) => setCustom({ peak: { ...st.peak, trRate: v } })))}
-                  {knob($t('變速強度'), pct(st.peak?.speed?.intensity ?? 0.5, (v) => setCustom({ peak: { ...st.peak, speed: { variants: st.peak?.speed?.variants ?? [], every: st.peak?.speed?.every ?? false, intensity: v } } })))}
-                  {knob($t('每個鏡頭'), <Switch v={!!st.peak?.speed?.every} on={(v) => setCustom({ peak: { ...st.peak, speed: { variants: st.peak?.speed?.variants ?? [], intensity: st.peak?.speed?.intensity ?? 0.5, every: v } } })} />)}
-                </div>
-                <div className="ae-grid3">{SPEED_VARIANTS.map((v) => <Check key={v} v={!!st.peak?.speed?.variants.includes(v)} on={(on) => setCustom({ peak: { ...st.peak,
-                  speed: { variants: on ? [...(st.peak?.speed?.variants ?? []), v] : (st.peak?.speed?.variants ?? []).filter((x) => x !== v),
-                    intensity: st.peak?.speed?.intensity ?? 0.5, every: st.peak?.speed?.every ?? false } } })}>{$t(SPEED_NAMES[v])}</Check>)}</div>
-                <div className="ec plain ae-weights"><WeightList groups={moduleGroups('transition', trMods)}
-                  weight={(id) => trWeight(st.peak?.trWeights ?? {}, id)}
-                  setW={(ids, v) => setCustom({ peak: { ...st.peak, trWeights: { ...st.peak?.trWeights, ...Object.fromEntries(ids.map((id) => [id, v])) } } })}
-                  open={open} toggle={toggle} onPick={previewModule} /></div>
-              </Addon>
             </div>
           )}
 
