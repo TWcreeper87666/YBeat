@@ -80,6 +80,8 @@ export interface PlanZone {
   transitionRate?: number;
   fxRate?: number;
   beatsPerShot?: number;
+  mediaIds?: string[];
+  order?: PlanOptions['order'];
   noPop?: true;
   noSpeed?: true;
 }
@@ -134,6 +136,7 @@ export const DEFAULT_OPTIONS: PlanOptions = {
 };
 export interface PlanMedia {
   id: string; kind: 'video' | 'image'; duration: number;
+  focuses?: { t: number; x: number; y: number; w: number; h: number }[];
   /** 影片取樣分析。 */
   info?: MediaInfo;
   /** 適合的樂段。 */
@@ -207,7 +210,7 @@ export interface PlanInput {
   seeds?: PlanSeeds;
   range?: [number, number];
   options?: PlanOptions;
-  board?: { shots?: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[] };
+  board?: { shots?: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[]; cuts?: number[] };
 }
 export interface PlanSeeds { cuts: number; shots: number; tr: number; fx: number }
 
@@ -259,7 +262,8 @@ function createContext(input: PlanInput) {
   const inZone = (key: 'noPop' | 'noSpeed', b0: number, b1: number) => zones.some((z) => z[key] && b0 < z.b1 && z.b0 < b1);
   const lockedShots = settings.locked?.shots ?? [], lockedFx = settings.locked?.fx ?? [];
   const inLocked = (b0: number, b1: number) => lockedShots.some(([a, b]) => b0 < b && a < b1);
-  const hardCuts = [...new Set([...hard, ...zones.flatMap((z) => [z.b0, z.b1]), ...lockedShots.flat()].filter((b) => b > start && b < end))].sort((a, b) => a - b);
+  const hardCuts = [...new Set([...hard, ...zones.flatMap((z) => [z.b0, z.b1]), ...lockedShots.flat(), ...(input.board?.cuts ?? [])]
+    .filter((b) => Number.isFinite(b) && b > start && b < end))].sort((a, b) => a - b);
   const pins = (input.board?.shots ?? []).map((shot) => shot.b0).filter((b) => Number.isFinite(b) && b > start && b < end);
   hardCuts.push(...pins.filter((b) => !hardCuts.some((c) => Math.abs(c - b) < 1e-6)));
   hardCuts.sort((a, b) => a - b);
@@ -474,9 +478,9 @@ function shots(ctx: Context) {
   /** 指定片段來自哪支影片（同一支的片段要分開） */
   const srcOf = (m: PlanMedia) => (m as PlanMedia & { srcId?: string }).srcId ?? m.id;
   let previousSrc = '';
-  const refill = () => {
+  const refill = (order: PlanOptions['order'] = settings.order) => {
     queue = [];
-    if (settings.order === 'bag') {
+    if (order === 'bag') {
       // 洗牌後重排：每次從「跟上一個不同影片」的裡面，挑剩最多片段的那支影片（同分隨機），同一支影片的片段就會盡量分開
       const groups = new Map<string, PlanMedia[]>();
       for (const m of rotation) groups.set(srcOf(m), [...(groups.get(srcOf(m)) ?? []), m]);
@@ -499,7 +503,7 @@ function shots(ctx: Context) {
       }
       return;
     }
-    const groupSize = settings.order === 'shuffle' ? rotation.length : 3;
+    const groupSize = order === 'shuffle' ? rotation.length : 3;
     for (let i = 0; i < rotation.length; i += groupSize) {
       const group = rotation.slice(i, i + groupSize);
       for (let j = group.length - 1; j > 0; j--) {
@@ -520,8 +524,11 @@ function shots(ctx: Context) {
       const shot = fixed.get(b0)!;
       const curve = shot.speed!, window = curve.sourceMax - curve.sourceMin;
       const sectionKind = music.sections.find((s) => s.b0 <= Math.floor(b0) && Math.floor(b0) < s.b1)?.kind;
-      const candidates = media.filter((m) => m.kind === 'video' &&
-        (m.weight !== 0 || !media.some((item) => item.weight !== 0)))
+      const zone = zoneAt(b0);
+      const zoneMedia = zone?.mediaIds?.length ? media.filter((m) => zone.mediaIds!.includes(m.id)) : media;
+      const pool = zoneMedia.length ? zoneMedia : media;
+      const candidates = pool.filter((m) => m.kind === 'video' &&
+        (m.weight !== 0 || !pool.some((item) => item.weight !== 0)))
         .map((m) => {
           const latest = m.duration - 0.02 - curve.sourceMax;
           if (!(window > 0) || latest < -curve.sourceMin) return null;
@@ -546,7 +553,7 @@ function shots(ctx: Context) {
         shot.in = w0 - curve.sourceMin;
         usedVideo.set(choice.m.id, [...(usedVideo.get(choice.m.id) ?? []), { b0: choice.w0, b1: choice.w1 }]);
       } else {
-        const fallback = media.find((m) => m.kind === 'video' && m.duration >= duration(b0, b1)) ?? media[0];
+        const fallback = pool.find((m) => m.kind === 'video' && m.duration >= duration(b0, b1)) ?? pool[0];
         shot.mediaId = fallback.id;
         delete shot.speed;
       }
@@ -560,48 +567,57 @@ function shots(ctx: Context) {
     }
     const level = music.level[Math.floor(b0)] ?? 1;
     const zone = zoneAt(b0);
-    if (!queue.length) refill();
+    const shotOrder = zone?.order ?? settings.order;
+    if (!queue.length) refill(shotOrder);
     const shotSec = duration(b0, b1);
+    const zoneAllowed = (m: PlanMedia) => !zone?.mediaIds?.length || zone.mediaIds.includes(m.id);
     const sectionKind = music.sections.find((section) => section.b0 <= Math.floor(b0) && Math.floor(b0) < section.b1)?.kind;
     let choice = -1, bestScore = -Infinity;
     const reserved = reveal.get(b0);
     const pinned = ctx.board?.shots?.find((s) => Math.abs(s.b0 - b0) < 1e-6 && media.some((m) => m.id === s.mediaId && !m.popOnly));
     // 輪流隨機：照排好的順序，第一個能用的就用（不看適合度）
-    if (settings.order === 'bag' && !reserved)
-      choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && m.id !== previousMedia && (m.kind !== 'video' || freeRoom(m.duration, m.ban) + 1e-9 >= shotSec));
-    for (let i = 0; i < queue.length && !reserved && settings.order !== 'bag'; i++) {
+    if (shotOrder === 'bag' && !reserved)
+      choice = queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1) && m.id !== previousMedia && (m.kind !== 'video' || freeRoom(m.duration, m.ban) + 1e-9 >= shotSec));
+    for (let i = 0; i < queue.length && !reserved && shotOrder !== 'bag'; i++) {
       const m = queue[i];
-      if (blockedMedia(m.id, b0, b1) || m.id === previousMedia || m.kind === 'video' && freeRoom(m.duration, m.ban) + 1e-9 < shotSec) continue;
+      if (!zoneAllowed(m) || blockedMedia(m.id, b0, b1) || m.id === previousMedia || m.kind === 'video' && freeRoom(m.duration, m.ban) + 1e-9 < shotSec) continue;
       const roleMatch = m.roles === undefined ? 0.5 : sectionKind && m.roles.includes(sectionKind) ? 1 : 0;
-      // 有人的素材優先
+      // 有人的素材優先；隨機模式純照隨機挑選
       const shotRng = zone?.seed ? random(ruleHash(zone.seed.shots, m.id, Math.round(b0 * 1000))) : rng;
-      const score = roleMatch + (m.weight ?? 0.5) * 0.5 + (m.people ?? 0) * 0.4 + shotRng() * 0.3;
+      const score = shotOrder === 'shuffle' ? shotRng() : roleMatch + (m.weight ?? 0.5) * 0.5 + (m.people ?? 0) * 0.4 + shotRng() * 0.3;
       if (score > bestScore) { bestScore = score; choice = i; }
     }
     if (reserved) choice = queue.findIndex((m) => m.id === (reserved.revealMediaId ?? reserved.mediaId));
     // 備案：先找還有空間（沒被 AI 導演整段避開）的素材，連續同一個也可以
     const room = (m: PlanMedia) => m.kind !== 'video' || freeRoom(m.duration, m.ban) + 1e-9 >= shotSec;
-    if (choice < 0 && !reserved) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && m.id !== previousMedia && room(m));
-    if (choice < 0 && !reserved) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && room(m));
-    if (choice < 0 && !reserved && queue.some((m) => !room(m))) {
-      refill();
-      choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && room(m));
-    }
-    if (choice < 0 && !reserved) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1) && m.id !== previousMedia);
-    if (choice < 0 && !reserved) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1));
     if (choice < 0 && !reserved) {
-      refill();
-      choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1));
+      const findDiffRoom = () => queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1) && m.id !== previousMedia && room(m));
+      const findDiffAny = () => queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1) && m.id !== previousMedia);
+      choice = findDiffRoom();
+      if (choice < 0) {
+        refill(shotOrder);
+        choice = findDiffRoom();
+      }
+      if (choice < 0) choice = findDiffAny();
+      if (choice < 0) choice = queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1) && room(m));
+      if (choice < 0) choice = queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1));
+      if (choice < 0) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1));
     }
-    const item = pinned ? media.find((m) => m.id === pinned.mediaId)! : reserved ? media.find((m) => m.id === (reserved.revealMediaId ?? reserved.mediaId))! : queue[choice] ?? queue[0];
+    const item = pinned ? media.find((m) => m.id === pinned.mediaId)! : reserved ? media.find((m) => m.id === (reserved.revealMediaId ?? reserved.mediaId))! : queue[choice] ?? media.find(zoneAllowed) ?? queue[0];
     if (pinned) {
       const pinIndex = queue.findIndex((m) => m.id === item.id);
       if (pinIndex >= 0) queue.splice(pinIndex, 1);
     } else if (choice >= 0) queue.splice(choice, 1);
     const shot: PlanShot = { b0, b1, mediaId: item.id, in: 0 };
     if (pinned?.focus) shot.focus = pinned.focus;
+    const savedFocuses = item.focuses;
+    const useSavedFocus = () => {
+      if (shot.focus || !savedFocuses?.length) return;
+      shot.focus = savedFocuses.reduce((best, point) =>
+        Math.abs(point.t - shot.in) < Math.abs(best.t - shot.in) ? point : best);
+    };
     if (item.kind === 'video') {
-      if (item.duration + 1e-9 < shotSec) { plan.shots.push(shot); previousMedia = item.id; previousSrc = srcOf(item); continue; }
+      if (item.duration + 1e-9 < shotSec) { useSavedFocus(); plan.shots.push(shot); previousMedia = item.id; previousSrc = srcOf(item); continue; }
       const latest = Math.max(0, item.duration - duration(b0, b1));
       const regions = usedVideo.get(item.id) ?? [];
       // 主體跳出揭露的那個鏡頭：去背用的就是素材開頭那一格，要從那一格開始播才接得上（不能另外挑起點）
@@ -632,6 +648,7 @@ function shots(ctx: Context) {
         : { from: { scale: 1 + delta, x, y }, to: { scale: 1, x: 0, y: 0 } };
     }
     // 分段：這段的轉場清單 / 頻率（null = 不用轉場）
+    useSavedFocus();
     plan.shots.push(shot);
     previousMedia = item.id;
     previousSrc = srcOf(item);

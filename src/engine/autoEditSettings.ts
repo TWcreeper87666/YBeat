@@ -15,7 +15,7 @@ import type { PopVariant } from './subjectPop';
 import type { BeatEvery } from './trigger';
 import type { RuleWhen } from './autoEdit';
 import type { SpeedVariant } from './speedRamp';
-import { applyTemplate, filledZone, zoneTemplate } from './aeBlocks';
+import { applyTemplate, defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { isFullCrop, type Crop } from './transform';
 
 type S = ReturnType<typeof useStore.getState>;
@@ -47,6 +47,12 @@ export interface AutoEditSettings {
   pick: 'all' | 'list';
   /** 片段清單（從素材分頁拖進來） */
   segs: AeSeg[];
+  /** 額外的素材集合（預設集合仍存在 pick / segs） */
+  mediaSets?: AeMediaSet[];
+  /** 全域預設素材集合 id（未指定 = 'default'） */
+  defaultMediaSetId?: string;
+  /** 預設素材集合名稱 */
+  defaultMediaSetName?: string;
   /** 使用者指定的主角（null = 自動找）；跟專案一起存 */
   lead: AeLead | null;
   /** 使用者調整的能量曲線（控制點的位置 = 整段音樂的比例） */
@@ -85,7 +91,8 @@ export interface AutoEditSettings {
 }
 export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
-export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak']; zone?: Omit<AeZoneBlocks, 'seeds'>; peakZone?: Omit<AeZoneBlocks, 'seeds'>; joint?: Omit<AeJoint, 'seed'> }
+export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak']; zone?: Omit<AeZoneBlocks, 'seeds'>; peakZone?: Omit<AeZoneBlocks, 'seeds'>; joint?: Omit<AeJoint, 'seed'>;
+  arrangement?: { a: number; b: number; zones: AeZone[]; jointCards?: AeJointCard[]; joints?: Record<string, AeJoint> } }
 
 /** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
 /** 一版自動剪輯：自己的一條小時間軸（時間從 0 開始，0 = 歌的開頭） */
@@ -105,7 +112,17 @@ export const TAKE_STYLE = [
 export type TakeStyle = Partial<Pick<AutoEditSettings, typeof TAKE_STYLE[number]>>;
 const styleOf = (s: AutoEditSettings): TakeStyle => Object.fromEntries(TAKE_STYLE.map((k) => [k, s[k]])) as TakeStyle;
 
-export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; board?: AeBoard; plan?: EditPlan }
+export interface AeJointCard {
+  id: string;
+  name?: string;
+  pop: Partial<Record<PopVariant, number>>;
+  speed: Partial<Record<'hitRamp' | 'tapeStop' | 'whooshRamp', number>>;
+  locked?: true;
+  seed: number;
+  zoneId?: string;
+}
+
+export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; jointCards?: AeJointCard[]; board?: AeBoard; plan?: EditPlan }
 
 export interface AeJoint {
   on: boolean;
@@ -127,18 +144,25 @@ export interface AeZoneBlocks {
 export interface AeBoard {
   n: number;
   shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[];
+  /** Additional user-placed cuts in beat coordinates. */
+  cuts?: number[];
   locks?: string[];
 }
 
 /** 分段：歌的 t0..t1 秒（吸附在拍上、不重疊），每個欄位存獨立設定。 */
 export interface AeZone {
   id: string; t0: number; t1: number;
+  /** Another zone supplies this segment's block settings; shot rerolls stay local. */
+  groupId?: string;
+  name?: string;
   cuts: AeZoneBlocks['cuts'];
   tr: AeZoneBlocks['tr'];
   speed: AeZoneBlocks['speed'];
   fx: AeZoneBlocks['fx'];
   locks?: string[];
   seeds: AeZoneBlocks['seeds'];
+  mediaSetId?: string;
+  unlinked?: boolean;
   prompt?: string;
 }
 
@@ -146,7 +170,18 @@ export interface AeZone {
 export interface AeLead { emb: number[]; thumb: string; /** 只有別人的片段也用（追蹤、推近照樣只對主角） */ mixed?: true }
 
 /** 指定片段：影片的 a..b 秒（圖片 a = b = 0 = 整張） */
-export interface AeSeg { id: string; mediaId: string; a: number; b: number; /** 使用者取的名稱（沒有 = 素材名稱） */ name?: string; /** 裁切框（沒有 = 整個畫面） */ crop?: Crop }
+export type AeFocusPoint = { t: number; x: number; y: number; w: number; h: number };
+export interface AeSeg { id: string; mediaId: string; a: number; b: number; /** 使用者取的名稱（沒有 = 素材名稱） */ name?: string; /** 裁切框（沒有 = 整個畫面） */ crop?: Crop; /** 這個素材片段可重用的對焦點，t 相對片段開頭 */ focuses?: AeFocusPoint[] }
+
+export interface AeMediaSet {
+  id: string;
+  name: string;
+  pick: 'all' | 'list';
+  segs: AeSeg[];
+  order?: PlanOptions['order'];
+  analyze?: boolean;
+  lead?: AeLead | null;
+}
 
 /** 整段（影片 0..長度、圖片 0..0） */
 export const wholeSeg = (m: Media, id: string): AeSeg => ({ id, mediaId: m.id, a: 0, b: m.kind === 'video' ? m.duration : 0 });
@@ -155,14 +190,14 @@ export const wholeSeg = (m: Media, id: string): AeSeg => ({ id, mediaId: m.id, a
  * 自動剪輯用的素材：指定片段 = 虛擬素材（id 不同、duration = 片段長度、from = 在原素材的起點、srcId = 原素材）。
  * 編排器、抽樣、AI 導演都把它當一般素材；套用成時間軸片段時才換回原素材 + 加上 from。
  */
-export type Footage = Media & { from?: number; srcId?: string; /** 只用畫面的這一塊（分析結果換到框內座標；放上時間軸時放大位移成只看得到框內） */ crop?: Crop };
+export type Footage = Media & { from?: number; srcId?: string; focuses?: AeFocusPoint[]; /** 只用畫面的這一塊（分析結果換到框內座標；放上時間軸時放大位移成只看得到框內） */ crop?: Crop };
 
-/** 這次要剪的素材：有指定片段就用片段，沒有就用素材庫（扣掉取消勾選的） */
-export function aeFootage(s: S, st: AutoEditSettings): Footage[] {
+/** 單一素材集合的可用素材 */
+export function mediaSetFootage(s: S, set: Pick<AeMediaSet, 'pick' | 'segs'>): Footage[] {
   const lib = footage(s);
-  if (st.pick !== 'list') return lib;
+  if (set.pick !== 'list') return lib;
   const out: Footage[] = [];
-  for (const g of st.segs) {
+  for (const g of set.segs) {
     const m = lib.find((x) => x.id === g.mediaId);
     if (!m) continue;
     if (m.kind !== 'video') {
@@ -171,9 +206,37 @@ export function aeFootage(s: S, st: AutoEditSettings): Footage[] {
     }
     const a = Math.max(0, Math.min(g.a, m.duration)), b = Math.max(a, Math.min(g.b, m.duration));
     if (b - a < 0.2) continue;
-    out.push({ ...m, id: `${m.id}@${g.id}`, srcId: m.id, from: a, duration: b - a, name: m.name, ...(isFullCrop(g.crop) ? {} : { crop: g.crop }) });
+    out.push({ ...m, id: `${m.id}@${g.id}`, srcId: m.id, from: a, duration: b - a, name: m.name, focuses: g.focuses, ...(isFullCrop(g.crop) ? {} : { crop: g.crop }) });
   }
   return out;
+}
+
+/** 這次要剪的素材：預設集合（有指定片段就用片段，沒有就用素材庫） */
+export function aeFootage(s: S, st: AutoEditSettings): Footage[] {
+  return mediaSetFootage(s, st);
+}
+
+/** 所有素材集合用到的素材聯集（預先抽樣 / 分析用） */
+export function allAeFootage(s: S, st: AutoEditSettings): Footage[] {
+  const sets: Pick<AeMediaSet, 'pick' | 'segs'>[] = [st, ...(st.mediaSets ?? [])];
+  const seen = new Set<string>();
+  const out: Footage[] = [];
+  for (const set of sets) {
+    for (const f of mediaSetFootage(s, set)) {
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      out.push(f);
+    }
+  }
+  return out;
+}
+
+export function resolveMediaSet(st: AutoEditSettings, id?: string): AeMediaSet {
+  if (id && id !== 'default') {
+    const found = st.mediaSets?.find((s) => s.id === id);
+    if (found) return found;
+  }
+  return { id: 'default', name: '素材', pick: st.pick, segs: st.segs, order: st.order };
 }
 
 /** 轉場的權重：沒列到的用 '*'（風格只用一個轉場時 = 0），都沒有 = 1 */
@@ -201,11 +264,61 @@ export function saveMyStyle(name: string) {
   const nm = name.trim();
   if (!nm) return;
   const old = st.myStyles.find((x) => x.name === nm);
+  const song = st.song;
+  const zones = song ? lastTake.zones().list : [];
   const m: MyStyle = {
     id: old?.id ?? uid(), name: nm, params: { ...st.params }, rules: structuredClone(st.rules), trWeights: { ...st.trWeights },
     density: st.density, intensity: st.intensity, peak: st.peak ? structuredClone(st.peak) : undefined,
+    ...(song && zones.length ? { arrangement: { a: song.a, b: song.b, zones: structuredClone(zones),
+      ...(song.jointCards ? { jointCards: structuredClone(song.jointCards) } : {}),
+      ...(song.joints ? { joints: structuredClone(song.joints) } : {}) } } : {}),
   };
   st.set({ myStyles: old ? st.myStyles.map((x) => (x.id === m.id ? m : x)) : [...st.myStyles, m], recipe: `my:${m.id}` });
+}
+
+/** Fit a saved arrangement to the current song while leaving its music and footage selection in place. */
+export function linkTemplateEntrances(song: AeSong, zones: AeZone[], popVariants: PopVariant[], force = false): AeSong {
+  if (song.jointCards && !force) return song;
+  const makeCard = (zone: AeZone) => {
+    const joint = song.joints?.[zone.id] ?? defaultJoint(popVariants, true);
+    return { id: uid(), zoneId: force || joint.on ? zone.id : undefined, locked: joint.locked,
+      pop: structuredClone(joint.pop), speed: structuredClone(joint.speed), seed: joint.seed };
+  };
+  if (force) {
+    const cards = song.jointCards ?? [];
+    const loose = cards.filter((card) => !card.zoneId);
+    const assignments = new Map<string, string>();
+    const added: AeJointCard[] = [];
+    for (const zone of zones.slice(1).filter((item) => !cards.some((card) => card.zoneId === item.id))) {
+      const card = loose.shift();
+      if (card) assignments.set(card.id, zone.id);
+      else added.push(makeCard(zone));
+    }
+    return { ...song, jointCards: [...cards.map((card) => assignments.has(card.id)
+      ? { ...card, zoneId: assignments.get(card.id) } : card), ...added] };
+  }
+  return { ...song, jointCards: zones.slice(1).map(makeCard) };
+}
+
+export function songFromTemplate(style: MyStyle, song: AeSong): AeSong {
+  const saved = style.arrangement;
+  if (!saved?.zones.length) return song;
+  const scale = (time: number) => song.a + (time - saved.a) / Math.max(.001, saved.b - saved.a) * (song.b - song.a);
+  const ids = new Map(saved.zones.map((zone) => [zone.id, uid()]));
+  const zones = saved.zones.map((zone) => {
+    const { mediaSetId: _media, ...rest } = zone;
+    return { ...structuredClone(rest), id: ids.get(zone.id)!, t0: scale(zone.t0), t1: scale(zone.t1),
+      groupId: zone.groupId ? ids.get(zone.groupId) : undefined, seeds: zoneSeeds() };
+  });
+  const jointCards = saved.jointCards?.map((card) => ({ ...structuredClone(card), id: uid(),
+    zoneId: card.zoneId ? ids.get(card.zoneId) : undefined, seed: zoneSeeds().cuts }));
+  const joints = saved.joints ? Object.fromEntries(Object.entries(saved.joints).flatMap(([id, joint]) => {
+    const target = ids.get(id);
+    return target ? [[target, { ...structuredClone(joint), seed: zoneSeeds().cuts }]] : [];
+  })) : undefined;
+  return linkTemplateEntrances({ ...song, zones, joints, jointCards,
+    board: song.board ? { n: song.board.n, shots: [] } : undefined, plan: undefined },
+  zones, useAutoEdit.getState().popVariants);
 }
 
 /** Save one zone as a reusable style template. The current style supplies the
@@ -242,7 +355,9 @@ export function deleteMyStyle(id: string) {
 }
 
 const DEFAULTS = (): Omit<AutoEditSettings, 'analysis' | 'direction' | 'myStyles'> => ({
-  song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null, recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), peak: undefined, density: 1, intensity: 0.5,
+  song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null,
+  mediaSets: undefined, defaultMediaSetId: undefined, defaultMediaSetName: undefined,
+  recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), peak: undefined, density: 1, intensity: 0.5,
   kenBurns: true, order: 'library', analyze: true, director: false, directorNote: '', shape: FLAT_SHAPE(),
   popOn: true, popVariants: ['step'], popsPer32: 1, popText: '',
   speedOn: true, speedVariants: ['beatPulse'], speedsPer32: 2, speedIntensity: 0.5, speedEvery: false, speedBoost: 1,
@@ -295,6 +410,7 @@ registerAutoEditRelink((oldId, newId) => {
   const ae = useAutoEdit.getState();
   useAutoEdit.setState({
     segs: ae.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g),
+    mediaSets: ae.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g) })),
     song: relinkSong(ae.song, oldId, newId) ?? null,
     takes: ae.takes.map((t) => ({ ...t,
       clips: t.clips.map((c) => ITEM_TYPES.clip.relinkMedia(c, oldId, newId)),
@@ -304,6 +420,14 @@ registerAutoEditRelink((oldId, newId) => {
     })),
   });
 });
+
+// 面板設定可以 Ctrl+Z（必須先於 takes 同步訂閱，否則巢狀 setState 會把新狀態記成復原起點）
+trackHistory(
+  'autoEdit',
+  useAutoEdit,
+  ({ analysis: _a, direction: _d, director: _dr, set: _s, reset: _r, resetStyle: _rs, ...rest }) => rest as Record<string, unknown>,
+  (v) => useAutoEdit.setState(v as Partial<AutoEditSettings>),
+);
 
 // 正在編輯的那一版：歌 / 編排 / 風格改了就記到那一版（切到別版、載入專案時不算）
 useAutoEdit.subscribe((s, p) => {
@@ -324,14 +448,6 @@ export function openTake(id: string) {
   const song = take.song ?? (cur ? { ...cur, board: undefined, plan: undefined } : null);
   useAutoEdit.setState({ lastTake: { id, sig: '' }, song, ...(take.style ? structuredClone(take.style) : {}) });
 }
-
-// 面板設定可以 Ctrl+Z（分析結果、AI 導演的結果是算出來的，不記錄；AI 導演開關在 AI 分頁，跟「自動套用」一樣是偏好，也不記錄）
-trackHistory(
-  'autoEdit',
-  useAutoEdit,
-  ({ analysis: _a, direction: _d, director: _dr, set: _s, reset: _r, resetStyle: _rs, ...rest }) => rest as Record<string, unknown>,
-  (v) => useAutoEdit.setState(v as Partial<AutoEditSettings>),
-);
 
 /** 上一版還能不能被「再一版」換掉、目前的分段（autoEditApply 設定；給 AI 工具看，避免 import 循環） */
 export const lastTake = { replaceable: () => false, zones: (): { auto: boolean; list: AeZone[] } => ({ auto: true, list: [] }) };

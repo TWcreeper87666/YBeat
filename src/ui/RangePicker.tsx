@@ -15,6 +15,7 @@ import { FULL_CROP, isFullCrop, type Crop } from '../engine/transform';
 import { useLayout } from './uiStore';
 import { ViewScrollbar, wheelViewAction } from './wheelView';
 import { dragPan } from './middlePan';
+import { getAudioBuffer } from '../engine/audio';
 
 export { isFullCrop, type Crop };
 
@@ -105,11 +106,39 @@ export function RangePicker({ m, init, others = [], editing, outsideClose = true
   /** 拖曳中的跳轉：上一次 seek 還沒完成就先記著，完成後再跳到最新位置（跟素材預覽一樣） */
   const target = useRef<number | null>(null);
   const scrubbing = useRef(false);
+  const scrubAudio = useRef<{ context: AudioContext; buffer: AudioBuffer | null; source: AudioBufferSourceNode | null; last: number } | null>(null);
+  useEffect(() => {
+    if (!audio) return;
+    const state = { context: new AudioContext({ latencyHint: 'interactive' }), buffer: null as AudioBuffer | null,
+      source: null as AudioBufferSourceNode | null, last: 0 };
+    scrubAudio.current = state;
+    let active = true;
+    void getAudioBuffer(m.url).then((buffer) => { if (active) state.buffer = buffer; });
+    return () => { active = false; state.source?.stop(); void state.context.close(); scrubAudio.current = null; };
+  }, [audio, m.url]);
+  const previewAudio = (time: number) => {
+    const state = scrubAudio.current;
+    if (!audio || !state?.buffer || performance.now() - state.last < 45) return;
+    const length = Math.min(.09, state.buffer.duration - time);
+    if (length <= 0) return;
+    state.last = performance.now();
+    void state.context.resume();
+    state.source?.stop();
+    const source = state.context.createBufferSource();
+    const gain = state.context.createGain();
+    source.buffer = state.buffer;
+    source.connect(gain).connect(state.context.destination);
+    gain.gain.setValueAtTime(.65, state.context.currentTime);
+    gain.gain.linearRampToValueAtTime(0, state.context.currentTime + length);
+    source.start(0, time, length);
+    state.source = source;
+  };
   const seek = (x: number) => {
     const v = video.current;
     const c = Math.max(0, Math.min(dur, x));
     target.current = c;
     setT(c);
+    if (scrubbing.current) previewAudio(c);
     if (v && !v.seeking) v.currentTime = c;
   };
 

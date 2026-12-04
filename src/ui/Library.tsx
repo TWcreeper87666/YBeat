@@ -157,11 +157,19 @@ export const closePicker = () => usePicker.setState({ req: null });
 export const pickerOpen = () => !!usePicker.getState().req;
 
 /** 打開挑選視窗，出現在 anchor（按下的按鈕）旁邊；同一個按鈕再按一次 = 關掉 */
-export function openPicker(anchor: Element | null, title: string, body: PickerReq['body'], size?: { w: number }) {
+export function openPicker(anchor: Element | null, title: string, body: PickerReq['body'], size?: { w?: number; x?: number; y?: number }) {
   const cur = usePicker.getState().req;
   if (anchor && cur?.anchor === anchor) return closePicker();
   const r = anchor?.getBoundingClientRect();
-  usePicker.setState({ req: { title, body, anchor, x: r ? r.left : innerWidth / 2 - 180, y: r ? r.bottom + 4 : 120, ...(size ? { w: size.w } : {}), ...(cur ? { keepPos: true as const } : {}) } });
+  usePicker.setState({ req: {
+    title,
+    body,
+    anchor,
+    x: size?.x ?? (r ? r.left : innerWidth / 2 - 180),
+    y: size?.y ?? (r ? r.bottom + 4 : 120),
+    ...(size?.w ? { w: size.w } : {}),
+    ...(cur && anchor ? { keepPos: true as const } : {}),
+  } });
 }
 
 /** 目前開著的挑選視窗是哪個按鈕打開的（那個按鈕可以標成「編輯中」） */

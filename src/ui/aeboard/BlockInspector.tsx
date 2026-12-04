@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { $t, displayName } from '../../i18n';
 import { useStore } from '../../store';
 import { saveZoneStyle, useAutoEdit, type AeZone } from '../../engine/autoEditSettings';
-import { currentZones, editZones, songSource, zoneBeat } from '../../engine/autoEditApply';
+import { aeSong, currentZones, editZones, songSource, zoneBeat } from '../../engine/autoEditApply';
 import { applyTemplate, blockLocked, defaultJoint, filledZone, rerollZone, zoneSeeds, zoneTemplate, type BlockRow } from '../../engine/aeBlocks';
 import { editZoneCells, useAeBoardEdit, type BoardSelection } from '../../engine/aeBoardEdit';
 import { CommitNumber } from '../DragNumber';
@@ -15,7 +15,7 @@ type Sel = Extract<NonNullable<BoardSelection>, { kind: 'cell' | 'column' | 'joi
 const line = (label: string, node: React.ReactNode) => <div className="ec-row" key={label}><div className="ec-left ec-plain">
   <span className="ec-label">{label}</span><div className="ec-node">{node}</div></div></div>;
 const number = (value: number, onCommit: (value: number) => void, max = 100, suffix = '') =>
-  <CommitNumber variant="text" value={value} min={0} max={max} step={1} decimals={0} suffix={suffix} onCommit={onCommit} />;
+  <CommitNumber value={value} min={0} max={max} step={1} decimals={0} suffix={suffix} onCommit={onCommit} />;
 
 export function BlockInspector({ selection }: { selection: Sel }) {
   const st = useAutoEdit(), board = useAeBoardEdit((s) => s.board);
@@ -51,7 +51,7 @@ export function BlockInspector({ selection }: { selection: Sel }) {
     rows.push(line($t('給 AI 的指示'), <textarea className="text-input" defaultValue={zone.prompt ?? ''}
       onBlur={(e) => edit('all', (old) => ({ ...old, prompt: e.currentTarget.value.trim() || undefined }))} />));
   } else if (selection.kind === 'joint') {
-    const song = st.song, joint = song?.joints?.[zone.id] ?? { ...defaultJoint(st.popVariants), seed: zoneSeeds(zone.id).cuts };
+    const song = aeSong(useStore.getState(), st), joint = song?.joints?.[zone.id] ?? { ...defaultJoint(st.popVariants), seed: zoneSeeds(zone.id).cuts };
     const jointEdit = (change: (old: typeof joint) => typeof joint) => {
       if (!song || joint.locked) return;
       void editZoneCells(() => st.set({ song: { ...song, joints: { ...song.joints, [zone.id]: change(joint) } } }), 'joints');
@@ -59,7 +59,7 @@ export function BlockInspector({ selection }: { selection: Sel }) {
     rows.push(line($t('啟用'), <Switch v={joint.on} on={(on) => jointEdit((old) => ({ ...old, on }))} />));
     rows.push(line($t('動畫'), <div className="aeb-weight-list">{POP_ORDER.map((v) => <label key={v}>{animName(v)}
       {number(joint.pop[v] ?? 0, (weight) => jointEdit((old) => ({ ...old, pop: { ...old.pop, [v]: weight } })), 10)}</label>)}</div>));
-    rows.push(line($t('邊界變速'), <div className="aeb-weight-list">{(['hitRamp', 'tapeStop', 'whooshRamp'] as const).map((v) => <label key={v}>{$t(SPEED_NAMES[v])}
+    rows.push(line($t('進場變速'), <div className="aeb-weight-list">{(['hitRamp', 'tapeStop', 'whooshRamp'] as const).map((v) => <label key={v}>{$t(SPEED_NAMES[v])}
       {number(joint.speed[v] ?? 0, (weight) => jointEdit((old) => ({ ...old, speed: { ...old.speed, [v]: weight } })), 10)}</label>)}</div>));
     rows.push(line($t('鎖住'), <Switch v={!!joint.locked} on={(on) => {
       if (!song) return;
@@ -100,6 +100,6 @@ export function BlockInspector({ selection }: { selection: Sel }) {
     rows.push(line($t('鎖住'), <Switch v={!!zone.locks?.includes(row)} on={() => toggleLock()} />));
   }
   return <div className="ec plain aeb-inspector"><div className="ec-row ec-header"><div className="ec-left"><div className="ec-title">
-    <span className="ae-role">{selection.kind === 'joint' ? $t('交界') : selection.kind === 'column' ? $t('分段') : $t(row.split(':')[0])}</span>
+    <span className="ae-role">{selection.kind === 'joint' ? $t('段落進場') : selection.kind === 'column' ? $t('分段') : $t(row.split(':')[0])}</span>
     <span className="ec-name">{Math.round(zone.t0 * 10) / 10}–{Math.round(zone.t1 * 10) / 10}s</span></div></div></div>{rows}</div>;
 }

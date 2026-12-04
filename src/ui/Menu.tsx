@@ -1,5 +1,5 @@
 import { $t, keyLabel } from '../i18n';
-import { Check, ChevronRight } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronRight, Clapperboard, Gauge, GripVertical, Sparkles } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { closeMenu, openMenu, useConfirm, useDrag, useMenu, useToast, type MenuItem } from './uiStore';
 import { installFocusGuard, isTextField } from './focus';
@@ -154,6 +154,18 @@ export function MenuBar({ menus }: { menus: { label: string; items: () => MenuIt
 export function DragGhost() {
   const drag = useDrag((s) => s.drag);
   if (!drag || drag.payload.kind === 'files') return null;
+  if (drag.visual === 'aeb') {
+    const kind = drag.payload.kind === 'anim' ? 'pop' : drag.payload.kind === 'module'
+      ? drag.payload.moduleKind === 'effect' ? 'fx' : drag.payload.moduleKind === 'transition' ? 'tr' : 'speed' : 'fx';
+    const content = document.querySelector<HTMLElement>('.ae-tab .aeb-canvas-content');
+    const zoom = content ? new DOMMatrixReadOnly(getComputedStyle(content).transform).a : 1;
+    return <div className={`aeb-pointer-block ${kind}`} style={{ left: drag.x, top: drag.y, transform: `translate(-50%, -50%) scale(${zoom})` }}>
+      <GripVertical size={12} />
+      {kind === 'tr' ? <ArrowLeftRight size={12} /> : kind === 'speed' ? <Gauge size={12} />
+        : kind === 'pop' ? <Clapperboard size={12} /> : <Sparkles size={12} />}
+      <span>{drag.label}</span>
+    </div>;
+  }
   const ok = !!drag.target && !(drag.target.kind === 'clip' && !drag.target.valid);
   const color = drag.payload.kind === 'color' ? drag.payload.color : undefined;
   return (

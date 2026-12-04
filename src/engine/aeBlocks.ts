@@ -52,8 +52,7 @@ export function rerollZone(zone: AeZone, row: Exclude<BlockRow, 'joints'> | 'all
   }
   if (blockLocked(zone, row, [], rowLocks)) return zone;
   const key = row.startsWith('fx:') ? 'fx' : row;
-  if (!zone.seeds) return zone;
-  return { ...zone, seeds: { ...zone.seeds, [key]: randomSeed() } };
+  return { ...zone, seeds: { ...(zone.seeds ?? zoneSeeds()), [key]: randomSeed() } };
 }
 
 export function applyTemplate(zone: AeZone, template: AeZoneBlocks, rowLocks: readonly string[] = []): AeZone {
@@ -74,12 +73,25 @@ export function splitZone(list: AeZone[], id: string, at: number, nextId: string
     ? [{ ...zone, t1: at }, { ...zone, id: nextId, t0: at, seeds: zoneSeeds() }] : [zone]);
 }
 
-export function mergeZone(list: AeZone[], id: string): AeZone[] {
-  const index = list.findIndex((zone) => zone.id === id), next = list[index + 1];
-  return next ? list.filter((zone) => zone.id !== next.id).map((zone) => zone.id === id ? { ...zone, t1: next.t1 } : zone) : list;
+export function mergeZone(list: AeZone[], id: string, targetId?: string): AeZone[] {
+  const selected = list.find((zone) => zone.id === id);
+  if (!selected) return list;
+  const rootId = selected.groupId ?? selected.id;
+  const index = list.findIndex((zone) => zone.id === id);
+  const target = targetId ? list.find((zone) => zone.id === targetId) : list.slice(index + 1).find((zone) => (zone.groupId ?? zone.id) !== rootId);
+  if (!target) return list;
+  if ((target.groupId ?? target.id) === rootId) return list.map((zone) => zone.id === target.id || zone.id === rootId
+    ? { ...zone, unlinked: undefined } : zone);
+  const targetRoot = target.groupId ?? target.id;
+  return list.map((zone) => zone.id === targetRoot || zone.groupId === targetRoot ? { ...zone, groupId: rootId, unlinked: undefined }
+    : zone.id === rootId ? { ...zone, unlinked: undefined } : zone);
 }
 
 export function deleteZone(list: AeZone[], id: string): AeZone[] {
   const index = list.findIndex((zone) => zone.id === id), prior = list[index - 1], removed = list[index];
-  return prior && removed ? list.filter((zone) => zone.id !== id).map((zone) => zone.id === prior.id ? { ...zone, t1: removed.t1 } : zone) : list;
+  if (!prior || !removed) return list;
+  const successor = list.find((zone) => zone.groupId === removed.id);
+  return list.filter((zone) => zone.id !== id).map((zone) => zone.id === prior.id ? { ...zone, t1: removed.t1 }
+    : zone.id === successor?.id ? { ...zone, groupId: undefined }
+    : zone.groupId === removed.id ? { ...zone, groupId: successor?.id } : zone);
 }

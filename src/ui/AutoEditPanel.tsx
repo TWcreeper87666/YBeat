@@ -1,5 +1,5 @@
 import { useSession } from '../sessionStore';
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Dices, ImagePlus, Pencil, RotateCcw, Save, Trash2, Wand2, X } from 'lucide-react';
 import { $t, displayName } from '../i18n';
 import { useStore } from '../store';
@@ -9,7 +9,7 @@ import type { Module } from '../modules/builtin';
 import { type Recipe, type RecipeId } from '../engine/autoEdit';
 import { STYLE_IDS } from '../engine/autoEditStyles';
 import { SPEED_NAMES, SPEED_VARIANTS } from '../engine/speedRamp';
-import { deleteMyStyle, myStyleSettings, renameMyStyle, saveMyStyle, styleSettings, type StyleKey } from '../engine/autoEditSettings';
+import { deleteMyStyle, linkTemplateEntrances, mediaSetFootage, myStyleSettings, renameMyStyle, saveMyStyle, songFromTemplate, styleSettings, type StyleKey } from '../engine/autoEditSettings';
 import { presample } from '../engine/mediaSampler';
 import { aeFootage, aeSong, footage, generateAutoEdit, songSource, useAutoEdit, useAutoEditRun, type AutoEditSettings } from '../engine/autoEditApply';
 import { trWeight } from '../engine/autoEditSettings';
@@ -25,13 +25,24 @@ import { currentZones, editZones, zoneBeat } from '../engine/autoEditApply';
 import { applyTemplate, zoneTemplate } from '../engine/aeBlocks';
 import { saveZoneStyle } from '../engine/autoEditSettings';
 import { openMenu } from './uiStore';
-import { LeadDialog, openLeadDialog } from './LeadDialog';
+import { openLeadDialog } from './LeadDialog';
 import { useDrag, usePreviewFx } from './uiStore';
 import { useDock } from './Dock';
 import { applySettings } from '../engine/aeBoardEdit';
 
 /** 面板上改設定：預覽先停（不然一邊播一邊改） */
 const set = (p: Partial<AutoEditSettings>, mode?: 'fresh' | 'tr' | 'fx') => { pausePreviews(); applySettings(p, mode); };
+const selectTemplate = (value: StyleKey) => {
+  if (value === 'custom') return;
+  const st = useAutoEdit.getState();
+  const saved = st.myStyles.find((style) => `my:${style.id}` === value);
+  set(saved ? myStyleSettings(saved) : styleSettings(value as RecipeId));
+  const activeSong = useAutoEdit.getState().song;
+  if (!activeSong) return;
+  useAutoEdit.getState().set({ song: saved?.arrangement
+    ? songFromTemplate(saved, activeSong)
+    : linkTemplateEntrances(activeSong, currentZones().list, useAutoEdit.getState().popVariants, true) });
+};
 /** 改特效層 / 轉場權重 = 風格變「自訂」（數字照舊） */
 const setCustom = (p: Partial<AutoEditSettings>) => {
   const st = useAutoEdit.getState();
@@ -106,6 +117,166 @@ const styleName = (v: RecipeId) => ({
 })[v];
 // ───────────── 面板 ─────────────
 
+export function AeFootagePanel({ setId = 'default' }: { setId?: string }) {
+  const beatVersion = useBeatVersion();
+  const st = useAutoEdit();
+  const media = useStore((x) => x.media);
+  const feet = useMemo(() => footage({ ...useStore.getState(), media }), [media]);
+  const analyze = useAutoEdit((x) => x.analyze);
+  const director = useAutoEdit((x) => x.director);
+  const customSet = useAutoEdit((x) => setId === 'default' ? undefined : x.mediaSets?.find((s) => s.id === setId));
+  const defaultSegs = useAutoEdit((x) => x.segs);
+  const defaultPick = useAutoEdit((x) => x.pick);
+  const segs = setId === 'default' ? defaultSegs : customSet?.segs ?? [];
+  const pick = setId === 'default' ? defaultPick : customSet?.pick ?? 'list';
+  const order = setId === 'default' ? st.order : customSet?.order ?? st.order;
+  const setAnalyze = setId === 'default' ? st.analyze : customSet?.analyze ?? st.analyze;
+  const setLead = setId === 'default' ? st.lead : customSet?.lead ?? null;
+  const setMediaSet = (patch: { pick?: 'all' | 'list'; segs?: typeof segs; order?: typeof order; analyze?: boolean; lead?: typeof st.lead }) => {
+    if (setId === 'default') set(patch);
+    else set({ mediaSets: (useAutoEdit.getState().mediaSets ?? []).map((s) => (s.id === setId ? { ...s, ...patch } : s)) });
+  };
+  const using = useMemo(() => mediaSetFootage({ ...useStore.getState(), media }, { pick, segs }), [media, segs, pick]);
+  useEffect(() => {
+    if (setId !== 'default') return;
+    const list = using.filter((m) => analyze || director);
+    if (!list.length) return;
+    let stop = false;
+    const t = setTimeout(() => void presample(list, () => stop || useAutoEditRun.getState().running), 800);
+    return () => { stop = true; clearTimeout(t); };
+  }, [setId, using, analyze, director]);
+  useBeatVersion();
+  void beatVersion;
+  const dropOver = useDrag((x) => x.drag?.target?.kind === 'autoEdit' && (!x.drag.target.setId || x.drag.target.setId === setId));
+  const leadDropOver = useDrag((x) => x.drag?.target?.kind === 'aeLead' && (!x.drag.target.setId || x.drag.target.setId === setId));
+
+  return (
+    <div className={`auto-edit-panel ae-segs-drop ${dropOver ? 'drop-here' : ''}`} data-media-set-id={setId}>
+      {setId === 'default' && <AeRangeDialog />}
+      <div className="ae-cols">
+        <div className="ae-col ae-side">
+          <div className="ae-card">
+            <div className="ae-card-head">
+              <span>{pick === 'list' ? $t('{0} 段', segs.length) : $t('全部素材（{0}）', feet.length)}</span>
+              <span className="ae-head-actions">
+                {(pick === 'all' ? feet.length > 0 : segs.length > 0) && <button className="link" onClick={() => setMediaSet({ pick: 'list', segs: [] })}>{$t('全部移除')}</button>}
+                {pick === 'list' && <button className="link" onClick={() => setMediaSet({ pick: 'all', segs: [] })}>{$t('用全部素材')}</button>}
+              </span>
+            </div>
+            <div className="ae-line ae-order">
+              <span className="ae-label">{$t('素材順序')}</span>
+              <Seg value={order} on={(v) => setMediaSet({ order: v })} opts={[{ v: 'library', label: $t('清單順序') }, { v: 'shuffle', label: $t('隨機') }, { v: 'bag', label: $t('輪流') }]} />
+            </div>
+            <div className="ae-smart">
+              <Check v={setAnalyze} on={(v) => setMediaSet({ analyze: v })} title={$t('依運動量、畫質、有沒有人、原本的剪接點挑片段')}>{$t('分析影片內容')}</Check>
+              <div className="ae-lead-wrap"><span className="ae-label">{$t('主角')}</span>
+                <div className={`ae-lead-card ae-lead-drop lib-thumb ${leadDropOver ? 'drop-here' : ''}`} role="button" tabIndex={0}
+                  onClick={(e) => openPicker(e.currentTarget, $t('選擇素材'), (close) => <AnimMediaPicker onPick={(id) => { close(); openLeadDialog(id, setId); }} />)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.currentTarget.click(); }}>
+                  {setLead ? <><img src={setLead.thumb} alt="" /><button className="ec-icon ae-lead-clear" title={$t('清除')} onClick={(e) => { e.stopPropagation(); setMediaSet({ lead: null }); }}><X size={15} /></button></>
+                    : <span><ImagePlus size={26} />{$t('主角')}</span>}
+                </div>
+              </div>
+              {setLead && <Check v={!setLead.mixed} on={(v) => { const { mixed: _, ...l } = setLead!; setMediaSet({ lead: v ? l : { ...l, mixed: true } }); }}>{$t('避開沒有主角的片段')}</Check>}
+            </div>
+            <SegList setId={setId} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AeStylePanel({ compact = false }: { compact?: boolean }) {
+  const beatVersion = useBeatVersion();
+  const st = useAutoEdit();
+  const media = useStore((x) => x.media);
+  const segs = useAutoEdit((x) => x.segs);
+  const pick = useAutoEdit((x) => x.pick);
+  const using = useMemo(() => aeFootage({ ...useStore.getState(), media }, useAutoEdit.getState()), [media, segs, pick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const song = aeSong({ ...useStore.getState(), media }, st);
+  const songSrc = useMemo(() => (song ? songSource({ ...useStore.getState(), media }, song) : null), [song?.mediaId, song?.a, song?.b, media, beatVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [naming, setNaming] = useState<{ mode: 'save' | 'rename'; text: string } | null>(null);
+  const mine = st.myStyles.find((x) => `my:${x.id}` === st.recipe);
+  const run = useAutoEditRun();
+  const canGo = !run.running && !!songSrc && using.length > 0;
+  const board = useAeBoardEdit((s) => s.board);
+  const hasTake = st.takes.some((t) => t.id === st.lastTake?.id);
+  const reroll = (all = false) => {
+    if (board && !useAutoEditRun.getState().running) void editBoard(board, all ? { all: true } : { cuts: true, shots: true, tr: true, fx: true });
+  };
+
+  if (compact) return <div className="aeb-toolbar-template">
+    <span>{$t('模板')}</span>
+    <select className="select" aria-label={$t('模板')} value={st.recipe} onChange={(e) => {
+      selectTemplate(e.target.value as StyleKey);
+    }}>
+      {STYLE_IDS.map((v) => <option key={v} value={v}>{styleName(v)}</option>)}
+      {st.myStyles.map((saved) => <option key={saved.id} value={`my:${saved.id}`}>{saved.name}</option>)}
+      {st.recipe === 'custom' && <option value="custom">{$t('自訂')}</option>}
+    </select>
+    <button className="tbtn" title={$t('恢復預設')} onClick={() => { applySettings({}, 'fresh'); useAutoEdit.getState().resetStyle(); }}><RotateCcw size={13} /></button>
+    <button className="tbtn" title={$t('另存模板')} onClick={() => setNaming({ mode: 'save', text: mine?.name ?? '' })}><Save size={13} /></button>
+    {mine && <button className="tbtn" title={$t('重新命名')} onClick={() => setNaming({ mode: 'rename', text: mine.name })}><Pencil size={13} /></button>}
+    {mine && <button className="tbtn" title={$t('刪除')} onClick={() => deleteMyStyle(mine.id)}><Trash2 size={13} /></button>}
+    {naming && <input className="text-input" autoFocus value={naming.text} placeholder={$t('模板名稱')}
+      onChange={(e) => setNaming({ ...naming, text: e.target.value })}
+      onKeyDown={(e) => { if (e.key === 'Escape') setNaming(null); if (e.key !== 'Enter') return;
+        if (naming.mode === 'save') saveMyStyle(naming.text); else if (mine) renameMyStyle(mine.id, naming.text); setNaming(null); }}
+      onBlur={() => setNaming(null)} />}
+    {hasTake ? <>
+      <button className="tbtn" disabled={run.running || !board} onClick={() => reroll()}><Dices size={13} />{$t('重抽自動')}</button>
+      <button className="tbtn" disabled={run.running || !board} onClick={() => reroll(true)}>{$t('全部重抽')}</button>
+    </> : <button className="tbtn" disabled={!canGo} onClick={() => void generateAutoEdit(false)}><Wand2 size={13} />{$t('產生')}</button>}
+  </div>;
+
+  return (
+    <div className="auto-edit-panel">
+      <div className="ae-bar">
+        {hasTake ? <>
+          <button className="btn primary ae-go" disabled={run.running || !board} onClick={() => reroll()}><Dices size={15} />{$t('重抽自動的')}</button>
+          <button className="btn ae-go" disabled={run.running || !board} onClick={() => reroll(true)}><Dices size={15} />{$t('全部重抽')}</button>
+        </> : <button className="btn primary ae-go" disabled={!canGo} onClick={() => void generateAutoEdit(false)}><Wand2 size={15} />{$t('產生')}</button>}
+      </div>
+      <div className="ae-cols">
+        <div className="ae-col ae-side">
+          <div className="ae-card ae-style-management">
+            <div className="ae-card-head">
+              <span>{$t('風格')}</span>
+              <span className="ae-head-actions">
+                <button className="ec-icon" title={$t('風格設回預設')} onClick={() => { applySettings({}, 'fresh'); useAutoEdit.getState().resetStyle(); }}><RotateCcw size={13} /></button>
+                <button className="ec-icon" title={$t('另存風格')} onClick={() => setNaming({ mode: 'save', text: mine?.name ?? '' })}><Save size={13} /></button>
+                {mine && <button className="ec-icon" title={$t('重新命名')} onClick={() => setNaming({ mode: 'rename', text: mine.name })}><Pencil size={13} /></button>}
+                {mine && <button className="ec-icon" title={$t('刪除')} onClick={() => deleteMyStyle(mine.id)}><Trash2 size={13} /></button>}
+              </span>
+            </div>
+            {naming && (
+              <input className="text-input" autoFocus value={naming.text} placeholder={$t('風格名稱')}
+                onChange={(e) => setNaming({ ...naming, text: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setNaming(null);
+                  if (e.key !== 'Enter') return;
+                  if (naming.mode === 'save') saveMyStyle(naming.text);
+                  else if (mine) renameMyStyle(mine.id, naming.text);
+                  setNaming(null);
+                }}
+                onBlur={() => setNaming(null)} />
+            )}
+            <Seg className="ae-style ae-grid4" value={st.recipe} on={(v: StyleKey) => {
+              selectTemplate(v);
+            }}
+              opts={[
+                ...STYLE_IDS.map((v) => ({ v: v as StyleKey, label: styleName(v) })),
+                ...st.myStyles.map((m) => ({ v: `my:${m.id}` as StyleKey, label: m.name, title: m.name })),
+                ...(st.recipe === 'custom' ? [{ v: 'custom' as StyleKey, label: $t('自訂') }] : []),
+              ]} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AutoEditPanel() {
   const beatVersion = useBeatVersion();
   const st = useAutoEdit();
@@ -170,7 +341,6 @@ export function AutoEditPanel() {
   return (
     <div className={`auto-edit-panel ae-segs-drop ${dropOver ? 'drop-here' : ''}`}>
       <AeRangeDialog />
-      <LeadDialog />
       {/* 常用：產生、音樂與能量曲線、智慧挑選、素材、風格 */}
       <div className="ae-bar">
         {hasTake ? <>
@@ -244,9 +414,7 @@ export function AutoEditPanel() {
                   onBlur={() => setNaming(null)} />
               )}
               <Seg className="ae-style ae-grid4" value={st.recipe} on={(v: StyleKey) => {
-                if (v === 'custom') return;
-                const m = st.myStyles.find((x) => `my:${x.id}` === v);
-                set(m ? myStyleSettings(m) : styleSettings(v as RecipeId));
+                selectTemplate(v);
               }}
                 opts={[
                   ...STYLE_IDS.map((v) => ({ v: v as StyleKey, label: styleName(v) })),

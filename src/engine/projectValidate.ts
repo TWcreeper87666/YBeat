@@ -62,7 +62,8 @@ export function validateProject(input: unknown): ValidProject {
     const song = obj(v, path); ref(song.mediaId, mediaIds, `${path}.mediaId`); time(song, path, ['a', 'b']);
     if (song.zones !== undefined) {
       let end = -Infinity;
-      for (const [i, value] of arr(song.zones, `${path}.zones`).entries()) {
+      const zones = arr(song.zones, `${path}.zones`);
+      for (const [i, value] of zones.entries()) {
         const at = `${path}.zones[${i}]`, z = obj(value, at);
         id(z.id, `${at}.id`); time(z, at, ['t0', 't1']);
         if (Number(z.t0) < end || Number(z.t1) <= Number(z.t0)) fail(at);
@@ -88,6 +89,12 @@ export function validateProject(input: unknown): ValidProject {
         const seeds = obj(z.seeds, `${at}.seeds`);
         for (const key of ['cuts', 'tr', 'speed', 'fx', 'shots']) num(seeds[key], `${at}.seeds.${key}`);
         if (z.locks !== undefined) arr(z.locks, `${at}.locks`).forEach((x, j) => id(x, `${at}.locks[${j}]`));
+      }
+      for (const [i, value] of zones.entries()) {
+        const z = value as Record<string, unknown>;
+        if (z.groupId !== undefined && (z.groupId === z.id || !zones.some((candidate) =>
+          (candidate as Record<string, unknown>).id === z.groupId && !(candidate as Record<string, unknown>).groupId)))
+          fail(`${path}.zones[${i}].groupId`);
       }
     }
     if (song.joints !== undefined) for (const [key, value] of Object.entries(obj(song.joints, `${path}.joints`))) {
@@ -179,8 +186,30 @@ export function validateProject(input: unknown): ValidProject {
   if (p.format !== undefined) { const f = obj(p.format, 'format'); num(f.w, 'format.w'); num(f.h, 'format.h'); }
   if (p.autoEdit !== undefined) {
     const ae = obj(p.autoEdit, 'autoEdit'); if (ae.pick !== 'all' && ae.pick !== 'list') fail('autoEdit.pick');
+    const validateFocuses = (seg: Record<string, unknown>, path: string) => {
+      if (seg.focuses === undefined) return;
+      arr(seg.focuses, `${path}.focuses`).forEach((entry, index) => {
+        const at = `${path}.focuses[${index}]`, point = obj(entry, at);
+        const t = num(point.t, `${at}.t`), x = num(point.x, `${at}.x`), y = num(point.y, `${at}.y`);
+        const w = num(point.w, `${at}.w`), h = num(point.h, `${at}.h`);
+        if (t < 0 || t > Number(seg.b) - Number(seg.a) + .001 || w <= 0 || h <= 0 ||
+          x - w / 2 < -.000001 || y - h / 2 < -.000001 || x + w / 2 > 1.000001 || y + h / 2 > 1.000001) fail(at);
+      });
+    };
     const segs = arr(ae.segs, 'autoEdit.segs'); unique(segs, 'autoEdit.segs');
-    segs.forEach((x, i) => { const path = `autoEdit.segs[${i}]`, v = obj(x, path); ref(v.mediaId, mediaIds, `${path}.mediaId`); time(v, path, ['a', 'b']); });
+    segs.forEach((x, i) => { const path = `autoEdit.segs[${i}]`, v = obj(x, path); ref(v.mediaId, mediaIds, `${path}.mediaId`); time(v, path, ['a', 'b']); validateFocuses(v, path); });
+    if (ae.mediaSets !== undefined) {
+      const sets = arr(ae.mediaSets, 'autoEdit.mediaSets'); unique(sets, 'autoEdit.mediaSets');
+      sets.forEach((x, i) => {
+        const path = `autoEdit.mediaSets[${i}]`, ms = obj(x, path);
+        str(ms.name, `${path}.name`);
+        if (ms.pick !== 'all' && ms.pick !== 'list') fail(`${path}.pick`);
+        const msSegs = arr(ms.segs, `${path}.segs`); unique(msSegs, `${path}.segs`);
+        msSegs.forEach((g, j) => { const sp = `${path}.segs[${j}]`, v = obj(g, sp); ref(v.mediaId, mediaIds, `${sp}.mediaId`); time(v, sp, ['a', 'b']); validateFocuses(v, sp); });
+      });
+    }
+    if (ae.defaultMediaSetId !== undefined) id(ae.defaultMediaSetId, 'autoEdit.defaultMediaSetId');
+    if (ae.defaultMediaSetName !== undefined) str(ae.defaultMediaSetName, 'autoEdit.defaultMediaSetName');
     if (ae.lead != null) { const lead = obj(ae.lead, 'autoEdit.lead'); arr(lead.emb, 'autoEdit.lead.emb').forEach((x, i) => finite(x, `autoEdit.lead.emb[${i}]`)); str(lead.thumb, 'autoEdit.lead.thumb'); }
     validateSong(ae.song, 'autoEdit.song');
     if (ae.lastTake != null) id(obj(ae.lastTake, 'autoEdit.lastTake').id, 'autoEdit.lastTake.id');

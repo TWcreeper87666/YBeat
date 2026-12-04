@@ -1,17 +1,16 @@
-import { useSession } from '../sessionStore';
 import { create } from 'zustand';
 import { $t } from '../i18n';
 import { useStore } from '../store';
 import type { EditPlan, OverlayFxEdit } from './autoEdit';
-import { aeFootage, aeSong, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
-import { analyzeSource, cachedPrep, canReplaceLast, placePlan, planBoard, prepareAutoEdit, songSource, zoneBeat, type Prep } from './autoEditApply';
+import { aeSong, allAeFootage, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
+import { analyzeSource, cachedPrep, canReplaceLast, currentZones, editZones, placePlan, planBoard, prepareAutoEdit, songSource, zoneBeat, type Prep } from './autoEditApply';
 import type { MusicInfo } from './musicAnalysis';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { useBeatAnalysis } from './beatAnalysis';
 import { toast } from '../ui/uiStore';
 import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
 import type { PlanPop } from './subjectPop';
-import { applyTemplate, zoneTemplate } from './aeBlocks';
+import { applyTemplate, mergeZone, rerollZone, zoneTemplate } from './aeBlocks';
 
 export type BoardSelection =
   | { kind: 'cut' | 'shot' | 'pop' | 'speed' | 'overlay' | 'tr'; beats: number[]; lane?: number }
@@ -58,16 +57,9 @@ interface BoardState {
 }
 export const useAeBoardEdit = create<BoardState>((set) => ({
   prep: null, view: null, plan: null, board: null, selection: null, snap: 1, preparing: false, error: null, reveal: null,
-  select: (selection) => {
-    set({ selection });
-    // 編排和時間軸的選取只留一個（屬性分頁顯示最後選的那個）
-    if (selection && useSession.getState().selection) useSession.setState({ selection: null, selected: [] });
-  },
+  select: (selection) => set({ selection }),
   setSnap: (snap) => set({ snap }),
 }));
-useSession.subscribe((s, p) => {
-  if (s.selection && s.selection !== p.selection && useAeBoardEdit.getState().selection) useAeBoardEdit.setState({ selection: null });
-});
 
 
 let preparing: Promise<void> | null = null;
@@ -79,7 +71,7 @@ export function refreshBoardView() {
   const prep = cachedPrep();
   const valid = song.board?.n === n;
   const music = st.analysis?.key === `${song.mediaId}:${song.a}:${song.b - song.a}` ? st.analysis.info : prep?.music ?? null;
-  const view = { n, song, music, media: aeFootage(s, st) };
+  const view = { n, song, music, media: allAeFootage(s, st) };
   const derived = valid && !song.plan && prep ? planBoard(prep, song.board) : !valid && prep ? planBoard(prep) : null;
   useAeBoardEdit.setState({ view, board: valid ? song.board! : derived?.board ?? null,
     plan: valid ? song.plan ?? derived?.plan ?? null : derived?.plan ?? null,
@@ -127,7 +119,7 @@ export function ensurePrep(retry = 2): Promise<void> {
 }
 
 useAutoEdit.subscribe((state, prev) => {
-  if (state.song !== prev.song || state.analysis !== prev.analysis || state.segs !== prev.segs || state.pick !== prev.pick) refreshBoardView();
+  if (state.song !== prev.song || state.analysis !== prev.analysis || state.segs !== prev.segs || state.pick !== prev.pick || state.mediaSets !== prev.mediaSets || state.defaultMediaSetId !== prev.defaultMediaSetId) refreshBoardView();
 });
 useStore.subscribe((state, prev) => {
   if (state.media !== prev.media) refreshBoardView();
@@ -144,14 +136,53 @@ export async function applyZones(change: () => void): Promise<void> {
   await editZoneCells(change, 'all');
 }
 
-export async function editZoneCells(change: () => void, row: string): Promise<void> {
+export async function editZoneCells(change: () => void, row: string, affected?: { t0: number; t1: number }[]): Promise<void> {
   beginHistoryTransaction();
   let ok = false;
   try {
+    const song = useAutoEdit.getState().song;
+    const source = song && songSource(useStore.getState(), song);
+    const ranges: [number, number][] | undefined = song && source && affected
+      ? affected.map((zone) => [zoneBeat(zone.t0, source.beats, song.b), zoneBeat(zone.t1, source.beats, song.b)])
+      : undefined;
     change();
     const board = useAeBoardEdit.getState().board;
-    ok = board ? await editBoard(board, row === 'shots' ? { shots: true } : {}, { fresh: true, zones: true }) : true;
+    ok = board && canReplaceLast()
+      ? await editBoard(board, {}, { fresh: true, zones: true, affected: ranges })
+      : true;
   } finally { endHistoryTransaction(ok); }
+}
+
+/** Link another music segment to a block while preserving every other segment's plan. */
+export function connectBoardZones(sourceId: string, targetId?: string): Promise<void> {
+  const zones = currentZones().list;
+  const selected = zones.find((zone) => zone.id === sourceId);
+  if (!selected) return Promise.resolve();
+  const rootId = selected.id;
+  const index = zones.findIndex((zone) => zone.id === sourceId);
+  const target = targetId ? zones.find((zone) => zone.id === targetId)
+    : zones.slice(index + 1).find((zone) => (zone.groupId ?? zone.id) !== rootId);
+  if (!target) return Promise.resolve();
+  const targetRoot = target.groupId ?? target.id;
+  const affected = zones.filter((zone) => (zone.groupId ?? zone.id) === targetRoot || selected.groupId && zone.id === sourceId);
+  return editZoneCells(() => editZones((list) => mergeZone(list.map((zone) => zone.id === sourceId && zone.groupId
+    ? { ...zone, groupId: undefined } : zone), sourceId, target.id)), 'all', affected);
+}
+
+export function detachBoardZone(id: string): Promise<void> {
+  const zone = currentZones().list.find((item) => item.id === id);
+  if (!zone?.groupId) return Promise.resolve();
+  return editZoneCells(() => editZones((list) => list.map((item) => item.id === id
+    ? { ...item, groupId: undefined, unlinked: undefined } : item)), 'all', [zone]);
+}
+
+/** Keep the current plan outside sections whose block settings were replaced. */
+export function splicePlanSegments(previous: EditPlan, next: EditPlan, affected: [number, number][]): EditPlan {
+  const touches = (item: { b0: number; b1: number }) => affected.some(([a, b]) => item.b0 < b - 1e-6 && item.b1 > a + 1e-6);
+  const splice = <T extends { b0: number; b1: number }>(oldItems: T[], newItems: T[]) =>
+    [...oldItems.filter((item) => !touches(item)), ...newItems.filter(touches)].sort((a, b) => a.b0 - b.b0);
+  return { ...next, shots: splice(previous.shots, next.shots), overlays: splice(previous.overlays, next.overlays),
+    pops: splice(previous.pops, next.pops) };
 }
 
 export async function applySong(song: AeSong): Promise<void> {
@@ -201,7 +232,7 @@ export function applySettings(p: Partial<AutoEditSettings> = {}, mode?: 'fresh' 
       return applyTemplate(z, zoneTemplate(st, kind === 'drop' ? 2 : kind === 'intro' ? 0 : 1), song.board?.locks);
     }) } });
   }
-  if ('segs' in p || 'pick' in p || 'analyze' in p || 'lead' in p || 'order' in p) settingsNeedsPrep = true;
+  if ('segs' in p || 'pick' in p || 'analyze' in p || 'lead' in p || 'order' in p || 'mediaSets' in p || 'defaultMediaSetId' in p) settingsNeedsPrep = true;
   const kind = mode ?? (Object.keys(p).every((k) => k === 'trWeights') ? 'tr' : Object.keys(p).every((k) => k === 'rules') ? 'fx' : 'fresh');
   if (kind === 'fresh' || settingsMode === 'fresh') settingsMode = 'fresh';
   else if (kind === 'fx' || settingsMode === 'fx') settingsMode = 'fx';
@@ -235,9 +266,10 @@ async function flushSettings() {
 }
 
 /** fresh = 設定變了（開關、風格）：整個照新的設定排，不沿用 */
-export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false }: { fresh?: boolean; zones?: boolean } = {}): Promise<boolean> {
-  if (!useAeBoardEdit.getState().prep) await ensurePrep();
-  const prep = useAeBoardEdit.getState().prep;
+export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false, affected }: { fresh?: boolean; zones?: boolean; affected?: [number, number][] } = {}): Promise<boolean> {
+  const cached = cachedPrep();
+  if (!cached || useAeBoardEdit.getState().prep !== cached) await ensurePrep();
+  const prep = cachedPrep() ?? useAeBoardEdit.getState().prep;
   const take = useAutoEdit.getState().lastTake;
   if (!prep || !take || next.n !== prep.n) return false;
   // 每一版自己存，時間軸上改不到：那一版還在就直接換掉它的內容
@@ -245,11 +277,24 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
   try {
     const cur = useAeBoardEdit.getState();
     if (cur.board && rowLocked(next, 'shots') && JSON.stringify(cur.board.shots) !== JSON.stringify(next.shots)) return false;
-    const result = planBoard(prep, next, reroll);
-    result.board.locks = next.locks;
     beginHistoryTransaction();
     let ok = false;
     try {
+      const songBefore = useAutoEdit.getState().song;
+      const rollRows: ('all' | 'cuts' | 'shots' | 'tr' | 'fx')[] = reroll.all ? ['all'] : [
+        ...(reroll.cuts ? ['cuts' as const] : []),
+        ...(reroll.shots ? ['shots' as const] : []),
+        ...(reroll.tr ? ['tr' as const] : []),
+        ...(reroll.fx ? ['fx' as const] : []),
+      ];
+      if (rollRows.length && songBefore?.zones?.length) {
+        const rolledZones = songBefore.zones.map((z) => rollRows.reduce((acc, row) => rerollZone(acc, row, next.locks), z));
+        useAutoEdit.getState().set({ song: { ...songBefore, zones: rolledZones } });
+      }
+      const result = planBoard(prep, next, reroll);
+      const previous = songBefore?.plan ?? cur.plan;
+      if (affected?.length && previous) result.plan = splicePlanSegments(previous, result.plan, affected);
+      result.board.locks = next.locks;
       const placed = placePlan(prep, result.plan, true);
       if ('error' in placed) throw new Error(placed.error);
       const song = useAutoEdit.getState().song;
@@ -261,6 +306,22 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
     toast($t('編排失敗：{0}', e instanceof Error ? e.message : e), 'error');
     return false;
   }
+}
+
+/** Pinning the current shot changes only future rerolls; the rendered take stays as it is. */
+export function setBoardShotPinned(b0: number, pinned: boolean): boolean {
+  const { board, plan } = useAeBoardEdit.getState();
+  const st = useAutoEdit.getState();
+  const song = st.song;
+  if (!board || !plan || !song || !canReplaceLast() || rowLocked(board, 'shots')) return false;
+  const shot = plan.shots.find((s) => Math.abs(s.b0 - b0) < 1e-5);
+  if (!shot || board.shots.some((s) => Math.abs(s.b0 - b0) < 1e-5) === pinned) return false;
+  const shots = board.shots.filter((s) => Math.abs(s.b0 - b0) >= 1e-5);
+  if (pinned) shots.push({ b0: shot.b0, mediaId: shot.mediaId, in: shot.in, ...(shot.focus ? { focus: shot.focus } : {}) });
+  beginHistoryTransaction();
+  try { st.set({ song: { ...song, board: { ...board, shots }, plan } }); }
+  finally { endHistoryTransaction(true); }
+  return true;
 }
 
 export function snapBeat(beat: number, n: number, snap: number, alt = false): number {

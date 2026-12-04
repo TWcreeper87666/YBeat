@@ -21,8 +21,8 @@ export const sameDoc = (a: ProjectDoc, b: ProjectDoc): boolean =>
     ? a.format.w === b.format.w && a.format.h === b.format.h
     : a[key] === b[key]);
 
-export type AeDoc = Pick<AutoEditSettings, 'pick' | 'segs' | 'lead' | 'song' | 'lastTake' | 'takes'>;
-export const AE_DOC_KEYS = ['pick', 'segs', 'lead', 'song', 'lastTake', 'takes'] as const satisfies readonly (keyof AeDoc)[];
+export type AeDoc = Pick<AutoEditSettings, 'pick' | 'segs' | 'lead' | 'mediaSets' | 'defaultMediaSetId' | 'defaultMediaSetName' | 'song' | 'lastTake' | 'takes'>;
+export const AE_DOC_KEYS = ['pick', 'segs', 'lead', 'mediaSets', 'defaultMediaSetId', 'defaultMediaSetName', 'song', 'lastTake', 'takes'] as const satisfies readonly (keyof AeDoc)[];
 export const aeDocOf = (state: AeDoc): AeDoc =>
   Object.fromEntries(AE_DOC_KEYS.map((key) => [key, state[key]])) as AeDoc;
 export const sameAeDoc = (a: AeDoc, b: AeDoc): boolean => AE_DOC_KEYS.every((key) => a[key] === b[key]);

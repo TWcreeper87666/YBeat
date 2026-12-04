@@ -3,8 +3,6 @@ import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useAutoEdit } from '../engine/autoEditSettings';
 import { effectById, effectInTake, effectOffset, updateEffectById } from '../engine/itemSource';
-import { useAeBoardEdit } from '../engine/aeBoardEdit';
-import { AeInspector } from './aeboard/AeProps';
 import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors, Package } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onScopeKey } from './keyScope';
@@ -702,7 +700,7 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
               data-module-id={m.id}
               data-sort-key={sortable ? m.id : undefined}
               className={`lib-item mod mk-${kind} ${!onPick && previewing === m.id ? 'previewing' : ''} ${!onPick && focus.id === m.id && previewing === m.id ? 'selected' : ''} ${current === m.id ? 'current' : ''}`}
-              onPointerDown={(e) => !onPick && startLibraryDrag(e, { kind: 'module', id: m.id, moduleKind: kind }, displayName(m.name), undefined, sortOpts(m.id))}
+              onPointerDown={(e) => startLibraryDrag(e, { kind: 'module', id: m.id, moduleKind: kind }, displayName(m.name), undefined, onPick ? undefined : sortOpts(m.id))}
               onClick={(e) => (onPick ? onPick(m.id) : togglePreview(m.id, e.altKey && kind !== 'remap'))}
               onContextMenu={(e) => (onPick ? e.preventDefault() : itemMenu(e, m))}
             >
@@ -770,9 +768,7 @@ useSession.subscribe((s, p) => {
 export function InspectorPanel() {
   const sel = useSession((s) => s.selection);
   const source = useSource((s) => (s.open && s.inspect ? s.mediaId : null));
-  const ae = useAeBoardEdit((s) => !!s.selection);
   if (source) return <div className="inspector-panel"><MediaInspector id={source} /></div>;
-  if (!sel && ae) return <div className="inspector-panel"><AeInspector /></div>;
   return (
     <div className="inspector-panel">
       {!sel && <div className="empty">{$t('在時間軸上選取片段、轉場或特效')}</div>}

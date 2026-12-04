@@ -81,8 +81,13 @@ const autoEditPart = (): AutoEditPart => aeDocOf(useAutoEdit.getState());
 /** 載入 / 開新專案：素材清單換成這個專案的（不存在的素材拿掉） */
 function setAutoEditPart(p: AutoEditPart | undefined, media: { id: string }[]) {
   const ids = new Set(media.map((m) => m.id));
+  const mediaSets = p?.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.filter((g) => ids.has(g.mediaId)) }));
+  const hasDefaultSet = !!p?.defaultMediaSetId && (p.defaultMediaSetId === 'default' || mediaSets?.some((ms) => ms.id === p.defaultMediaSetId));
   const values = aeDocOf({ ...useAutoEdit.getState(), ...p,
     pick: p?.pick ?? 'all', segs: p?.segs ?? [], lead: p?.lead ?? null,
+    mediaSets,
+    defaultMediaSetId: hasDefaultSet ? p!.defaultMediaSetId : undefined,
+    defaultMediaSetName: p?.defaultMediaSetName,
     song: p?.song ?? null, lastTake: p?.lastTake ?? null, takes: p?.takes ?? [],
   });
   useAutoEdit.setState({

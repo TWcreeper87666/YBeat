@@ -6,10 +6,12 @@ import { useStore, type Media } from '../src/store';
 import { usePrefs } from '../src/prefs';
 import { DEFAULT_OPTIONS, RECIPES } from '../src/engine/autoEdit';
 import { planBoard, songSource, zoneOptions, type MusicSource, type Prep } from '../src/engine/autoEditApply';
-import { useAutoEdit } from '../src/engine/autoEditSettings';
+import { allAeFootage, linkTemplateEntrances, saveMyStyle, songFromTemplate, useAutoEdit, type MyStyle } from '../src/engine/autoEditSettings';
 import { applyTemplate, blockLocked, deleteZone, mergeZone, rerollZone, splitZone, zoneTemplate } from '../src/engine/aeBlocks';
 import { beatSeconds, secondsBeat } from '../src/ui/aeboard/beatView';
 import { pinBoardShot } from '../src/ui/aeboard/trackLayout';
+import { setBoardShotPinned, splicePlanSegments, useAeBoardEdit } from '../src/engine/aeBoardEdit';
+import { buildTake } from '../src/engine/takes';
 import { seedPeaks } from './mediaCacheFixture';
 
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); console.log(`PASS ${message}`); };
@@ -35,6 +37,18 @@ const pinned = pinBoardShot(first.board, first.plan.shots[0].b0, 'b', 0);
 const second = planBoard(prep, pinned);
 assert(second.board.shots[0].mediaId === 'b' && second.plan.shots[0].mediaId === 'b', 'shot pin picks dropped media');
 
+const take = buildTake('pin-test', 'pin-test', { clips: [], effects: [], audios: [], anims: [] }, 0);
+useAutoEdit.setState({ song: { ...song, board: first.board, plan: first.plan }, takes: [take], lastTake: { id: take.id, sig: '' } });
+useAeBoardEdit.setState({ board: first.board, plan: first.plan });
+const beforeShots = JSON.stringify(first.plan.shots);
+const takeBeforePin = useAutoEdit.getState().takes[0];
+assert(setBoardShotPinned(first.plan.shots[0].b0, true), 'pin current shot');
+assert(useAutoEdit.getState().song?.plan === first.plan, 'pin preserves the existing plan');
+assert(JSON.stringify(useAutoEdit.getState().song?.plan?.shots) === beforeShots, 'pin preserves all other shots');
+assert(useAutoEdit.getState().takes[0].clips === takeBeforePin.clips, 'pin does not replace any clip');
+assert(setBoardShotPinned(first.plan.shots[0].b0, false) && useAutoEdit.getState().song?.board?.shots.length === 0 &&
+  useAutoEdit.getState().song?.plan === first.plan, 'unpin keeps the current plan');
+
 const base = zoneTemplate(useAutoEdit.getState());
 const zone = { id: 'z', t0: 0, t1: 8, ...base, locks: ['tr'] };
 assert(blockLocked(zone, 'tr') && !blockLocked(zone, 'cuts'), 'field lock is local');
@@ -48,7 +62,65 @@ const split = splitZone([{ ...zone, t1: 8 }, { ...zone, id: 'next', t0: 8, t1: 1
 assert(split.length === 3 && split[0].t1 === 4 && split[1].t0 === 4 && split[1].t1 === 8 && split[1].seeds.cuts !== zone.seeds.cuts,
   'split makes an independent zone at the playhead');
 const merged = mergeZone(split, 'part');
-assert(merged.length === 2 && merged[1].t1 === 12, 'merge joins the next zone');
+assert(merged.length === 3 && merged[2].groupId === 'part' && merged[1].tr === split[1].tr,
+  'merge links the next music segment to the selected block without losing its range');
+const distant = mergeZone(split, 'z', 'next');
+assert(distant.length === 3 && distant[2].groupId === 'z' && !distant[1].groupId,
+  'a block can connect nonadjacent music segments');
+const groupedOptions = zoneOptions(distant, source.beats, useAutoEdit.getState(), useStore.getState(), 0, song.b).zones;
+assert(groupedOptions[2].cuts?.mode === groupedOptions[0].cuts?.mode &&
+  groupedOptions[2].seed?.shots === distant[2].seeds.shots,
+  'grouped segments share block settings but retain separate shot seeds');
+const distinct = split.map((item) => item.id === 'next' ? { ...item, cuts: { mode: 'beats' as const, beats: 8, jitter: 0 } } : item);
+useAutoEdit.setState({ song: { ...song, zones: distinct, board: first.board, plan: first.plan } });
+const beforeLink = planBoard(prep, first.board).plan;
+useAutoEdit.setState({ song: { ...song, zones: mergeZone(distinct, 'z', 'next'), board: first.board, plan: beforeLink } });
+const afterLink = planBoard(prep, first.board).plan;
+const linkedPlan = splicePlanSegments(beforeLink, afterLink, [[16, 24]]);
+const outsideLinkedSegment = (shot: { b0: number }) => shot.b0 < 16 || shot.b0 >= 24;
+assert(JSON.stringify(linkedPlan.shots.filter(outsideLinkedSegment)) === JSON.stringify(beforeLink.shots.filter(outsideLinkedSegment)) &&
+  JSON.stringify(linkedPlan.shots.filter((shot) => !outsideLinkedSegment(shot))) ===
+    JSON.stringify(afterLink.shots.filter((shot) => !outsideLinkedSegment(shot))),
+  'linking another segment preserves shots outside that segment');
+assert(linkedPlan.shots.every((shot, i) => i === 0 || Math.abs(linkedPlan.shots[i - 1].b1 - shot.b0) < 1e-6),
+  'linked segment keeps continuous shot coverage');
+const template = { id: 'template', name: 'template', params: RECIPES.rhythm, rules: [], trWeights: {}, density: 1, intensity: .5,
+  arrangement: { a: 0, b: 12, zones: distant } } as MyStyle;
+const fitted = songFromTemplate(template, { ...song, a: 2, b: 14 });
+assert(fitted.zones?.length === 3 && fitted.zones[0].t0 === 2 && fitted.zones[2].t1 === 14 &&
+  fitted.zones[2].groupId === fitted.zones[0].id && fitted.zones[2].id !== distant[2].id,
+  'saved arrangement fits another song and retains grouped segments');
+assert(fitted.jointCards?.length === 2 && fitted.jointCards.every((card, index) => card.zoneId === fitted.zones?.[index + 1].id),
+  'template without saved entrance links connects its segment entrances');
+const linkedTemplate = { ...template, arrangement: { ...template.arrangement!, jointCards: [
+  { id: 'entrance', zoneId: distant[1].id, pop: { step: 1 }, speed: {}, seed: 7 },
+] } } as MyStyle;
+const linkedFit = songFromTemplate(linkedTemplate, { ...song, a: 2, b: 14 });
+assert(linkedFit.jointCards?.length === 1 && linkedFit.jointCards[0].zoneId === linkedFit.zones?.[1].id,
+  'saved entrance link follows the remapped segment');
+const disconnected = linkTemplateEntrances({ ...song, jointCards: [] }, distant, ['step']);
+assert(disconnected.jointCards?.length === 0, 'explicitly disconnected entrances stay disconnected');
+const builtinApplied = linkTemplateEntrances({ ...song, jointCards: [] }, distant, ['step'], true);
+assert(builtinApplied.jointCards?.length === 2 && builtinApplied.jointCards.every((card, index) => card.zoneId === distant[index + 1].id),
+  'built-in template connects entrances even after an empty card arrangement');
+const looseEntrance = { id: 'existing-entrance', pop: { step: 1 }, speed: {}, seed: 7 };
+const reusedEntrance = linkTemplateEntrances({ ...song, jointCards: [looseEntrance] }, distant, ['step'], true);
+assert(reusedEntrance.jointCards?.find((card) => card.id === looseEntrance.id)?.zoneId === distant[1].id,
+  'built-in template reconnects an existing loose entrance card');
+useAutoEdit.setState({ song: { ...song, zones: distant } });
+saveMyStyle('full arrangement');
+assert(useAutoEdit.getState().myStyles.find((style) => style.name === 'full arrangement')?.arrangement?.zones.length === 3,
+  'saving a template includes the full block arrangement');
 const deleted = deleteZone(split, 'part');
 assert(deleted.length === 2 && deleted[0].t1 === 8 && deleted[1].id === 'next', 'delete joins the prior zone');
 assert(deleteZone(split, 'z') === split, 'first zone cannot be deleted');
+
+const video: Media = { id: 'focus-video', name: 'focus-video', kind: 'video', url: '', width: 1920, height: 1080, duration: 8, hasAudio: false };
+const savedFocuses = [{ t: 1, x: .35, y: .5, w: .2, h: .3 }, { t: 5, x: .65, y: .5, w: .2, h: .3 }];
+useStore.setState({ media: [songMedia, video] });
+useAutoEdit.setState({ song, pick: 'list', segs: [{ id: 'focused', mediaId: video.id, a: 0, b: 8, focuses: savedFocuses }] });
+const focusedFootage = allAeFootage(useStore.getState(), useAutoEdit.getState()).find((item) => item.id === `${video.id}@focused`);
+assert(focusedFootage?.focuses?.length === 2, 'media segment retains multiple reusable focus points');
+const focusedPlan = planBoard({ ...prep, media: [focusedFootage!], extra: new Map() }).plan;
+assert(focusedPlan.shots.length > 0 && focusedPlan.shots.every((shot) => shot.focus && savedFocuses.some((point) => point.x === shot.focus?.x)),
+  'reused media segment applies a saved focus point to each shot');

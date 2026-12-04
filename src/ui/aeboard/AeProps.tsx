@@ -1,7 +1,7 @@
 import { Dices } from 'lucide-react';
 import { $t } from '../../i18n';
 import { useAutoEdit } from '../../engine/autoEditSettings';
-import { editBoard, useAeBoardEdit } from '../../engine/aeBoardEdit';
+import { editBoard, setBoardShotPinned, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { pickBoardShot } from '../../engine/aeSwap';
 import { songSource } from '../../engine/autoEditApply';
 import { currentZones, zoneBeat } from '../../engine/autoEditApply';
@@ -9,19 +9,11 @@ import { blockLocked } from '../../engine/aeBlocks';
 import { useStore } from '../../store';
 import { openShotFocus } from '../LeadDialog';
 import { revealMedia } from '../Dock';
-import { useDock } from '../Dock';
-import { findGroup } from '../dockTree';
 import { CommitNumber } from '../DragNumber';
 import { Seg } from '../Toggle';
 import { beatSeconds } from './beatView';
 import { pinBoardShot } from './trackLayout';
 import { BlockInspector } from './BlockInspector';
-
-useAeBoardEdit.subscribe((s, p) => {
-  if (!s.selection || s.selection === p.selection) return;
-  const group = findGroup(useDock.getState().layout, (t) => t.tabs.includes('inspector'));
-  if (group && !group.tabs.includes('auto')) useDock.getState().activatePanel('inspector', true);
-});
 
 export function AeInspector() {
   const { selection, view, board, plan } = useAeBoardEdit();
@@ -44,14 +36,14 @@ export function AeInspector() {
     if (pick) choose(pick.mediaId, pick.in); };
   return <div className="ec plain aeb-inspector"><div className="ec-row ec-header"><div className="ec-left"><div className="ec-title">
     <span className="ae-role">{$t('鏡頭')}</span><span className="ec-name">{media?.name ?? shot.mediaId}</span></div></div></div>
-    {row($t('模式'), <Seg value={pin ? 'pin' : 'auto'} on={(v) => locked ? undefined : v === 'auto' ? void editBoard({ ...board, shots: board.shots.filter((s) => s.b0 !== shot.b0) }) : choose(shot.mediaId, shot.in)}
+    {row($t('模式'), <Seg value={pin ? 'pin' : 'auto'} on={(v) => { if (!locked) setBoardShotPinned(shot.b0, v === 'pin'); }}
       opts={[{ v: 'auto', label: $t('自動') }, { v: 'pin', label: $t('固定') }]} />)}
     {row($t('素材'), <><select className="select" disabled={locked} value={pin?.mediaId ?? shot.mediaId} onChange={(e) => choose(e.target.value)}>
       {view.media.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
       <button className="ec-icon" title={$t('在素材分頁顯示')} onClick={() => revealMedia(media?.srcId ?? media?.id ?? shot.mediaId)}>↗</button></>)}
-    {media?.kind === 'video' && row($t('影片起點'), <CommitNumber variant="text" value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
+    {media?.kind === 'video' && row($t('影片起點'), <CommitNumber value={pin?.in ?? shot.in} min={0} step={.1} decimals={2}
       onCommit={(v) => choose(pin?.mediaId ?? shot.mediaId, v)} />)}
-    {media?.kind === 'video' && row($t('變速位移'), <CommitNumber variant="text" value={pin?.speedShift ?? 0} min={-10} max={10} step={.1} decimals={2} suffix="s"
+    {media?.kind === 'video' && row($t('變速位移'), <CommitNumber value={pin?.speedShift ?? 0} min={-10} max={10} step={.1} decimals={2} suffix="s"
       onCommit={(v) => { if (!locked) void editBoard({ ...board, shots: [...board.shots.filter((s) => s.b0 !== shot.b0),
         { b0: shot.b0, mediaId: pin?.mediaId ?? shot.mediaId, in: pin?.in ?? shot.in, focus: pin?.focus, speedShift: v }] }); }} />)}
     {row($t('對焦'), <button className="btn" disabled={locked} onClick={() => openShotFocus({ b0: shot.b0, mediaId: pin?.mediaId ?? shot.mediaId,

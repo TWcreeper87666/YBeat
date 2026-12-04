@@ -161,14 +161,16 @@ export type DropTarget =
   /** stack = 疊加到這個特效方塊上（沒有 = 取代） */
   | { kind: 'effect'; fxId: string; stack?: boolean }
   /** 自動剪輯分頁的「片段」：whole = 按住 Alt（整段加入，不選範圍） */
-  | { kind: 'autoEdit'; whole: boolean }
+  | { kind: 'autoEdit'; whole: boolean; setId?: string }
   /** 自動剪輯的「音樂」：換成這首歌（whole = 按住 Alt，整首不選範圍） */
   | { kind: 'aeSong'; mediaId: string; whole: boolean }
   | { kind: 'aeShot'; b0: number; mediaId: string }
-  | { kind: 'aeCell'; zoneId: string; row: string }
+  | { kind: 'aeCell'; zoneId: string; row: string; index?: number }
+  | { kind: 'aeCanvas' }
+  | { kind: 'aeZoneMedia'; zoneId: string }
   | { kind: 'aeRow'; row: string }
   | { kind: 'aeJoint'; zoneId: string }
-    | { kind: 'aeLead'; mediaId: string }
+    | { kind: 'aeLead'; mediaId: string; setId?: string }
   /** 素材拖到屬性面板裡動畫的某個圖片位置：換那一張 */
   | { kind: 'animSlot'; animId: string; slotId: string }
   /** 特效拖到屬性面板裡動畫的某個圖層（或那個圖層的特效）：加到那個圖層 */
@@ -182,6 +184,7 @@ export interface DragState {
   x: number;
   y: number;
   target: DropTarget;
+  visual?: 'aeb';
 }
 export const useDrag = create<{ drag: DragState | null }>(() => ({ drag: null }));
 

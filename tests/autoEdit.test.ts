@@ -47,6 +47,8 @@ ok(plan.shots[0].b0 === 0 && plan.shots.at(-1)?.b1 === 128 && plan.shots.every((
 ok(plan.shots.every((s, i) => i === 0 || s.mediaId !== plan.shots[i - 1].mediaId), '素材不連續重複');
 ok(new Set(plan.shots.slice(0, media.length).map((s) => s.mediaId)).size === media.length, '首輪使用所有素材');
 ok([32, 64].every((b) => plan.shots.some((s) => s.b0 === b)), '段落切點保留');
+const manualCut = planEdit({ ...input, board: { cuts: [13.25] } });
+ok(manualCut.shots.some((s) => Math.abs(s.b0 - 13.25) < 1e-6), '音樂方塊新增的切點會切開鏡頭');
 const count = (id: 'calm' | 'rhythm' | 'hype') => planStats(planEdit({ ...input, recipe: RECIPES[id] })).shots;
 ok(count('hype') > count('rhythm') && count('rhythm') > count('calm'), '配方控制鏡頭數');
 const avg = (level: number) => {

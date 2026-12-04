@@ -12,7 +12,7 @@ import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './musicAnalysis';
 import { DEFAULT_OPTIONS, planEdit, popSlots, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
 import { loadAnalysis, saveAnalysis } from './analysisStore';
-import { aeFootage, aeSong, footage, lastTake, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
+import { aeFootage, aeSong, allAeFootage, footage, lastTake, mediaSetFootage, resolveMediaSet, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
 import { defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { $t, displayName } from '../i18n';
 import { create } from 'zustand';
@@ -119,7 +119,8 @@ export function planFor(src: MusicSource, music: MusicInfo, media: Media[], reci
     const x = extra?.get(m.id);
     // 影片的一格（主體跳出用）：編排時當成圖片
     const video = m.kind === 'video' && !x?.popOnly;
-    return { ...x, id: m.id, kind: video ? 'video' : 'image', duration: video ? m.duration : Infinity };
+    return { ...x, id: m.id, kind: video ? 'video' : 'image', duration: video ? m.duration : Infinity,
+      focuses: (m as Footage).focuses };
   });
   return planEdit({ beats: src.beats.map((b, i) => ({ t: src.time(i), down: b.down })), music, media: pm, recipe, seed, seeds, options, range: range ?? [0, n], board });
 }
@@ -599,11 +600,16 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
   const lanes: string[] = [];
   for (const z of zones ?? []) {
     const b0 = zoneBeat(z.t0, beats, end), b1 = zoneBeat(z.t1, beats, end);
-    if (b1 - b0 < 0.25) continue;
-    const blocks = filledZone(z, zoneTemplate(st));
+    const root = z.groupId ? zones?.find((candidate) => candidate.id === z.groupId) ?? z : z;
+    if (z.unlinked || root.unlinked || b1 - b0 < 0.25) continue;
+    const blocks = filledZone(root, zoneTemplate(st));
+    const set = resolveMediaSet(st, root.mediaSetId ?? st.defaultMediaSetId);
+    const mediaIds = mediaSetFootage(s, set).map((m) => m.id);
     out.push({
       b0, b1, manual: !z.id.startsWith('auto:'),
-      cuts: blocks.cuts, speedBlock: blocks.speed, seed: blocks.seeds,
+      cuts: blocks.cuts, speedBlock: blocks.speed, seed: { ...blocks.seeds, shots: z.seeds.shots },
+      ...(mediaIds.length ? { mediaIds } : {}),
+      order: set.order ?? st.order,
       transitions: transitionOpts(st, s, Object.keys(blocks.tr.w).filter((id) => id !== '*' && blocks.tr.w[id] > 0)).map((t) => ({ ...t, weight: blocks.tr.w[t.id] })),
       transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats,
     });
@@ -630,7 +636,8 @@ export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): P
   const rules = st.rules.map((r, lane): RuleOpt | null => { const o = ruleOpt({ ...r, on: true }, st, s); return o && { ...o, lane }; }).filter((r): r is RuleOpt => !!r);
   const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText } : undefined;
   const speed = st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
-  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: st.order, pops, speed, peak: st.peak };
+  const defaultOrder = resolveMediaSet(st, st.defaultMediaSetId).order ?? st.order;
+  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: defaultOrder, pops, speed, peak: st.peak };
 }
 
 /** 這一版的片段、特效、音樂、動畫（那一版自己的時間，0 = 歌的開頭） */
@@ -727,12 +734,19 @@ export interface Prep {
   n: number;
 }
 let lastPrep: Prep | null = null;
-const footageSignature = (feet: Footage[]) => JSON.stringify(feet.map((m) => [m.id, m.srcId, m.from, m.duration, m.crop]));
+const footageSignature = (s: S, st: AutoEditSettings) => JSON.stringify({
+  feet: allAeFootage(s, st).map((m) => [m.id, m.srcId, m.from, m.duration, m.crop]),
+  analyze: st.analyze,
+  lead: st.lead ? [st.lead.thumb, st.lead.mixed ?? false] : null,
+  director: st.director,
+  direction: !st.director && st.direction ? st.direction : null,
+  sets: st.mediaSets?.map((ms) => [ms.id, ms.analyze ?? null, ms.lead ? [ms.lead.thumb, ms.lead.mixed ?? false] : null]),
+});
 export function cachedPrep(): Prep | null {
   const s = useStore.getState(), st = useAutoEdit.getState(), song = aeSong(s, st);
   const src = song && songSource(s, song);
   if (!lastPrep || !song || !src || lastPrep.key !== songKey(song) || lastPrep.n !== src.beats.length ||
-      lastPrep.signature !== footageSignature(aeFootage(s, st)) || (st.popOn && st.popVariants.length > 0 && !lastPrep.pops)) return null;
+      lastPrep.signature !== footageSignature(s, st) || (st.popOn && st.popVariants.length > 0 && !lastPrep.pops)) return null;
   return lastPrep;
 }
 
@@ -743,7 +757,7 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
   const song = aeSong(s, st);
   const src0 = song && songSource(s, song);
   if (!song || !src0) return { error: 'noMusic' };
-  const media = aeFootage(s, st);
+  const media = allAeFootage(s, st);
   if (!media.length) return { error: 'noMedia' };
   if (director && !useAiSettings.getState().key) return { error: 'noKey' };
   const stopped = () => !!signal?.aborted;
@@ -754,33 +768,64 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
 
   const extra = new Map<string, Partial<PlanMedia>>();
   let warn: string | undefined;
-  const need = media.filter((m) => st.analyze || director);
+  const setConfigs = [
+    { ids: new Set(mediaSetFootage(s, st).map((m) => m.id)), analyze: st.analyze, lead: st.lead },
+    ...(st.mediaSets ?? []).map((ms) => ({
+      ids: new Set(mediaSetFootage(s, ms).map((m) => m.id)),
+      analyze: ms.analyze ?? st.analyze,
+      lead: ms.lead ?? null,
+    })),
+  ];
+  const analyzeIds = new Set(setConfigs.filter((c) => c.analyze).flatMap((c) => [...c.ids]));
+  const need = media.filter((m) => analyzeIds.has(m.id) || director);
   const sampled = need.length ? await sampleAll(need, (i, n, name, frac) => onProgress({ stage: 'media', i, n, name, frac }), stopped) : new Map<string, Sampled>();
   if (stopped()) return { error: 'cancelled' };
   for (const m of media) {
     const x = m.crop && sampled.get(m.id);
     if (x) sampled.set(m.id, cropSampled(x, m.crop!));
   }
-  if (st.analyze) for (const [id, x] of sampled) extra.set(id, { ...(x.info ? { info: x.info } : {}), ...(x.people !== undefined ? { people: x.people, face: x.face } : {}) });
+  for (const [id, x] of sampled) {
+    if (analyzeIds.has(id)) extra.set(id, { ...(x.info ? { info: x.info } : {}), ...(x.people !== undefined ? { people: x.people, face: x.face } : {}) });
+  }
   // 主角：使用者指定的人，或所有素材裡出現最多的那個人（臉的特徵分群）。
   // 夠明顯（或指定的）= 追他、避開只有別人的片段；只是比別人多 = 只拿來決定追誰
   const notes = new Map<string, (t: number) => string>();
-  if (st.analyze) {
-    const all = [...sampled.values()].flatMap((x) => [...(x.info?.facesAt ?? []).flatMap((l) => l ?? []), ...(x.faceList ?? [])])
+  if (analyzeIds.size) {
+    const analyzedSampled = new Map([...sampled].filter(([id]) => analyzeIds.has(id)));
+    const all = [...analyzedSampled.values()].flatMap((x) => [...(x.info?.facesAt ?? []).flatMap((l) => l ?? []), ...(x.faceList ?? [])])
       .filter((f): f is typeof f & { emb: number[] } => !!f.emb);
-    const frames = [...sampled.values()].flatMap((x) => [...(x.info?.facesAt ?? []), ...(x.faceList ? [x.faceList] : [])]);
+    const frames = [...analyzedSampled.values()].flatMap((x) => [...(x.info?.facesAt ?? []), ...(x.faceList ? [x.faceList] : [])]);
     const found = findLead(all);
-    // 指定的主角：先用所有素材裡很像的臉擴充特徵；mixed = 只有別人的片段照樣用（只對準主角）
-    const picked = st.lead ? applyLead(sampled, pickedLead(refineLead(st.lead.emb, all)), !st.lead.mixed) : null;
-    // 指定的人在這些素材裡都找不到：照自動的來
-    const r = picked?.files ? picked
-      : confidentLead(found, found ? leadShare(frames, found) : 0) ? applyLead(sampled, found, true)
-        : followableLead(found) ? applyLead(sampled, found, false) : null;
-    if (r?.files) {
-      for (const [id, v] of r.extra) extra.set(id, { ...extra.get(id), ...v });
-      for (const [id, f] of r.notes) notes.set(id, f);
-      onProgress({ stage: 'lead', files: r.files, spans: r.spans, skipped: r.skipped, ...(r.strong ? {} : { weak: true as const }), ...(r === picked ? { picked: true as const } : {}), ...(st.lead && r !== picked ? { missing: true as const } : {}) });
-    } else if (all.length) onProgress({ stage: 'lead', files: 0, spans: 0, skipped: 0, unsure: true, ...(st.lead ? { missing: true as const } : {}) });
+    const setLeads = setConfigs.filter((c) => c.analyze && c.lead);
+    const mergedLeadIds = new Set<string>();
+    for (const cfg of setLeads) {
+      const subSampled = new Map([...analyzedSampled].filter(([id]) => cfg.ids.has(id)));
+      if (!subSampled.size || !cfg.lead) continue;
+      const picked = applyLead(subSampled, pickedLead(refineLead(cfg.lead.emb, all)), !cfg.lead.mixed);
+      if (picked.files) {
+        for (const [id, v] of picked.extra) { extra.set(id, { ...extra.get(id), ...v }); mergedLeadIds.add(id); }
+        for (const [id, f] of picked.notes) notes.set(id, f);
+        onProgress({ stage: 'lead', files: picked.files, spans: picked.spans, skipped: picked.skipped, ...(picked.strong ? {} : { weak: true as const }), picked: true });
+      }
+    }
+    const autoSampled = new Map([...analyzedSampled].filter(([id]) => !mergedLeadIds.has(id)));
+    if (autoSampled.size && !st.lead) {
+      const r = confidentLead(found, found ? leadShare(frames, found) : 0) ? applyLead(autoSampled, found, true)
+        : followableLead(found) ? applyLead(autoSampled, found, false) : null;
+      if (r?.files) {
+        for (const [id, v] of r.extra) extra.set(id, { ...extra.get(id), ...v });
+        for (const [id, f] of r.notes) notes.set(id, f);
+        onProgress({ stage: 'lead', files: r.files, spans: r.spans, skipped: r.skipped, ...(r.strong ? {} : { weak: true as const }) });
+      } else if (all.length) onProgress({ stage: 'lead', files: 0, spans: 0, skipped: 0, unsure: true });
+    } else if (st.lead && !mergedLeadIds.size && all.length) {
+      const r = confidentLead(found, found ? leadShare(frames, found) : 0) ? applyLead(analyzedSampled, found, true)
+        : followableLead(found) ? applyLead(analyzedSampled, found, false) : null;
+      if (r?.files) {
+        for (const [id, v] of r.extra) extra.set(id, { ...extra.get(id), ...v });
+        for (const [id, f] of r.notes) notes.set(id, f);
+        onProgress({ stage: 'lead', files: r.files, spans: r.spans, skipped: r.skipped, ...(r.strong ? {} : { weak: true as const }), missing: true });
+      } else onProgress({ stage: 'lead', files: 0, spans: 0, skipped: 0, unsure: true, missing: true });
+    }
   }
   // 主體跳出：替候選圖片去背、量主體；frames = 影片裡拿來做主體跳出的那幾格（當成另外的素材）
   const frames: Footage[] = [];
@@ -861,7 +906,7 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
   if (stopped()) return { error: 'cancelled' };
   // 拍數跟存下來的編排不一樣（例如剛開專案，AI 節拍還沒載入）：不要刪掉存的編排，拍數對了就會再用它
   const opts = prepOptions(song, src0.beats, music);
-  const result: Prep = { key: songKey(song), signature: footageSignature(media), song, music, raw, pops: !!(st.popOn && st.popVariants.length),
+  const result: Prep = { key: songKey(song), signature: footageSignature(s, st), song, music, raw, pops: !!(st.popOn && st.popVariants.length),
     media: [...media, ...frames], frames, extra, opts, popWhy, warn, recipe: { ...st.params }, n: src0.beats.length };
   lastPrep = result;
   return result;
@@ -879,6 +924,16 @@ function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): Pl
   else if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
   if (sections.length > 1) opts.joints = sections.slice(1).map((z) => {
     const b = zoneBeat(z.t0, beats, song.b);
+    if (song.jointCards) {
+      const card = song.jointCards.find((c) => c.zoneId === z.id);
+      return {
+        b,
+        on: !!card,
+        pop: card?.pop ?? {},
+        speed: card?.speed ?? {},
+        seed: card?.seed ?? zoneSeeds(`${songKey(song)}:${z.id}`).cuts,
+      };
+    }
     const rising = [...jointEvents.drops, ...jointEvents.rises].some((v) => Math.abs(v - b) < 1);
     const joint = song.joints?.[z.id] ?? defaultJoint(st.popVariants, rising);
     return { b, ...joint, seed: song.joints?.[z.id]?.seed ?? zoneSeeds(`${songKey(song)}:${z.id}`).cuts };
@@ -901,22 +956,31 @@ export function lockedFor(prep: Prep): PlanOptions['locked'] | undefined {
 const nextSeed = () => (Math.random() * 2 ** 31) >>> 0;
 export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean; shots?: boolean; tr?: boolean; fx?: boolean; all?: boolean } = {}, replaceLast = !!board): { plan: EditPlan; board: AeBoard } {
   const valid = board?.n === prep.n ? board : undefined;
-  const seeds = { cuts: nextSeed(), shots: nextSeed(), tr: nextSeed(), fx: nextSeed() };
+  const st = useAutoEdit.getState();
+  const prior = valid && st.song && songKey(st.song) === songKey(prep.song) ? st.song.plan?.seeds : undefined;
+  const seeds = { cuts: prior && !reroll.all && !reroll.cuts ? prior.cuts : nextSeed(),
+    shots: prior && !reroll.all && !reroll.shots ? prior.shots : nextSeed(),
+    tr: prior && !reroll.all && !reroll.tr ? prior.tr : nextSeed(),
+    fx: prior && !reroll.all && !reroll.fx ? prior.fx : nextSeed() };
   const pins = reroll.all || reroll.shots ? undefined : valid;
+  const manualCuts = valid?.cuts;
   const locked = replaceLast ? lockedFor(prep) : undefined;
   const src = songSource(useStore.getState(), prep.song);
   if (!src) throw new Error('Music source is unavailable');
   // 用目前的設定排（開關、風格、能量曲線改了，重排就看得到）
-  const st = useAutoEdit.getState();
   const music = shapeMusic(prep.raw, st.shape);
   const activeSong = st.song && songKey(st.song) === songKey(prep.song) ? st.song : prep.song;
   const opts: PlanOptions = { ...prepOptions(activeSong, src.beats, music), ...(locked ? { locked } : {}) };
   // 前幾版用過的跳出：用準備時的那份（同一個種子重排，跳出不會每次都換）
   if (opts.pops && prep.opts.pops) opts.pops = { ...opts.pops, recent: prep.opts.pops.recent, recentMedia: prep.opts.pops.recentMedia };
-  const plan = planFor(src, music, prep.media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
-    pins ? { shots: pins.shots } : undefined, seeds);
+  const reusableFocuses = new Map(allAeFootage(useStore.getState(), st).map((item) => [item.id, item.focuses]));
+  const media = prep.media.map((item) => ({ ...item, focuses: reusableFocuses.get(item.id) }));
+  const plan = planFor(src, music, media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
+    pins || manualCuts?.length ? { shots: pins?.shots, cuts: manualCuts } : undefined, seeds);
   const next: AeBoard = { n: prep.n, shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
-    plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [], ...(valid?.locks?.length ? { locks: valid.locks } : {}) };
+    plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [],
+    ...(manualCuts?.length ? { cuts: manualCuts.filter((b) => Number.isFinite(b) && b > 0 && b < prep.n) } : {}),
+    ...(valid?.locks?.length ? { locks: valid.locks } : {}) };
   return { plan, board: next };
 }
 

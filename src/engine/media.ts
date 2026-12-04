@@ -238,6 +238,7 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
     song: cleanSong(t.song ?? null) ?? undefined,
   }));
   useAutoEdit.getState().set({ takes, segs: ae.segs.filter((g) => !ids.has(g.mediaId)),
+    mediaSets: ae.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.filter((g) => !ids.has(g.mediaId)) })),
     song: ae.song && ids.has(ae.song.mediaId) ? null : cleanSong(ae.song) });
   // 正在編輯的那一版：空出來的鏡頭換別的素材（素材庫先更新，等重新準備完再重排）
   if (!replan) return null;

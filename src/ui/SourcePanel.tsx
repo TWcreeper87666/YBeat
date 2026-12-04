@@ -11,6 +11,7 @@ import { tc } from '../engine/rulerTicks';
 import type { Crop } from '../engine/transform';
 import { useDock } from './Dock';
 import { stopPreviewFx, useEditorWindow, usePreviewFx } from './uiStore';
+import { useTakeScope } from './takeScope';
 
 /**
  * 素材庫試看（顯示在「預覽」面板裡，跟特效 / 轉場試看一樣）：
@@ -48,6 +49,9 @@ usePreviewFx.subscribe((s, p) => {
 });
 useSession.subscribe((s, p) => {
   if ((s.playing && !p.playing) || s.time !== p.time) closeSource();
+});
+useTakeScope.subscribe((s, p) => {
+  if (s.time !== p.time && s.id === p.id) closeSource();
 });
 useSession.subscribe((s, p) => {
   if (s.selection && s.selection !== p.selection && useSource.getState().inspect) useSource.setState({ inspect: false });
@@ -127,6 +131,23 @@ function SourceView({ media, range, label, crop }: { media: Media; range: [numbe
   const keys = useRef<Keys | null>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState<{ w: number; h: number } | null>(null);
+  const [videoDim, setVideoDim] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const pw = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      const ph = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      setStage({ w: Math.max(0, el.clientWidth - pw), h: Math.max(0, el.clientHeight - ph) });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // 預覽音量也套用在素材預覽
   const level = useMonitor((m) => (m.muted ? 0 : m.volume));
   useEffect(() => {
@@ -250,6 +271,12 @@ function SourceView({ media, range, label, crop }: { media: Media; range: [numbe
   }, []);
 
   const pct = (v: number) => `${dur ? (v / dur) * 100 : 0}%`;
+  const vw = videoDim?.w || media.width;
+  const vh = videoDim?.h || media.height;
+  const wrapStyle = media.kind === 'video' && stage && vw > 0 && vh > 0 ? (() => {
+    const sc = Math.min(stage.w / vw, stage.h / vh);
+    return { width: Math.max(1, Math.round(vw * sc)), height: Math.max(1, Math.round(vh * sc)) };
+  })() : undefined;
 
   return (
     <div
@@ -257,11 +284,15 @@ function SourceView({ media, range, label, crop }: { media: Media; range: [numbe
       onPointerEnter={() => (activeKeys = keys)}
       onPointerLeave={() => activeKeys === keys && (activeKeys = null)}
     >
-      <div className="source-view">
+      <div ref={viewRef} className="source-view">
         <TrialLabel name={label ?? media.name} />
         {media.kind === 'video' && (
-          <div className="src-video-wrap">
-            <video ref={ref} src={media.url} playsInline loop preload="auto" onClick={toggle} />
+          <div className="src-video-wrap" style={wrapStyle}>
+            <video ref={ref} src={media.url} playsInline loop preload="auto" onClick={toggle}
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (v.videoWidth > 0 && v.videoHeight > 0) setVideoDim({ w: v.videoWidth, h: v.videoHeight });
+              }} />
             <canvas ref={overlay} className="src-scrub-frame" />
             {crop && (
               <>

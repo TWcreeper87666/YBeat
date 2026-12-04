@@ -44,6 +44,7 @@ import { canReplaceLast, generateAutoEdit } from './engine/autoEditApply';
 import { ColorPanel } from './ui/ColorPanel';
 import { EditorWindow, openEditorWindow, useEditorWindow } from './ui/EditorWindow';
 import { AutoEditTab } from './ui/aeboard/AutoEditTab';
+import { LeadDialog } from './ui/LeadDialog';
 import { snapToDevicePixels } from './ui/pixelSnap';
 import { Seg, Switch } from './ui/Toggle';
 import { MODELS, ModelDeclined, deleteModel, ensureModel, refreshModelStatus, useModels } from './engine/models';
@@ -1015,6 +1016,7 @@ export default function App() {
       <ExportOverlay />
       <TabRecHost />
       <Dialogs />
+      <LeadDialog />
       <ShapeDrawerHost />
       <PickerHost />
       <MenuHost />

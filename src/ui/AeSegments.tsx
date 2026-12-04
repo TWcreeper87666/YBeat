@@ -7,7 +7,7 @@ import { applySettings, applySong } from '../engine/aeBoardEdit';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
-import { Crop as CropIcon, Images, Pencil, X } from 'lucide-react';
+import { Crop as CropIcon, Crosshair, Images, Pencil, X } from 'lucide-react';
 import { $t } from '../i18n';
 import { mediaUsable, uid, useStore, type Clip, type Media } from '../store';
 import { sourceRange } from '../engine/jobNeed';
@@ -17,37 +17,51 @@ import { revealMedia, useDock } from './Dock';
 import { RangePicker, isFullCrop, type Crop } from './RangePicker';
 import { openSource, pausePreviews, useSource } from './SourcePanel';
 import { focusLibrary } from './uiStore';
+import { openSegmentFocus } from './LeadDialog';
 
 export const roleName = (k: string) => ({ intro: $t('開頭'), build: $t('鋪陳'), drop: $t('高潮'), body: $t('主體'), outro: $t('結尾') } as Record<string, string>)[k] ?? k;
 
 /** 選範圍的對話框：segId = 編輯既有的片段（沒有 = 新增）；queue = 接著要選的其他影片 */
-interface RangeReq { mediaId: string; segId?: string; a: number; b: number; queue: string[]; /** 從「素材庫全部」那一列打開：確定時把清單展開、換掉這個素材的整段 */ implicit?: boolean }
+interface RangeReq { mediaId: string; segId?: string; a: number; b: number; queue: string[]; /** 從「素材庫全部」那一列打開：確定時把清單展開、換掉這個素材的整段 */ implicit?: boolean; setId?: string }
 const useRange = create<{ req: RangeReq | null }>(() => ({ req: null }));
 
-const segsNow = () => useAutoEdit.getState().segs;
-const setSegs = (segs: AeSeg[]) => { pausePreviews(); applySettings({ segs, pick: 'list' }); };
-const listMode = () => useAutoEdit.getState().pick === 'list';
+const segsNow = (setId = 'default') => {
+  const st = useAutoEdit.getState();
+  return setId === 'default' ? st.segs : st.mediaSets?.find((s) => s.id === setId)?.segs ?? [];
+};
+const setSegs = (segs: AeSeg[], setId = 'default') => {
+  pausePreviews();
+  if (setId === 'default') applySettings({ segs, pick: 'list' });
+  else {
+    const sets = useAutoEdit.getState().mediaSets ?? [];
+    applySettings({ mediaSets: sets.map((s) => (s.id === setId ? { ...s, segs, pick: 'list' } : s)) });
+  }
+};
+const listMode = (setId = 'default') => {
+  const st = useAutoEdit.getState();
+  return setId === 'default' ? st.pick === 'list' : (st.mediaSets?.find((s) => s.id === setId)?.pick ?? 'list') === 'list';
+};
 /** 「全部素材」時，先把素材庫展開成整段的片段，再做修改 */
-const explicit = (): AeSeg[] => (listMode() ? segsNow() : footage(useStore.getState()).map((m) => wholeSeg(m, uid())));
+const explicit = (setId = 'default'): AeSeg[] => (listMode(setId) ? segsNow(setId) : footage(useStore.getState()).map((m) => wholeSeg(m, uid())));
 /**
  * 加進清單：清單是空的（= 素材庫全部）時先展開成整段，同一個素材的那一列換成新加的（位置不變）；
  * 已經有一模一樣的（同素材、同範圍）就不重複加
  */
-function addSegs(list: AeSeg[]) {
-  const implicit = !listMode();
+function addSegs(list: AeSeg[], setId = 'default') {
+  const implicit = !listMode(setId);
   const out: AeSeg[] = [];
   const rest = [...list];
-  for (const g of explicit()) {
+  for (const g of explicit(setId)) {
     const i = implicit ? rest.findIndex((n) => n.mediaId === g.mediaId) : -1;
     if (i >= 0) out.push(...rest.splice(i, 1));
     else out.push(g);
   }
   for (const n of rest) if (!out.some((g) => g.mediaId === n.mediaId && g.a === n.a && g.b === n.b && JSON.stringify(g.crop) === JSON.stringify(n.crop))) out.push(n);
-  setSegs(out);
+  setSegs(out, setId);
 }
 
 /** 素材拖進自動剪輯分頁：圖片 / 按住 Alt / 多選 → 整段加入；單一影片 → 選範圍 */
-export function dropToAutoEdit(ids: string[], all: boolean) {
+export function dropToAutoEdit(ids: string[], all: boolean, setId = 'default') {
   const media = useStore.getState().media;
   const list = ids.map((id) => media.find((m) => m.id === id)).filter((m): m is Media => mediaUsable(m) && m.kind !== 'audio');
   if (!list.length) return;
@@ -56,13 +70,13 @@ export function dropToAutoEdit(ids: string[], all: boolean) {
   focusLibrary(list.map((m) => m.id));
   pausePreviews();
   const videos = list.filter((m) => m.kind === 'video');
-  if (all || list.length > 1 || !videos.length) return addSegs(list.map((m) => wholeSeg(m, uid())));
-  openRange(videos[0]);
+  if (all || list.length > 1 || !videos.length) return addSegs(list.map((m) => wholeSeg(m, uid())), setId);
+  openRange(videos[0], undefined, [], false, setId);
 }
 
-function openRange(m: Media, seg?: AeSeg, queue: string[] = [], implicit = false) {
+function openRange(m: Media, seg?: AeSeg, queue: string[] = [], implicit = false, setId = 'default') {
   pausePreviews();
-  useRange.setState({ req: { mediaId: m.id, segId: seg?.id, a: seg?.a ?? 0, b: seg?.b ?? m.duration, queue, implicit } });
+  useRange.setState({ req: { mediaId: m.id, segId: seg?.id, a: seg?.a ?? 0, b: seg?.b ?? m.duration, queue, implicit, setId } });
 }
 
 const fmt = (t: number) => tc(t);
@@ -131,10 +145,13 @@ export function revealInAutoEdit(c: Clip) {
 
 // ───────────── 清單 ─────────────
 
-export function SegList() {
+export function SegList({ setId = 'default' }: { setId?: string }) {
   useMediaCache((s) => s.urls);
-  const segs = useAutoEdit((x) => x.segs);
-  const list = useAutoEdit((x) => x.pick === 'list');
+  const customSet = useAutoEdit((x) => setId === 'default' ? undefined : x.mediaSets?.find((s) => s.id === setId));
+  const defaultSegs = useAutoEdit((x) => x.segs);
+  const defaultPick = useAutoEdit((x) => x.pick);
+  const segs = setId === 'default' ? defaultSegs : customSet?.segs ?? [];
+  const list = (setId === 'default' ? defaultPick : customSet?.pick ?? 'list') === 'list';
   const direction = useAutoEdit((x) => (x.director ? x.direction : null));
   const media = useStore((x) => x.media);
   const src = useSource((x) => (x.open ? `${x.mediaId}:${x.range?.join('-') ?? ''}` : null));
@@ -146,9 +163,9 @@ export function SegList() {
 
   /** 對清單空的狀態做修改：先展開，再找到同一個素材的那一列 */
   const edit = (row: { seg: AeSeg; implicit: boolean }, fn: (list: AeSeg[], g: AeSeg) => AeSeg[]) => {
-    const list = row.implicit ? explicit() : segsNow();
+    const list = row.implicit ? explicit(setId) : segsNow(setId);
     const g = row.implicit ? list.find((x) => x.mediaId === row.seg.mediaId) : list.find((x) => x.id === row.seg.id);
-    if (g) setSegs(fn(list, g));
+    if (g) setSegs(fn(list, g), setId);
   };
   /** 選取一列 = 在預覽面板看（片段只循環播那一段，有裁切就顯示框）；autoplay = false：只選取、不播（例如按鉛筆編輯） */
   const preview = (g: AeSeg, m: Media, video: boolean, autoplay = true) =>
@@ -208,7 +225,8 @@ export function SegList() {
             {g.crop && <CropIcon size={11} className="ae-crop" aria-label={$t('已裁切')} />}
             <span className="ae-stat">{!video ? $t('圖片') : ranged ? `${fmt(g.a)} – ${fmt(g.b)}` : fmt(m.duration)}</span>
             <span className="ae-seg-btns" onClick={(e) => e.stopPropagation()}>
-              {video && <button className="ec-icon" title={$t('調整範圍')} onClick={() => { preview(g, m, video, false); openRange(m, row.implicit ? undefined : g, [], row.implicit); }}><Pencil size={12} /></button>}
+              {video && !row.implicit && <button className="ec-icon" title={$t('編輯對焦點')} onClick={() => openSegmentFocus(`${m.id}@${g.id}`)}><Crosshair size={12} /></button>}
+              {video && <button className="ec-icon" title={$t('調整範圍')} onClick={() => { preview(g, m, video, false); openRange(m, row.implicit ? undefined : g, [], row.implicit, setId); }}><Pencil size={12} /></button>}
               <button className="ec-icon" title={$t('在素材分頁顯示')} onClick={() => revealMedia(m.id)}><Images size={12} /></button>
               <button className="ec-icon" title={$t('移除')} onClick={() => edit(row, (list, x) => list.filter((y) => y !== x))}><X size={12} /></button>
             </span>
@@ -270,23 +288,27 @@ export function AeRangeDialog() {
 }
 
 function RangeDialog({ req, m }: { req: RangeReq; m: Media }) {
-  const others = useAutoEdit((x) => x.segs.filter((g) => g.mediaId === m.id && g.id !== req.segId));
+  const setId = req.setId ?? 'default';
+  const others = useAutoEdit((x) => (setId === 'default' ? x.segs : x.mediaSets?.find((s) => s.id === setId)?.segs ?? []).filter((g) => g.mediaId === m.id && g.id !== req.segId));
   const close = () => {
     const next = req.queue[0] && useStore.getState().media.find((x) => x.id === req.queue[0]);
-    if (next) openRange(next, undefined, req.queue.slice(1));
+    if (next) openRange(next, undefined, req.queue.slice(1), false, setId);
     else useRange.setState({ req: null });
   };
   const commit = (a: number, b: number, c?: Crop) => {
     const crop = isFullCrop(c) ? undefined : c;
-    if (req.segId) setSegs(segsNow().map((g) => (g.id === req.segId ? { ...g, a, b, crop } : g)));
-    else if (req.implicit && !listMode()) setSegs(explicit().map((g) => (g.mediaId === m.id ? { ...g, a, b, crop } : g)));
-    else addSegs([{ id: uid(), mediaId: m.id, a, b, ...(crop ? { crop } : {}) }]);
+    const retime = (g: AeSeg): AeSeg => ({ ...g, a, b, crop,
+      focuses: g.focuses?.map((point) => ({ ...point, t: point.t + g.a - a }))
+        .filter((point) => point.t >= 0 && point.t <= b - a) });
+    if (req.segId) setSegs(segsNow(setId).map((g) => (g.id === req.segId ? retime(g) : g)), setId);
+    else if (req.implicit && !listMode(setId)) setSegs(explicit(setId).map((g) => (g.mediaId === m.id ? { ...g, a, b, crop } : g)), setId);
+    else addSegs([{ id: uid(), mediaId: m.id, a, b, ...(crop ? { crop } : {}) }], setId);
     // 預覽面板正在看這個片段（按鉛筆編輯時選取的）：換成改好的範圍 / 裁切框
     if (req.segId || req.implicit) {
       const src = useSource.getState();
       if (src.open && src.mediaId === m.id) openSource(m.id, a > 0 || b < m.duration - 0.01 ? [a, b] : null, src.label, { crop: crop ?? null, autoplay: false });
     }
   };
-  const initCrop = req.segId ? segsNow().find((g) => g.id === req.segId)?.crop : undefined;
+  const initCrop = req.segId ? segsNow(setId).find((g) => g.id === req.segId)?.crop : undefined;
   return <RangePicker m={m} init={{ a: req.a, b: req.b }} initCrop={initCrop} crop others={others} editing={!!req.segId} onCommit={commit} onClose={close} />;
 }

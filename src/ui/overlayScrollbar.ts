@@ -33,6 +33,7 @@ let raf = 0;
 
 function canScroll(el: Element, axis: Axis): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
+  if (el.closest('.aeb-canvas-content')) return false;
   if (axis === 'v' ? el.scrollHeight <= el.clientHeight + 1 : el.scrollWidth <= el.clientWidth + 1) return false;
   const cs = getComputedStyle(el);
   const o = axis === 'v' ? cs.overflowY : cs.overflowX;

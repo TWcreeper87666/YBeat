@@ -82,10 +82,15 @@ function Transport() {
       setScrubbing(false);
       window.removeEventListener('pointermove', mv);
       window.removeEventListener('pointerup', up);
+
+
+
+
       if (wasPlaying) useSession.getState().setPlaying(true);
     };
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
+
   };
 
   const step = (d: number) => () => seek(take ? Math.min(total - 1 / fps(), Math.max(0, useTakeScope.getState().time + d))
@@ -222,9 +227,14 @@ function MonitorVolume() {
                 setDragging(false);
                 window.removeEventListener('pointermove', mv);
                 window.removeEventListener('pointerup', up);
+
+
+
+
               };
               window.addEventListener('pointermove', mv);
               window.addEventListener('pointerup', up);
+
             }}
             onKeyDown={(e) => {
               const d = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 0.05 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -0.05 : 0;
@@ -289,6 +299,7 @@ export function Slot({ host }: { host: HTMLElement }) {
 export function FloatingWindow({ title, children }: { title: string; children: React.ReactNode }) {
   const saved = useLayout((s) => s.floatRect);
   const set = useLayout((s) => s.set);
+  const winRef = useRef<HTMLDivElement>(null);
   const [, force] = useState(0);
   useEffect(() => {
     const r = () => force((n) => n + 1);
@@ -300,11 +311,24 @@ export function FloatingWindow({ title, children }: { title: string; children: R
   const h = Math.min(saved.h, innerHeight - 16);
   const rect = { w, h, x: Math.min(Math.max(saved.x, 8 - w + 120), innerWidth - 120), y: Math.min(Math.max(saved.y, 8), innerHeight - h - 8) };
 
-  const drag = (e: React.PointerEvent, mode: 'move' | 'r' | 'b' | 'rb' | 'l' | 'lb') => {
+  const drag = (e: React.PointerEvent, mode: 'move' | 'r' | 'b' | 'rb' | 'l' | 'lb' | 't' | 'lt' | 'rt') => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const x0 = e.clientX, y0 = e.clientY, r0 = { ...rect };
+    let latest = r0, moved = false, raf = 0;
+    const applyDOM = () => {
+      const el = winRef.current;
+      if (!el) return;
+      if (mode === 'move') {
+        el.style.transform = `translate3d(${latest.x - r0.x}px, ${latest.y - r0.y}px, 0)`;
+      } else {
+        el.style.left = `${latest.x}px`;
+        el.style.top = `${latest.y}px`;
+        el.style.width = `${latest.w}px`;
+        el.style.height = `${latest.h}px`;
+      }
+    };
     const mv = (ev: PointerEvent) => {
       const dx = ev.clientX - x0, dy = ev.clientY - y0;
       const r = { ...r0 };
@@ -314,28 +338,40 @@ export function FloatingWindow({ title, children }: { title: string; children: R
       }
       // 最小寬度跟停駐的預覽一樣（播放列的按鈕放得下）
       if (mode.includes('r')) r.w = Math.max(280, r0.w + dx);
-      if (mode.includes('l')) { r.w = Math.max(280, r0.w - dx); r.x = r0.x + r0.w - r.w; }
+      if (mode.includes('l')) { r.w = Math.min(r0.x + r0.w - 8, Math.max(280, r0.w - dx)); r.x = r0.x + r0.w - r.w; }
       if (mode.includes('b')) r.h = Math.max(260, r0.h + dy);
-      set({ floatRect: r });
+      if (mode.includes('t')) { r.h = Math.min(r0.y + r0.h - 8, Math.max(260, r0.h - dy)); r.y = r0.y + r0.h - r.h; }
+      latest = r;
+      moved = true;
+      if (mode === 'move') applyDOM();
+      else if (!raf) raf = requestAnimationFrame(() => { raf = 0; applyDOM(); });
     };
     const up = () => {
       window.removeEventListener('pointermove', mv);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (winRef.current) winRef.current.style.transform = '';
+      if (moved) set({ floatRect: latest });
     };
     window.addEventListener('pointermove', mv);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   return (
-    <div className="float-win" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
+    <div ref={winRef} className="float-win" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
       <div className="float-title" onPointerDown={(e) => drag(e, 'move')} onDoubleClick={() => set({ floating: false })}>
         <span>{title}</span>
         <button title={$t('停駐回主視窗')} onPointerDown={(e) => e.stopPropagation()} onClick={() => set({ floating: false })}><Minimize2 size={14} /></button>
       </div>
       <div className="float-body">{children}</div>
+      <div className="rz t" onPointerDown={(e) => drag(e, 't')} />
       <div className="rz r" onPointerDown={(e) => drag(e, 'r')} />
       <div className="rz l" onPointerDown={(e) => drag(e, 'l')} />
       <div className="rz b" onPointerDown={(e) => drag(e, 'b')} />
+      <div className="rz lt" onPointerDown={(e) => drag(e, 'lt')} />
+      <div className="rz rt" onPointerDown={(e) => drag(e, 'rt')} />
       <div className="rz rb" onPointerDown={(e) => drag(e, 'rb')} />
       <div className="rz lb" onPointerDown={(e) => drag(e, 'lb')} />
     </div>
@@ -382,9 +418,14 @@ export function Splitter({
           document.body.classList.remove('resizing-v', 'resizing-h');
           window.removeEventListener('pointermove', mv);
           window.removeEventListener('pointerup', up);
+
+
+
+
         };
         window.addEventListener('pointermove', mv);
         window.addEventListener('pointerup', up);
+
       }}
     />
   );

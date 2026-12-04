@@ -7,7 +7,7 @@ import { stopLibraryPreview } from './SourcePanel';
 import { openLeadDialog } from './LeadDialog';
 import { $t, displayName } from '../i18n';
 import type React from 'react';
-import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, trackAt, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
+import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, trackAt, uid, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
 import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
 import { showPendingPlacement } from './Timeline';
 import { parseDuration } from '../engine/params';
@@ -32,7 +32,7 @@ import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
 import { useAutoEdit } from '../engine/autoEditSettings';
 import { POP_ORDER } from './PopPicker';
 import { beatVariantOf } from '../engine/beatRemap';
-import { confirmDialog, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
+import { confirmDialog, openMenu, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
 const SNAP_PX = 10;
 
@@ -92,10 +92,22 @@ export function laneAccepts(payload: DragPayload, kind: TrackKind): boolean {
 export function computeTarget(payload: DragPayload, x: number, y: number, alt = false): DropTarget {
   const els = elementsAt(x, y);
   const s = useStore.getState();
+  const cover = els.findIndex((e) => !!e.closest?.('.picker-win, .float-win, .ctxmenu, .overlay'));
+  const visibleAe = (index: number) => index >= 0 && (cover < 0 || index < cover);
   const aeCell = els.find((e) => e.dataset.aeZone && e.dataset.aeRow);
   const aeRow = els.find((e) => e.classList.contains('aeb-row-label') && e.dataset.aeRow);
-  if (aeCell || aeRow) {
+  const aeInsertIndex = () => {
+    const slot = els.find((e) => e.classList.contains('aeb-block-slot'));
+    return slot ? Array.from(slot.querySelectorAll<HTMLElement>('.aeb-piece[data-piece-id]'))
+      .filter((piece) => { const rect = piece.getBoundingClientRect(); return y > rect.top + rect.height / 2; }).length : undefined;
+  };
+  if (visibleAe(els.indexOf(aeCell ?? aeRow!)) && (aeCell || aeRow)) {
     const row = (aeCell ?? aeRow)!.dataset.aeRow!;
+    if (aeCell && (payload.kind === 'media' || payload.kind === 'mediaBatch')) {
+      const ids = payload.kind === 'media' ? [payload.id] : payload.ids;
+      if (ids.some((id) => { const item = s.media.find((m) => m.id === id); return mediaUsable(item) && item.kind !== 'audio'; }))
+        return { kind: 'aeZoneMedia', zoneId: aeCell.dataset.aeZone! };
+    }
     if (aeCell && row === 'joints' && (payload.kind === 'anim' || payload.kind === 'module' && payload.moduleKind === 'remap')) return { kind: 'aeJoint', zoneId: aeCell.dataset.aeZone! };
     if (aeCell && row === 'auto' && payload.kind === 'anim') {
       const zones = currentZones().list, index = zones.findIndex((z) => z.id === aeCell.dataset.aeZone);
@@ -104,17 +116,20 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     }
     if (aeCell && payload.kind === 'module' && row === 'auto') {
       const dest = payload.moduleKind === 'transition' ? 'tr' : payload.moduleKind === 'remap' ? 'speed' : payload.moduleKind === 'effect' ? 'fx' : null;
-      if (dest) return { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row: dest };
+      if (dest) return { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row: dest, index: aeInsertIndex() };
     }
     if (payload.kind === 'module' && (payload.moduleKind === 'transition' && row === 'tr' ||
       payload.moduleKind === 'effect' && (row === 'fx' || row.startsWith('fx:')) || payload.moduleKind === 'remap' && row === 'speed'))
-      return aeCell ? { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row } : { kind: 'aeRow', row };
+      return aeCell ? { kind: 'aeCell', zoneId: aeCell.dataset.aeZone!, row, index: aeInsertIndex() } : { kind: 'aeRow', row };
   }
+  if ((payload.kind === 'module' || payload.kind === 'anim') &&
+    visibleAe(els.findIndex((e) => e.classList?.contains('aeb-canvas-viewport')))) return { kind: 'aeCanvas' };
   const clipEl = els.find((e) => e.dataset.key?.startsWith('clip:'));
   const clip = clipEl ? s.clips.find((c) => c.id === clipEl.dataset.key!.slice(5)) : undefined;
   if (payload.kind === 'media' && els.some((e) => e.classList?.contains('ae-lead-drop'))) {
     const m = s.media.find((x) => x.id === payload.id);
-    return mediaUsable(m) && m.kind !== 'audio' ? { kind: 'aeLead', mediaId: m.id } : null;
+    const setEl = els.find((e) => (e as HTMLElement).dataset?.mediaSetId) as HTMLElement | undefined;
+    return mediaUsable(m) && m.kind !== 'audio' ? { kind: 'aeLead', mediaId: m.id, ...(setEl?.dataset.mediaSetId ? { setId: setEl.dataset.mediaSetId } : {}) } : null;
   }
 
   // 拖到自動剪輯分頁：音訊（或拖到「音樂」卡片上的影片）= 換歌；影片 / 圖片 = 加入指定片段
@@ -136,7 +151,9 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     const song = ids.length === 1 && songMedia(s).find((m) => m.id === ids[0] && (m.kind === 'audio' || onSong));
     if (song) return { kind: 'aeSong', mediaId: song.id, whole: alt };
     if (onSong) return null;
-    return ids.some((id) => { const m = s.media.find((x) => x.id === id); return mediaUsable(m) && m.kind !== 'audio'; }) ? { kind: 'autoEdit', whole: alt } : null;
+    const setEl = els.find((e) => (e as HTMLElement).dataset?.mediaSetId) as HTMLElement | undefined;
+    return ids.some((id) => { const m = s.media.find((x) => x.id === id); return mediaUsable(m) && m.kind !== 'audio'; })
+      ? { kind: 'autoEdit', whole: alt, ...(setEl?.dataset.mediaSetId ? { setId: setEl.dataset.mediaSetId } : {}) } : null;
   }
   // 素材 / 色板拖到動畫的圖片位置（屬性面板裡的那一列）：換那一張
   if (payload.kind === 'media' || payload.kind === 'color') {
@@ -356,10 +373,30 @@ function markAnimLayer(insp: HTMLElement | null, layerId: string | null) {
 }
 
 /** 執行放置 */
-export async function applyDrop(payload: DragPayload, target: DropTarget, files?: File[], point?: { x: number; y: number }) {
+export async function applyDrop(payload: DragPayload, target: DropTarget, files?: File[], point?: { x: number; y: number; grabX?: number; grabY?: number; label?: string }) {
   const s = useStore.getState();
   if (!target) {
     if (files) await importMany(files);
+    return;
+  }
+  if (target.kind === 'aeCanvas') {
+    if (point) window.dispatchEvent(new CustomEvent('aeb-external-block-drop', { detail: { payload, point } }));
+    return;
+  }
+  if (target.kind === 'aeZoneMedia') {
+    if (payload.kind !== 'media' && payload.kind !== 'mediaBatch') return;
+    const zone = currentZones().list.find((item) => item.id === target.zoneId);
+    if (!zone) return;
+    const ids = payload.kind === 'media' ? [payload.id] : payload.ids;
+    let setId = zone.mediaSetId;
+    if (!setId) {
+      setId = uid();
+      const st = useAutoEdit.getState();
+      st.set({ mediaSets: [...(st.mediaSets ?? []), { id: setId, name: `${$t('素材')} ${target.zoneId}`, pick: 'list', segs: [] }] });
+      await editZoneCells(() => editZones((list) => list.map((item) => item.id === target.zoneId
+        ? { ...item, mediaSetId: setId } : item)), 'shots');
+    }
+    dropToAutoEdit(ids, false, setId);
     return;
   }
   if (target.kind === 'animLayer') {
@@ -369,7 +406,7 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     }
     return;
   }
-  if (target.kind === 'aeLead') { openLeadDialog(target.mediaId); return; }
+  if (target.kind === 'aeLead') { openLeadDialog(target.mediaId, target.setId); return; }
   if (target.kind === 'animSlot') {
     if (payload.kind === 'media') setAnimSlot(target.animId, target.slotId, payload.id);
     else if (payload.kind === 'color') {
@@ -401,12 +438,23 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       return;
     }
     if (payload.kind !== 'module') return;
+    const insertIndex = target.kind === 'aeCell' ? target.index : undefined;
+    const insertWeight = (weights: Record<string, number>, id: string) => {
+      const entries = Object.entries(weights).filter(([key]) => key !== id);
+      const min = entries[0]?.[0] === '*' ? 1 : 0;
+      const index = insertIndex === undefined ? entries.length : Math.max(min, Math.min(entries.length, insertIndex));
+      entries.splice(index, 0, [id, 1]);
+      return Object.fromEntries(entries);
+    };
     await editZoneCells(() => editZones((list) => list.map((z) => {
       if (!ids.has(z.id) || blockLocked(z, row as 'tr' | 'speed' | `fx:${string}`, useAeBoardEdit.getState().board?.locks)) return z;
       const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
-      if (row === 'tr') return { ...z, tr: { ...block.tr, w: { ...block.tr.w, [payload.id]: 1 } } };
-      if (row === 'speed') { const variant = beatVariantOf(payload.id); return variant ? { ...z, speed: { ...block.speed, w: { ...block.speed.w, [variant]: 1 } } } : z; }
-      return { ...z, fx: [...block.fx.filter((r) => r.moduleId !== payload.id), { moduleId: payload.id, when: 'beat', chance: 1 }] };
+      if (row === 'tr') return { ...z, tr: { ...block.tr, w: insertWeight(block.tr.w, payload.id) } };
+      if (row === 'speed') { const variant = beatVariantOf(payload.id); return variant ? { ...z, speed: { ...block.speed, w: insertWeight(block.speed.w, variant) } } : z; }
+      const fx = block.fx.filter((item) => item.moduleId !== payload.id);
+      fx.splice(insertIndex === undefined ? fx.length : Math.max(0, Math.min(fx.length, insertIndex)), 0,
+        { moduleId: payload.id, when: 'beat', chance: 1 });
+      return { ...z, fx };
     })), row);
     return;
   }
@@ -434,7 +482,15 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     return;
   }
   if (target.kind === 'autoEdit') {
-    if (payload.kind === 'media' || payload.kind === 'mediaBatch') dropToAutoEdit(payload.kind === 'media' ? [payload.id] : payload.ids, target.whole);
+    if (payload.kind === 'media' || payload.kind === 'mediaBatch') {
+      const ids = payload.kind === 'media' ? [payload.id] : payload.ids;
+      const sets = useAutoEdit.getState().mediaSets;
+      if (target.setId || !sets?.length) dropToAutoEdit(ids, target.whole, target.setId);
+      else openMenu(point?.x ?? 200, point?.y ?? 200, [
+        { label: $t('素材'), action: () => dropToAutoEdit(ids, target.whole, 'default') },
+        ...sets.map((ms) => ({ label: ms.name, action: () => dropToAutoEdit(ids, target.whole, ms.id) })),
+      ]);
+    }
     return;
   }
   if (payload.kind === 'mediaBatch') {
@@ -659,9 +715,11 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
       }
     }
     const target = computeTarget(payload, last.x, last.y, last.alt);
+    const overAutoEdit = !!document.elementFromPoint(last.x, last.y)?.closest('.ae-tab, [data-dock-tab="auto"]');
+    const visual = (payload.kind === 'module' || payload.kind === 'anim') && overAutoEdit ? 'aeb' : undefined;
     document.body.classList.toggle('drag-ok', !!target);
     document.body.classList.toggle('drag-no', !target);
-    useDrag.setState({ drag: { payload, label, thumb, x: last.x, y: last.y, target } as DragState });
+    useDrag.setState({ drag: { payload, label, thumb, x: last.x, y: last.y, target, visual } as DragState });
   };
   const move = (ev: PointerEvent) => {
     if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
@@ -679,6 +737,7 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
   const up = () => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', cancel);
     window.removeEventListener('keydown', esc);
     window.removeEventListener('keydown', altKey);
     window.removeEventListener('keyup', altKey);
@@ -699,7 +758,7 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
       suppressClick();
       // 拖到時間軸 / 片段上 = 已經用上了，結束試看
       if (d.target) stopLibraryPreview();
-      applyDrop(payload, d.target, undefined, { x: d.x, y: d.y });
+      applyDrop(payload, d.target, undefined, { x: d.x, y: d.y, label: d.label });
     }
   };
   const esc = (ev: KeyboardEvent) => {
@@ -709,8 +768,10 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
     useDrag.setState({ drag: null });
     up();
   };
+  const cancel = () => { started = false; sortAt = null; up(); };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', cancel);
   window.addEventListener('keydown', esc);
   window.addEventListener('keydown', altKey);
   window.addEventListener('keyup', altKey);
