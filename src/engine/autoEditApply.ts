@@ -4,25 +4,30 @@
  */
 import { peaksOf, peaksPerSecOf } from './mediaCache';
 import { animTemplate, type AnimItem } from './animation';
+import { comboItem, isCombo } from './animCombos';
+import { usedImageSlots } from './animPlace';
 import { attachedAudioIds, makeClip, projectDuration, uid, useStore, type AudioClip, type Clip, type ClipFx, type FxItem, type Media } from '../store';
 import { beatSource, mediaBeats, type Beat } from './beats';
 import { getAudioBuffer } from './audio';
 import { mixToMono } from './audioSamples';
 import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './musicAnalysis';
-import { DEFAULT_OPTIONS, planEdit, popSlots, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
+import { DEFAULT_OPTIONS, planEdit, popSlots, type AnimPresetMeta, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
 import { loadAnalysis, saveAnalysis } from './analysisStore';
-import { aeFootage, aeSong, allAeFootage, footage, lastTake, mediaSetFootage, resolveMediaSet, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
+import { aeFootage, aeSong, allAeFootage, footage, jointCutout, lastTake, mediaSetFootage, resolveMediaSet, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
 import { defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { $t, displayName } from '../i18n';
 import { create } from 'zustand';
 import { sampleAll, type Sampled } from './mediaSampler';
 import { shapeMusic } from './energyShape';
-import { keepFace, LOOSE_MAX, LOOSE_MIN, popFraming, scoreMatte, traceMatte, type PopVariant } from './subjectPop';
+import { keepFace, LOOSE_MAX, LOOSE_MIN, popFraming, scoreMatte, traceMatte, type AutoAnimVariant, type PopVariant } from './subjectPop';
 import { DEFAULT_MASK } from './mask';
 import { CLIP_MASK_ID } from '../modules/extra';
-import { beatTimeF } from './speedRamp';
-import { ensureMatte, matteAt, MATTE_SIZE } from './matte';
+import { beatTimeF, SPEED_VARIANTS } from './speedRamp';
+import { beatVariantOf } from './beatRemap';
+import { CURVE_ID, curveToKeys, parseCurve } from './remapCurve';
+import { ensureMatte, matteAt, MATTE_SIZE, useMatte } from './matte';
+import { editedMatte, type CutoutFix } from './cutoutEdit';
 import { directMedia, directorShots } from '../ai/director';
 import { countdown } from '../ai/gemini';
 import { bestFace, freeRoom, peopleScore, type FaceBox } from './mediaAnalysis';
@@ -126,7 +131,7 @@ export function planFor(src: MusicSource, music: MusicInfo, media: Media[], reci
 }
 
 /** 最近幾次主體跳出的種類（跨「再一版」輪流用；重新整理就清掉） */
-let recentPops: PopVariant[] = [];
+let recentPops: AutoAnimVariant[] = [];
 /** 最近幾版主體跳出用過的素材（主體、揭露畫面）和影片格（原素材 + 秒數） */
 let recentPopMedia: string[] = [];
 let recentPopFrames: { src: string; t: number }[] = [];
@@ -285,17 +290,31 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     }
     if (sh.focus && c.subject && !c.followCam && !sh.face) c.followCam = { edge: true, smooth: 0.3 };
     if (sp) {
-      const n = sh.b1 - sh.b0;
-      const origin = sh.b0 - Math.floor(sh.b0);
-      const boundaries: number[] = [];
-      for (let b = Math.floor(sh.b0) + 1; b < sh.b1 - 1e-8; b++) boundaries.push(beatTimeF(T, b) - start);
-      c.remap = { moduleId: 'remap-beat', params: {}, beat: {
-        variant: sp.variant, intensity: sp.intensity ?? 0.5,
-        beatTimes: [0, ...boundaries, duration],
-        ...(!origin && Number.isInteger(n) ? {} : { spanBeats: n, beatOrigin: origin }),
-        ...(sp.hitBeat === undefined ? {} : { hitBeat: sp.hitBeat - sh.b0 }),
-        ...(sp.boost === undefined ? {} : { boost: sp.boost }),
-      } };
+      if (sp.moduleId) {
+        const mod = s.modules.find((x) => x.id === sp.moduleId);
+        const curve = mod ? parseCurve(mod.code) : null;
+        if (curve) {
+          const k = sp.boost && sp.boost > 1 ? sp.boost : 1;
+          let keys = curveToKeys(curve, duration);
+          if (k > 1) keys = keys.map((pt) => ({ ...pt, v: pt.v * k }));
+          c.remap = { moduleId: CURVE_ID, params: {}, keys };
+        } else {
+          c.remap = { moduleId: sp.moduleId, params: { ...(sp.params ?? {}) } };
+          if (sp.boost && sp.boost > 1) c.rate = sp.boost;
+        }
+      } else if (sp.variant) {
+        const n = sh.b1 - sh.b0;
+        const origin = sh.b0 - Math.floor(sh.b0);
+        const boundaries: number[] = [];
+        for (let b = Math.floor(sh.b0) + 1; b < sh.b1 - 1e-8; b++) boundaries.push(beatTimeF(T, b) - start);
+        c.remap = { moduleId: 'remap-beat', params: {}, beat: {
+          variant: sp.variant, intensity: sp.intensity ?? 0.5,
+          beatTimes: [0, ...boundaries, duration],
+          ...(!origin && Number.isInteger(n) ? {} : { spanBeats: n, beatOrigin: origin }),
+          ...(sp.hitBeat === undefined ? {} : { hitBeat: sp.hitBeat - sh.b0 }),
+          ...(sp.boost === undefined ? {} : { boost: sp.boost }),
+        } };
+      }
     }
     if (sh.motion) {
       const { from: a, to: b } = sh.motion;
@@ -360,13 +379,89 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
       continue;
     }
     const subj = real(p.mediaId), rev = real(p.revealMediaId);
+    const extras = (p.extraMediaIds ?? []).map((id) => real(id)).filter((x): x is NonNullable<typeof x> => !!x);
+    if (isCombo(p.variant)) {
+      if (!subj) continue;
+      const a = comboItem(p.variant, {
+        id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId,
+        under: subj, next: rev ?? undefined, center: { cx: p.cx, cy: p.cy },
+      });
+      const subjPool = [subj, ...extras];
+      let subjIdx = 0;
+      anims.push({
+        ...a, group, beatTimes,
+        slots: a.slots.map((sl) => {
+          if (sl.role === 'reveal') return rev ? { ...sl, mediaId: rev.mediaId, sourceTime: rev.sourceTime } : sl;
+          if (sl.role === 'subject') {
+            const picked = subjPool[subjIdx % subjPool.length];
+            subjIdx++;
+            const withTime = { ...sl, mediaId: picked.mediaId, sourceTime: picked.sourceTime };
+            const edit = p.cutoutEdits?.[subjIdx - 1] ?? (subjIdx === 1 ? p.cutoutEdit : undefined);
+            return edit && sl.cutout && withTime.mediaId === edit.mediaId
+              ? { ...withTime, cutout: { ...sl.cutout, edit } }
+              : withTime;
+          }
+          if (!sl.mediaId) return sl;
+          const withTime = { ...sl, sourceTime: subj.sourceTime };
+          return p.cutoutEdit && sl.cutout && withTime.mediaId === p.cutoutEdit.mediaId
+            ? { ...withTime, cutout: { ...sl.cutout, edit: p.cutoutEdit } }
+            : withTime;
+        }),
+      });
+      continue;
+    }
+    if (p.variant.startsWith('my:')) {
+      const preset = usePrefs.getState().animPresets.find((x) => `my:${x.id}` === p.variant);
+      if (!preset) continue;
+      const cloned = structuredClone(preset.item);
+      const subjPool = subj ? [subj, ...extras] : [];
+      let subjIdx = 0;
+      const slots = cloned.slots.map((sl) => {
+        if (sl.role === 'other') return sl;
+        if (sl.role === 'subject' && sl.cutout?.mode === 'off') return sl;
+        const hasOwn = !!sl.mediaId && mediaOf.has(sl.mediaId);
+        if (sl.role === 'subject' && subjPool.length) {
+          const picked = subjPool[subjIdx % subjPool.length];
+          const edit = p.cutoutEdits?.[subjIdx] ?? (subjIdx === 0 ? p.cutoutEdit : undefined);
+          const preserveOwn = !!sl.mediaId && mediaOf.has(sl.mediaId) && !p.subjectOverrides?.[subjIdx];
+          subjIdx++;
+          if (preserveOwn) return sl;
+          return { ...sl, mediaId: picked.mediaId, sourceTime: picked.sourceTime,
+            ...(edit && sl.cutout && picked.mediaId === edit.mediaId ? { cutout: { ...sl.cutout, edit } } : {}) };
+        }
+        if (hasOwn) {
+          return p.cutoutEdit && sl.cutout && sl.mediaId === p.cutoutEdit.mediaId
+            ? { ...sl, cutout: { ...sl.cutout, edit: p.cutoutEdit } }
+            : sl;
+        }
+        if (sl.role === 'reveal') return rev ? { ...sl, mediaId: rev.mediaId, sourceTime: rev.sourceTime } : { ...sl, mediaId: null };
+        if (subj) return { ...sl, mediaId: subj.mediaId, sourceTime: subj.sourceTime };
+        return { ...sl, mediaId: null };
+      });
+      anims.push({
+        ...cloned,
+        id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId, group,
+        take: undefined, locked: undefined, link: undefined,
+        beatTimes,
+        slots,
+      });
+      continue;
+    }
     if (!subj) continue;
-    const a = animTemplate(p.variant, { id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId, subject: subj.mediaId, reveal: rev?.mediaId ?? null,
+    const a = animTemplate(p.variant as PopVariant, { id: uid(), start: t0, duration: t1 - t0, trackId: popTrackId, subject: subj.mediaId, reveal: rev?.mediaId ?? null,
       cx: p.cx, cy: p.cy, side: p.side, text: p.text, outline: p.path, beats });
     anims.push({
       ...a, group,
       beatTimes,
-      slots: a.slots.map((sl) => (sl.role === 'reveal' ? (rev ? { ...sl, sourceTime: rev.sourceTime } : sl) : sl.mediaId ? { ...sl, sourceTime: subj.sourceTime } : sl)),
+      slots: a.slots.map((sl) => {
+        if (sl.role === 'reveal') return rev ? { ...sl, sourceTime: rev.sourceTime } : sl;
+        if (!sl.mediaId) return sl;
+        const withTime = { ...sl, sourceTime: subj.sourceTime };
+        const edit = p.cutoutEdits?.[0] ?? p.cutoutEdit;
+        return edit && sl.cutout && sl.mediaId === edit.mediaId
+          ? { ...withTime, cutout: { ...sl.cutout, edit } }
+          : withTime;
+      }),
     });
   }
   const effects: FxItem[] = [];
@@ -483,23 +578,31 @@ const popCache = new Map<string, PopInfo>();
  * face = 這一格的臉（原圖座標）：去背結果只留臉連著的那一塊（不會框到背景的樹）；
  * null = 分析過、這格沒有臉（不能用）；undefined = 沒分析臉（整個去背結果照用）
  */
-async function popInfo(m: Media, s: S, at = 0, face?: FaceBox | null): Promise<PopInfo> {
-  const key = (m.kind === 'video' ? `${m.id}@${at.toFixed(2)}` : m.id) + `:${s.format.w}x${s.format.h}:${face ? `${face.x.toFixed(3)},${face.y.toFixed(3)}` : String(face)}`;
+async function popInfo(m: Media, s: S, at = 0, face?: FaceBox | null, fix?: CutoutFix[]): Promise<PopInfo> {
+  const fixKey = fix?.length ? `|fix:${JSON.stringify(fix)}` : '';
+  const key = (m.kind === 'video' ? `${m.id}@${at.toFixed(2)}` : m.id) + `:${m.url}:${useMatte.getState().ver}:${s.format.w}x${s.format.h}:${face ? `${face.x.toFixed(3)},${face.y.toFixed(3)}` : String(face)}${fixKey}`;
   const hit = popCache.get(key);
   if (hit) return hit;
-  const done = (out: PopInfo) => (popCache.set(key, out), out);
-  if (face === null) return done({ ok: false, centered: false, cx: 0, cy: 0, why: 'noFace' });
+  const done = (out: PopInfo) => {
+    if (popCache.size >= 256) popCache.delete(popCache.keys().next().value!);
+    popCache.set(key, out);
+    return out;
+  };
+  if (face === null && !fix?.length) return done({ ok: false, centered: false, cx: 0, cy: 0, why: 'noFace' });
   await ensureMatte(m, [m.kind === 'video' ? at : 0]);
   const raw = matteAt(m, m.kind === 'video' ? at : 0);
-  const kept = raw && face ? keepFace(raw.data, MATTE_SIZE, face) : raw?.data;
+  const edited = raw && fix?.length ? editedMatte({ data: raw.data, size: MATTE_SIZE }, fix, (m.width || 1) / Math.max(1, m.height || 1)) : undefined;
+  const kept = edited ?? (raw && face ? keepFace(raw.data, MATTE_SIZE, face) : raw?.data);
   if (raw && !kept) return done({ ok: false, centered: false, cx: 0, cy: 0, why: 'body' });
   const d = raw && kept ? { data: kept } : null;
-  const score = d ? scoreMatte(d.data, MATTE_SIZE) : null;
+  const score = d ? scoreMatte(d.data, edited ? Math.round(Math.sqrt(d.data.length)) : MATTE_SIZE) : null;
   const r = score ? popFraming(score, m.width, m.height, s.format.w, s.format.h) : { ok: false, loose: false, centered: false, cx: 0, cy: 0, area: 0 };
-  const why: PopWhy | undefined = r.loose ? undefined : !score ? 'fail' : score.area < LOOSE_MIN ? 'small' : score.area > LOOSE_MAX ? 'big' : 'off';
+  const manualUsable = !!fix?.length && !!score && score.area >= 0.005;
+  const loose = r.loose || manualUsable;
+  const why: PopWhy | undefined = loose ? undefined : !score ? 'fail' : score.area < LOOSE_MIN ? 'small' : score.area > LOOSE_MAX ? 'big' : 'off';
   // 輪廓路徑（剪影窗 / 主體挖洞用；只有能用的圖才描）
-  const path = r.loose && d ? traceMatte(d.data, MATTE_SIZE) : '';
-  const out = { ok: r.ok, ...(r.loose && !r.ok ? { loose: true } : {}), centered: r.centered, cx: r.cx, cy: r.cy, ...(path ? { path } : {}), ...(why ? { why } : {}) };
+  const path = loose && d ? traceMatte(d.data, edited ? Math.round(Math.sqrt(d.data.length)) : MATTE_SIZE) : '';
+  const out = { ok: r.ok, ...(loose && !r.ok ? { loose: true } : {}), centered: r.centered, cx: r.cx, cy: r.cy, ...(path ? { path } : {}), ...(why ? { why } : {}) };
   return done(out);
 }
 /** 影片最多挑幾格去背；每支最多幾格；揭露後至少要能接著播幾秒 */
@@ -605,17 +708,33 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
     const blocks = filledZone(root, zoneTemplate(st));
     const set = resolveMediaSet(st, root.mediaSetId ?? st.defaultMediaSetId);
     const mediaIds = mediaSetFootage(s, set).map((m) => m.id);
+    const trW = blocks.tr.w;
+    const star = trW['*'] ?? 0;
+    const trIds = star > 0
+      ? s.modules.filter((m) => m.kind === 'transition').map((m) => m.id)
+      : Object.keys(trW).filter((id) => id !== '*' && trW[id] > 0);
+    const speedW = { ...blocks.speed.w };
+    const randomSpeed = speedW['*'] ?? 0;
+    delete speedW['*'];
+    if (randomSpeed > 0) {
+      const options = [...SPEED_VARIANTS, ...s.modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id)).map((m) => m.id)];
+      for (const id of options) speedW[id] = (speedW[id] ?? 0) + randomSpeed;
+    }
     out.push({
       b0, b1, manual: !z.id.startsWith('auto:'),
-      cuts: blocks.cuts, speedBlock: blocks.speed, seed: { ...blocks.seeds, shots: z.seeds.shots },
+      cuts: blocks.cuts, speedBlock: { ...blocks.speed, w: speedW }, seed: { ...blocks.seeds, shots: z.seeds.shots },
       ...(mediaIds.length ? { mediaIds } : {}),
       order: set.order ?? st.order,
-      transitions: transitionOpts(st, s, Object.keys(blocks.tr.w).filter((id) => id !== '*' && blocks.tr.w[id] > 0)).map((t) => ({ ...t, weight: blocks.tr.w[t.id] })),
+      transitions: transitionOpts(st, s, trIds).map((t) => ({ ...t, weight: (trW[t.id] ?? 0) + star })),
       transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats,
     });
-    const localRules = blocks.fx.map((r) => ({ ...(st.rules.find((base) => base.moduleId === r.moduleId) ?? {}),
-      id: r.moduleId, moduleId: r.moduleId, on: true, when: r.when, every: r.every,
-      chance: r.chance, levels: [0, 1, 2] as (0 | 1 | 2)[] })) ;
+    const effectIds = s.modules.filter((m) => m.kind === 'effect').map((m) => m.id);
+    const localRules = blocks.fx.map((r, index) => {
+      const moduleId = r.moduleId === '*' ? effectIds[(blocks.seeds.fx + index) % effectIds.length] : r.moduleId;
+      return { ...(st.rules.find((base) => base.moduleId === moduleId) ?? {}),
+        id: r.moduleId === '*' ? `random:${index}` : moduleId, moduleId, on: true, when: r.when, every: r.every,
+        chance: r.chance, levels: [0, 1, 2] as (0 | 1 | 2)[] };
+    }).filter((r) => !!r.moduleId);
     for (const r of localRules) {
       const o = ruleOpt(r, st, s);
       if (!o) continue;
@@ -626,6 +745,26 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
   return { zones: out, rules };
 }
 
+function animPresetsMeta(s: S): Record<string, AnimPresetMeta> | undefined {
+  const presets = usePrefs.getState().animPresets;
+  if (!presets.length) return undefined;
+  const mediaIds = new Set(s.media.filter((m) => !m.missing).map((m) => m.id));
+  const out: Record<string, AnimPresetMeta> = {};
+  for (const p of presets) {
+    const used = usedImageSlots(p.item);
+    const beats = Math.max(1, Math.ceil(Math.max(...p.item.layers.map((l) => l.toBeat), 1) - 1e-6));
+    const missing = used.filter((sl) => !sl.mediaId || !mediaIds.has(sl.mediaId));
+    const missingSubj = missing.filter((sl) => sl.role === 'subject' || sl.role === 'copy');
+    const needSubject = missingSubj.some((sl) => sl.cutout?.mode !== 'off');
+    const needReveal = missing.some((sl) => sl.role === 'reveal');
+    const subjectCount = Math.max(1, missingSubj.length);
+    const selfContained = missing.length === 0;
+    const ownMedia = used.find((sl) => sl.mediaId && mediaIds.has(sl.mediaId))?.mediaId ?? undefined;
+    out[`my:${p.id}`] = { beats, needSubject, needReveal, subjectCount, selfContained, ...(ownMedia ? { mediaId: ownMedia } : {}) };
+  }
+  return out;
+}
+
 /** 設定 → 編排器的選項（只留目前存在的模組 / 組合） */
 export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): PlanOptions {
   const tr = transitionOpts(st, s);
@@ -634,10 +773,13 @@ export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): P
   // 第幾條特效層 = 設定裡的順序（關掉的那層空著，下面的不會往上擠）
   // 關掉（隱藏）的特效層 / 跳出 / 變速照樣編排，只是不放進這一版（見 planHide）：開關不會讓其他東西跟著變
   const rules = st.rules.map((r, lane): RuleOpt | null => { const o = ruleOpt({ ...r, on: true }, st, s); return o && { ...o, lane }; }).filter((r): r is RuleOpt => !!r);
-  const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText } : undefined;
+  const presets = animPresetsMeta(s);
+  const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText, ...(presets ? { presets } : {}) } : undefined;
   const speed = st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
+  const remapMods = s.modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat');
+  const remaps = remapMods.length ? Object.fromEntries(remapMods.map((m) => [m.id, { id: m.id, code: m.code }])) : undefined;
   const defaultOrder = resolveMediaSet(st, st.defaultMediaSetId).order ?? st.order;
-  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: defaultOrder, pops, speed, peak: st.peak };
+  return { transitions: tr, accents: [], dropHit: null, rules, kenBurns: st.kenBurns, order: defaultOrder, pops, speed, peak: st.peak, ...(remaps ? { remaps } : {}) };
 }
 
 /** 這一版的片段、特效、音樂、動畫（那一版自己的時間，0 = 歌的開頭） */
@@ -734,14 +876,19 @@ export interface Prep {
   n: number;
 }
 let lastPrep: Prep | null = null;
-const footageSignature = (s: S, st: AutoEditSettings) => JSON.stringify({
-  feet: allAeFootage(s, st).map((m) => [m.id, m.srcId, m.from, m.duration, m.crop]),
-  analyze: st.analyze,
-  lead: st.lead ? [st.lead.thumb, st.lead.mixed ?? false] : null,
-  director: st.director,
-  direction: !st.director && st.direction ? st.direction : null,
-  sets: st.mediaSets?.map((ms) => [ms.id, ms.analyze ?? null, ms.lead ? [ms.lead.thumb, ms.lead.mixed ?? false] : null]),
-});
+export const footageSignature = (s: S, st: AutoEditSettings) => {
+  const song = aeSong(s, st);
+  return JSON.stringify({
+    feet: allAeFootage(s, st).map((m) => [m.id, m.srcId, m.from, m.duration, m.crop]),
+    analyze: st.analyze,
+    lead: st.lead ? [st.lead.thumb, st.lead.mixed ?? false] : null,
+    director: st.director,
+    direction: !st.director && st.direction ? st.direction : null,
+    sets: st.mediaSets?.map((ms) => [ms.id, ms.analyze ?? null, ms.lead ? [ms.lead.thumb, ms.lead.mixed ?? false] : null]),
+    jointCutouts: (song?.jointCards ?? []).filter((c) => c.zoneId && (c.cutout || c.cutouts?.some(Boolean)))
+      .map((c) => [c.id, c.zoneId, c.cutouts ?? [c.cutout]]),
+  });
+};
 export function cachedPrep(): Prep | null {
   const s = useStore.getState(), st = useAutoEdit.getState(), song = aeSong(s, st);
   const src = song && songSource(s, song);
@@ -869,6 +1016,24 @@ export async function prepareAutoEdit(onProgress: (p: AutoEditProgress) => void 
         // 去背失敗：這格不用
       }
     }
+    for (const card of song.jointCards ?? []) for (let i = 0; i < Math.max(card.cutouts?.length ?? 0, card.cutout ? 1 : 0); i++) {
+      const cutout = jointCutout(card, i);
+      if (!card.zoneId || !cutout) continue;
+      if (stopped()) return { error: 'cancelled' };
+      const real = s.media.find((x) => x.id === cutout.mediaId);
+      if (!real) continue;
+      const at = real.kind === 'video' ? cutout.time ?? 0 : 0;
+      onProgress({ stage: 'matte', i: 1, n: 1, name: real.name });
+      try {
+        const pop = await popInfo(real, s, at, undefined, cutout.fix);
+        if (!pop.ok && !pop.loose) continue;
+        const id = `${real.id}@joint:${card.id}:${i}`;
+        frames.push({ ...real, id, srcId: real.id, from: at, duration: real.kind === 'video' ? Math.max(0.2, real.duration - at) : Infinity });
+        extra.set(id, { pop, popOnly: true, srcId: real.id });
+      } catch {
+        // 去背失敗：這張不做段落進場手動遮罩
+      }
+    }
   }
   if (!director && st.direction) for (const [id, d] of Object.entries(st.direction)) {
     const m = media.find((x) => x.id === id);
@@ -932,6 +1097,13 @@ function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): Pl
         pop: card?.pop ?? {},
         speed: card?.speed ?? {},
         seed: card?.seed ?? zoneSeeds(`${songKey(song)}:${z.id}`).cuts,
+        ...(card ? (() => {
+          const cuts = Array.from({ length: Math.max(card.cutouts?.length ?? 0, card.cutout ? 1 : 0) }, (_, i) => jointCutout(card, i));
+          const ids = cuts.map((c, i) => c ? `${c.mediaId}@joint:${card.id}:${i}` : null);
+          const edits = cuts.map((c) => c?.fix?.length ? { mediaId: c.mediaId, fix: c.fix } : null);
+          return { ...(ids.length ? { cutoutMediaIds: ids } : {}), ...(edits.length ? { cutoutEdits: edits } : {}),
+            ...(ids[0] ? { cutoutMediaId: ids[0] } : {}), ...(edits[0] ? { cutoutEdit: edits[0] } : {}) };
+        })() : {}),
       };
     }
     const rising = [...jointEvents.drops, ...jointEvents.rises].some((v) => Math.abs(v - b) < 1);
@@ -1041,8 +1213,8 @@ export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force
     shots = clips.length;
     nfx = effects.length;
     // 變速：實際套用了幾個鏡頭（曲線有在動的）/ 可以套的影片鏡頭
-    if (st.speedOn && st.speedVariants.length) {
-      ramps = clips.filter((c) => c.remap?.moduleId === 'remap-beat').length;
+    if (st.speedOn && (st.speedVariants.length || plan.shots.some((x) => !!x.speed))) {
+      ramps = clips.filter((c) => c.remap?.moduleId && c.remap.moduleId !== 'remap-none').length;
       rampable = plan.shots.filter((x) => media.find((m) => m.id === x.mediaId)?.kind === 'video').length;
       speedSkip = plan.speedSkip;
     }
@@ -1089,7 +1261,7 @@ export interface AutoEditRun {
   /** 這次做了哪些步驟（AI 分頁顯示用；每一步一行） */
   log: string[];
   /** 最近一版的主體跳出：在哪一拍揭露（歌的拍號）、哪一種；key = 哪首歌哪一段（songKey） */
-  pops?: { key: string; list: { b: number; variant: PopVariant }[] };
+  pops?: { key: string; list: { b: number; variant: AutoAnimVariant }[] };
 }
 export const useAutoEditRun = create<AutoEditRun>(() => ({ running: false, label: '', frac: null, result: null, log: [] }));
 

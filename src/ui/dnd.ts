@@ -30,7 +30,7 @@ import { currentZones, editZones, zoneBeat } from '../engine/autoEditApply';
 import { editZoneCells } from '../engine/aeBoardEdit';
 import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
 import { useAutoEdit } from '../engine/autoEditSettings';
-import { POP_ORDER } from './PopPicker';
+import { isAutoAnim } from './PopPicker';
 import { beatVariantOf } from '../engine/beatRemap';
 import { confirmDialog, openMenu, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
@@ -94,13 +94,25 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const s = useStore.getState();
   const cover = els.findIndex((e) => !!e.closest?.('.picker-win, .float-win, .ctxmenu, .overlay'));
   const visibleAe = (index: number) => index >= 0 && (cover < 0 || index < cover);
+  const jointMask = els.find((e) => e.dataset.aeJointMask);
+  if (jointMask && visibleAe(els.indexOf(jointMask)) && (payload.kind === 'media' || payload.kind === 'mediaBatch')) {
+    if (payload.kind !== 'media' || jointMask.dataset.aeMaskLocked === '1') return null;
+    const media = s.media.find((m) => m.id === payload.id);
+    return mediaUsable(media) && media.kind !== 'audio'
+      ? { kind: 'aeJointMask', cardId: jointMask.dataset.aeJointMask!, slotIdx: Number(jointMask.dataset.aeMaskSlot), mediaId: media.id }
+      : null;
+  }
   const aeCell = els.find((e) => e.dataset.aeZone && e.dataset.aeRow);
   const aeRow = els.find((e) => e.classList.contains('aeb-row-label') && e.dataset.aeRow);
+  const aeJointEl = els.find((e) => e.dataset.aeJointId || (e.dataset.aeJoint === '1' && e.dataset.aeZone));
   const aeInsertIndex = () => {
     const slot = els.find((e) => e.classList.contains('aeb-block-slot'));
     return slot ? Array.from(slot.querySelectorAll<HTMLElement>('.aeb-piece[data-piece-id]'))
       .filter((piece) => { const rect = piece.getBoundingClientRect(); return y > rect.top + rect.height / 2; }).length : undefined;
   };
+  if (aeJointEl && visibleAe(els.indexOf(aeJointEl)) && (payload.kind === 'anim' || payload.kind === 'module' && payload.moduleKind === 'remap')) {
+    return { kind: 'aeJoint', zoneId: aeJointEl.dataset.aeJointId ?? aeJointEl.dataset.aeZone! };
+  }
   if (visibleAe(els.indexOf(aeCell ?? aeRow!)) && (aeCell || aeRow)) {
     const row = (aeCell ?? aeRow)!.dataset.aeRow!;
     if (aeCell && (payload.kind === 'media' || payload.kind === 'mediaBatch')) {
@@ -383,6 +395,10 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     if (point) window.dispatchEvent(new CustomEvent('aeb-external-block-drop', { detail: { payload, point } }));
     return;
   }
+  if (target.kind === 'aeJointMask') {
+    window.dispatchEvent(new CustomEvent('aeb-joint-mask-drop', { detail: target }));
+    return;
+  }
   if (target.kind === 'aeZoneMedia') {
     if (payload.kind !== 'media' && payload.kind !== 'mediaBatch') return;
     const zone = currentZones().list.find((item) => item.id === target.zoneId);
@@ -425,13 +441,27 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
     const ids = target.kind === 'aeRow' ? new Set(zones.map((z) => z.id)) : new Set([target.zoneId]);
     if (target.kind === 'aeJoint') {
       if (payload.kind !== 'anim' && !(payload.kind === 'module' && payload.moduleKind === 'remap')) return;
-      if (payload.kind === 'anim' && !POP_ORDER.includes(payload.id as typeof POP_ORDER[number])) return;
+      if (payload.kind === 'anim' && !isAutoAnim(payload.id)) return;
       const st = useAutoEdit.getState(), song = st.song;
       if (!song) return;
+      const speed = payload.kind === 'module'
+        ? (payload.id === 'remap-none' || payload.id === 'remap-beat' ? null : beatVariantOf(payload.id) ?? payload.id)
+        : null;
+      if (payload.kind === 'module' && !speed) return;
+      if (song.jointCards) {
+        const card = song.jointCards.find((c) => c.id === target.zoneId || c.zoneId === target.zoneId);
+        if (!card || card.locked) return;
+        const linkedZone = card.zoneId ? zones.find((z) => z.id === card.zoneId) : undefined;
+        if (linkedZone && blockLocked(linkedZone, 'joints', useAeBoardEdit.getState().board?.locks)) return;
+        const apply = () => st.set({ song: { ...song, jointCards: song.jointCards!.map((c) => c.id !== card.id ? c
+          : payload.kind === 'anim' ? { ...c, pop: { [payload.id]: 1 } } : { ...c, speed: { [speed!]: 1 } }) } });
+        if (card.zoneId) await editZoneCells(apply, row);
+        else apply();
+        return;
+      }
       const prior = song.joints?.[target.zoneId] ?? { on: true, pop: {}, speed: {}, seed: Math.random() * 0x100000000 >>> 0 };
-      if (prior.locked || blockLocked(zones.find((z) => z.id === target.zoneId)!, 'joints', useAeBoardEdit.getState().board?.locks)) return;
-      const speed = payload.kind === 'module' ? beatVariantOf(payload.id) : null;
-      if (payload.kind === 'module' && !speed || speed && !['hitRamp', 'tapeStop', 'whooshRamp'].includes(speed)) return;
+      const targetZone = zones.find((z) => z.id === target.zoneId);
+      if (prior.locked || (targetZone && blockLocked(targetZone, 'joints', useAeBoardEdit.getState().board?.locks))) return;
       await editZoneCells(() => st.set({ song: { ...song, joints: { ...song.joints,
         [target.zoneId]: payload.kind === 'anim' ? { ...prior, on: true, pop: { ...prior.pop, [payload.id]: 1 } }
           : { ...prior, on: true, speed: { ...prior.speed, [speed!]: 1 } } } } }), row);
@@ -450,7 +480,11 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
       if (!ids.has(z.id) || blockLocked(z, row as 'tr' | 'speed' | `fx:${string}`, useAeBoardEdit.getState().board?.locks)) return z;
       const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
       if (row === 'tr') return { ...z, tr: { ...block.tr, w: insertWeight(block.tr.w, payload.id) } };
-      if (row === 'speed') { const variant = beatVariantOf(payload.id); return variant ? { ...z, speed: { ...block.speed, w: insertWeight(block.speed.w, variant) } } : z; }
+      if (row === 'speed') {
+        if (payload.id === 'remap-none' || payload.id === 'remap-beat') return z;
+        const key = beatVariantOf(payload.id) ?? payload.id;
+        return { ...z, speed: { ...block.speed, w: insertWeight(block.speed.w, key), rate: Math.max(block.speed.rate, .25) } };
+      }
       const fx = block.fx.filter((item) => item.moduleId !== payload.id);
       fx.splice(insertIndex === undefined ? fx.length : Math.max(0, Math.min(fx.length, insertIndex)), 0,
         { moduleId: payload.id, when: 'beat', chance: 1 });

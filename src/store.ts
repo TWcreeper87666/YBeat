@@ -57,6 +57,8 @@ export interface Media {
   missing?: boolean;
   /** 色板素材（純色）：色碼。不顯示在素材分頁、資料不見時會重新產生，不會遺失 */
   color?: string;
+  /** 背景截取（例如段落進場遮罩的靜態畫格）：不顯示在素材分頁與素材清單 */
+  hidden?: true;
 }
 
 export interface TransitionRef {

@@ -2,8 +2,9 @@ import { useSession } from '../sessionStore';
 /** 動畫放到時間軸：吸附到拍、從底下的片段填圖片位置、找空的影片軌 */
 import { animById, updateAnimById } from './itemSource';
 import { comboClipFx, mediaUsable, trackAt, trackIndex, uid, useStore, type Clip, type ClipFx, type Media } from '../store';
-import { matteAt, MATTE_SIZE } from './matte';
-import { popFraming, scoreMatte } from './subjectPop';
+import { popFraming } from './subjectPop';
+import { clipEdit, type CutoutEdit } from './cutoutEdit';
+import { finalMatteScore } from './finalMatte';
 import { usePrefs } from '../prefs';
 import { alignAnimBeats, animTemplate, type AnimItem, type AnimSlot } from './animation';
 import { POP_VARIANTS, type PopVariant } from './subjectPop';
@@ -97,10 +98,9 @@ export function placeAnim(source: string, track: number, time: number): string |
 }
 
 /** 縮放主體時的中心（畫面比例，0 = 正中）：主體的中心，碰到下緣就用下緣；那一格的去背遮罩算好了才知道，沒有 = undefined */
-export function subjectCenter(media: Media, sourceTime: number, f: { w: number; h: number } = useStore.getState().format): { cx: number; cy: number } | undefined {
-  const m = matteAt(media, media.kind === 'image' ? 0 : sourceTime);
-  if (!m) return undefined;
-  const sc = scoreMatte(m.data, MATTE_SIZE);
+export function subjectCenter(media: Media, sourceTime: number, f: { w: number; h: number } = useStore.getState().format, edit?: CutoutEdit | null): { cx: number; cy: number } | undefined {
+  const sc = finalMatteScore(media, sourceTime, edit);
+  if (!sc) return undefined;
   if (!sc.area) return undefined;
   const { cx, cy } = popFraming(sc, media.width, media.height, f.w, f.h);
   // 主體碰到畫面下緣（半身、腳在畫面外）：以下緣為中心縮放，放大縮小時不會浮起來
@@ -133,7 +133,7 @@ export function buildAnim(source: string, track: number, time: number, snap = tr
   };
   const next = under ? covering(end + 1e-3, under.trackId)[0] : undefined;
   // 縮放以主體為中心（不然主體會往畫面中間飄）：試看直接給；放到時間軸時看底下那一格的去背遮罩算好了沒
-  const center = opts?.center ?? (under ? subjectCenter(media.get(under.mediaId)!, srcAt(under, start)) : undefined);
+  const center = opts?.center ?? (under ? subjectCenter(media.get(under.mediaId)!, srcAt(under, start), s.format, clipEdit(under)) : undefined);
 
   const id = uid();
   let item: AnimItem = preset

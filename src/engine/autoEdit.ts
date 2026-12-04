@@ -1,11 +1,18 @@
 import type { MusicInfo } from './musicAnalysis';
 import { banned, bestIn, faceIn, freeRoom, type FaceBox, type MediaInfo, type Span } from './mediaAnalysis';
 import type { SectionKind } from './musicAnalysis';
-import type { PlanPop, PopVariant } from './subjectPop';
-import { boostSpeed, speedCurve, speedFocus, type PlanSpeed, type SpeedVariant } from './speedRamp';
+import { POP_VARIANTS, type AutoAnimVariant, type PlanPop, type PopVariant } from './subjectPop';
+import { COMBO_IDS, comboBeats, isCombo } from './animCombos';
+import { beatTimeF, boostSpeed, speedCurve, speedFocus, type PlanSpeed, type SpeedVariant } from './speedRamp';
 import type { BeatEvery } from './trigger';
 import type { AudioDrive, FxItem } from '../store';
+import type { CutoutEdit } from './cutoutEdit';
 import { extrapolateBeatTime } from './beats';
+import { BUILTIN_MODULES } from '../modules/builtin';
+import { getRemapFn } from './remap';
+import { parseParams, resolveParams, type ParamValues } from './params';
+import { curveToKeys, parseCurve } from './remapCurve';
+import { evalKeys } from './keyframes';
 
 export interface Recipe {
   id: string;
@@ -72,7 +79,7 @@ export interface RuleOpt extends Omit<FxRule, 'on'> {
 export interface PlanZone {
   b0: number; b1: number;
   cuts?: { mode: 'beats' | 'energy' | 'drum'; beats?: number; jitter: number };
-  speedBlock?: { w: Partial<Record<SpeedVariant, number>>; rate: number; intensity: number };
+  speedBlock?: { w: Record<string, number>; rate: number; intensity: number };
   seed?: { cuts: number; tr: number; speed: number; fx: number; shots: number };
   transitionBeats?: number;
   manual?: boolean;
@@ -89,6 +96,15 @@ export interface PlanZone {
 export type PlanTrigger = { kind: 'beat'; every: BeatEvery; chance?: number; seed?: number } | { kind: 'cut'; chance?: number; seed?: number };
 /** hit 為單點；everyBeat 為逐拍觸發；其餘為持續型。 */
 export interface AccentOpt { id: string; hit: boolean; everyBeat?: boolean; mood: 'calm' | 'any' | 'intense'; beats?: number }
+export interface AnimPresetMeta {
+  beats: number;
+  needSubject: boolean;
+  needReveal: boolean;
+  subjectCount: number;
+  selfContained: boolean;
+  mediaId?: string;
+}
+
 export interface PlanOptions {
   transitions: TransitionOpt[];
   accents: AccentOpt[];
@@ -97,21 +113,27 @@ export interface PlanOptions {
   /** library = 清單順序（每 3 個一組小洗牌）；shuffle = 每輪全部洗牌、依適合度挑；bag = 每輪洗牌後照順序用完（同一支影片的片段盡量分開） */
   order: 'library' | 'shuffle' | 'bag';
   /** at = 使用者標的副歌開頭（拍號）：有的話只在這些地方跳出，不看次數上限 */
-  pops?: { variants: PopVariant[]; per32: number; text?: string; at?: number[];
+  pops?: { variants: AutoAnimVariant[]; per32: number; text?: string; at?: number[];
     /** 前幾版用過的種類（新的在後）：先輪到還沒出現過的，勾的每一種都會輪到 */
-    recent?: PopVariant[];
+    recent?: AutoAnimVariant[];
     /** 前幾版用過的主體 / 揭露畫面（素材 id，新的在後）：這一版先換別的 */
-    recentMedia?: string[] };
+    recentMedia?: string[];
+    /** 「我的動畫」範本資訊 */
+    presets?: Record<string, AnimPresetMeta> };
   /** every = 每個影片鏡頭都套用（不看次數、間隔）；boost = 整體加速（素材用掉的倍數，1 = 不加速） */
-  speed?: { variants: SpeedVariant[]; per32: number; intensity: number; every?: boolean; boost?: number };
-  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: SpeedVariant[]; every: boolean; intensity: number } };
+  speed?: { variants: (SpeedVariant | string)[]; per32: number; intensity: number; every?: boolean; boost?: number };
+  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: (SpeedVariant | string)[]; every: boolean; intensity: number } };
+  /** 可用的變速模組程式碼（自訂變速模組） */
+  remaps?: Record<string, { id: string; code: string }>;
   /** 特效層（依清單順序；同優先度時前面的贏） */
   rules?: RuleOpt[];
   /** 分段（不重疊）；分段的頭尾一定是剪接點 */
   zones?: PlanZone[];
   /** Controls events at the start of a zone (the first zone has no joint). */
-  joints?: { b: number; on: boolean; pop: Partial<Record<PopVariant, number>>;
-    speed: Partial<Record<'hitRamp' | 'tapeStop' | 'whooshRamp', number>>; seed: number }[];
+  joints?: { b: number; on: boolean; pop: Record<string, number>;
+    speed: Record<string, number>; seed: number;
+    cutoutMediaId?: string; cutoutEdit?: CutoutEdit;
+    cutoutMediaIds?: (string | null)[]; cutoutEdits?: (CutoutEdit | null)[] }[];
   /** 上一版鎖住的範圍（拍號 [b0, b1)）：shots = 不排鏡頭、跳出、變速（鎖住的片段在那裡）；fx = 不疊特效 */
   locked?: { shots: [number, number][]; fx: [number, number][] };
 }
@@ -198,9 +220,17 @@ export interface PlanOverlay {
 }
 /** speedSkip：變速沒套上的影片鏡頭，各原因幾個（產生結果裡顯示，方便調整） */
 export type SpeedSkip = 'spacing' | 'kind' | 'short' | 'cut' | 'motion' | 'ban';
+export type JointIssue =
+  | 'popOff' | 'popSpacing' | 'popTooEarly' | 'popLocked' | 'popPinned' | 'popNoZone'
+  | 'popNeedTwoMedia' | 'popNoSubject' | 'popVariantDisabled' | 'popNotCentered' | 'popNoReveal' | 'popNoText'
+  | 'speedOff' | 'speedNotVideo' | 'speedTooShort' | 'speedLowEnergy' | 'speedNoBoundary'
+  | 'speedHasTransition' | 'speedNeedWhoosh' | 'speedReserved'
+  | 'speedSourceShort' | 'speedSourceCut' | 'speedSourceBan' | 'speedLowMotion';
 export interface EditPlan { seed: number; seeds: PlanSeeds; recipe: string; shots: PlanShot[]; overlays: PlanOverlay[]; pops: PlanPop[]; speedSkip?: Partial<Record<SpeedSkip, number>>;
   /** 主體跳出的位置（drop + 能量上升）有幾個、能用的主體有幾個（沒有跳出時告訴使用者為什麼） */
-  popStats?: { slots: number; subjects: number } }
+  popStats?: { slots: number; subjects: number };
+  /** 已連線的段落進場沒有套用成功時的原因（以交界拍號對應） */
+  jointIssues?: { b: number; issues: JointIssue[] }[] }
 export interface PlanInput {
   beats: { t: number; down: boolean }[];
   music: MusicInfo;
@@ -288,6 +318,111 @@ function createContext(input: PlanInput) {
 }
 type Context = ReturnType<typeof createContext>;
 
+interface AnimSpec {
+  beats: number;
+  needSubject: boolean;
+  needCentered: boolean;
+  needOutline: boolean;
+  needReveal: boolean;
+  needExtraBase: boolean;
+  needText: boolean;
+  subjectCount: number;
+  selfContained: boolean;
+  presetMediaId?: string;
+}
+
+function animSpec(v: AutoAnimVariant, presets?: Record<string, AnimPresetMeta>): AnimSpec | null {
+  if ((POP_VARIANTS as string[]).includes(v)) {
+    return {
+      beats: v === 'fly' ? 2 : 4,
+      needSubject: true,
+      needCentered: ['step', 'shake', 'trail', 'grid', 'spin', 'halo'].includes(v),
+      needOutline: ['silhouetteWindow', 'subjectHole'].includes(v),
+      needReveal: ['crossShot', 'silhouetteWindow', 'subjectHole'].includes(v),
+      needExtraBase: v === 'crossShot',
+      needText: v === 'textBehind',
+      subjectCount: 1,
+      selfContained: false,
+    };
+  }
+  if (isCombo(v)) {
+    return {
+      beats: comboBeats(v),
+      needSubject: v !== 'whipSwap',
+      needCentered: false,
+      needOutline: false,
+      needReveal: v === 'whipSwap' || v === 'bodyPortal',
+      needExtraBase: false,
+      needText: false,
+      subjectCount: v === 'tripleSlide' || v === 'relay' || v === 'vFormation' ? 3 : v === 'duoClash' ? 2 : 1,
+      selfContained: false,
+    };
+  }
+  const meta = presets?.[v];
+  if (!meta) return null;
+  return {
+    beats: meta.beats,
+    needSubject: meta.needSubject,
+    needCentered: false,
+    needOutline: false,
+    needReveal: meta.needReveal,
+    needExtraBase: false,
+    needText: false,
+    subjectCount: meta.subjectCount,
+    selfContained: meta.selfContained,
+    presetMediaId: meta.mediaId,
+  };
+}
+
+function moduleSpeedCurve(mod: { id: string; code: string }, b0: number, b1: number, T: (beat: number) => number,
+  intensity: number, boost = 1): PlanSpeed | null {
+  const D = beatTimeF(T, b1) - beatTimeF(T, b0);
+  if (!(D > 0) || !Number.isFinite(D)) return null;
+  const k = boost > 1 ? boost : 1;
+  const curve = parseCurve(mod.code);
+  if (curve) {
+    const keys = curveToKeys(curve, D).map((pt) => ({ ...pt, v: pt.v * k }));
+    let sourceMin = Infinity, sourceMax = -Infinity;
+    for (let i = 0; i <= 64; i++) {
+      const v = evalKeys(keys, (D * i) / 64);
+      if (!Number.isFinite(v)) return null;
+      if (v < sourceMin) sourceMin = v;
+      if (v > sourceMax) sourceMax = v;
+    }
+    return { moduleId: mod.id, knots: [], sourceMin, sourceMax, intensity, ...(k > 1 ? { boost: k } : {}) };
+  }
+  const fn = getRemapFn({ id: mod.id, kind: 'remap', name: mod.id, code: mod.code });
+  if (!fn) return null;
+  const params: ParamValues = resolveParams(parseParams(mod.code), {});
+  if (mod.id === 'remap-speed' && Number(params.speed ?? 1) === 1) {
+    params.speed = +(1 + Math.max(0, Math.min(1, intensity))).toFixed(2);
+  }
+  const info = { dur: D * k, srcDur: 1e6, in: 0 };
+  let sourceMin = Infinity, sourceMax = -Infinity;
+  for (let i = 0; i <= 64; i++) {
+    const t = (D * k * i) / 64;
+    let v: number;
+    try {
+      v = fn(t, params, info);
+    } catch {
+      return null;
+    }
+    if (!Number.isFinite(v)) return null;
+    if (v < sourceMin) sourceMin = v;
+    if (v > sourceMax) sourceMax = v;
+  }
+  return { moduleId: mod.id, params, knots: [], sourceMin, sourceMax, intensity, ...(k > 1 ? { boost: k } : {}) };
+}
+
+function addJointIssue(plan: EditPlan, b: number, issue: JointIssue) {
+  const entry = plan.jointIssues?.find((x) => Math.abs(x.b - b) < 1e-6);
+  if (entry) {
+    if (!entry.issues.includes(issue)) entry.issues.push(issue);
+    return;
+  }
+  (plan.jointIssues ??= []).push({ b, issues: [issue] });
+}
+
 function skeleton(ctx: Context) {
   const { beats, music, media, recipe, seeds, settings, start, end, plan, hardCuts, duration,
     inZone, inLocked, reveal, speedOptions, boost, reserveReverse, speedRng, speedBudget,
@@ -295,42 +430,75 @@ function skeleton(ctx: Context) {
   const rng = random(seeds.cuts);
   const crossesPin = (a: number, b: number) => ctx.pins.some((pin) => pin > a && pin < b);
   const popOptions = settings.pops;
+  for (const j of ctx.settings.joints ?? []) {
+    if (!j.on || !Object.values(j.pop).some((w) => (w ?? 0) > 0)) continue;
+    if (!popOptions?.variants.length || !(popOptions.per32 > 0)) addJointIssue(plan, j.b, 'popOff');
+    else if (j.b <= start || j.b >= end) addJointIssue(plan, j.b, 'popTooEarly');
+  }
   if (popOptions?.variants.length && popOptions.per32 > 0) {
     const popRng = rng;
-    const enabled = [...new Set(popOptions.variants)].filter((v): v is PopVariant =>
-      ['step', 'mono', 'fly', 'shake', 'crossShot', 'textBehind', 'trail', 'grid', 'spin', 'dim', 'halo', 'blur',
-        'silhouetteWindow', 'subjectHole'].includes(v));
+    const presetIds = Object.keys(popOptions.presets ?? {}) as AutoAnimVariant[];
+    const known: AutoAnimVariant[] = [...POP_VARIANTS, ...COMBO_IDS, ...presetIds];
+    const enabled = [...new Set(popOptions.variants)].filter((v): v is AutoAnimVariant => known.includes(v));
     const marked = [...new Set(ctx.settings.joints ? ctx.settings.joints.filter((j) => j.on).map((j) => j.b) : popOptions.at ?? [])]
       .filter((b) => b > start && b < end).sort((a, b) => a - b);
     const { drops, rises } = ctx.settings.joints || marked.length ? { drops: marked, rises: [] } : popSlots(music, start, end);
     const budget = new Map<number, number>();
     const counts = new Map<number, number>();
-    let lastVariant: PopVariant | undefined;
+    let lastVariant: AutoAnimVariant | undefined;
     plan.popStats = { slots: drops.length + rises.length, subjects: media.filter((m) => m.kind === 'image' && (m.pop?.ok || m.pop?.loose)).length };
     for (const b1 of [...drops, ...rises]) {
-      const joint = ctx.settings.joints?.find((j) => Math.abs(j.b - b1) < 1e-6);
+      const joint = ctx.settings.joints?.find((j) => j.on && Math.abs(j.b - b1) < 1e-6);
+      const wantPop = !joint || Object.values(joint.pop).some((w) => (w ?? 0) > 0);
+      if (joint && !wantPop) continue;
       const jointRng = joint ? random(ruleHash(joint.seed, 'pop', b1)) : popRng;
       const bucket = Math.floor((b1 - start) / 32);
       if (!budget.has(bucket)) budget.set(bucket, Math.floor(popOptions.per32) + (popRng() < popOptions.per32 % 1 ? 1 : 0));
       if (!ctx.settings.joints && !marked.length && (counts.get(bucket) ?? 0) >= budget.get(bucket)!) continue;
-      if (plan.pops.some((p) => Math.abs(p.b1 - b1) < 16)) continue;
-      if (inZone('noPop', b1 - 4, b1 + 1) || inLocked(b1 - 4, b1 + 1) || crossesPin(b1 - 4, b1)) continue;
+      if (plan.pops.some((p) => Math.abs(p.b1 - b1) < 16)) { if (joint) addJointIssue(plan, b1, 'popSpacing'); continue; }
+      // 段落進場卡片自己選了種類就照卡片（全域的種類清單只管沒有卡片時的自動挑選）
+      const allowed = joint ? known : enabled;
+      const requested = joint ? allowed.filter((v) => (joint.pop[v] ?? 0) > 0) : allowed;
+      if (joint && !requested.length) { addJointIssue(plan, b1, 'popVariantDisabled'); continue; }
+      const specs = requested.map((v) => ({ v, spec: animSpec(v, popOptions.presets) })).filter((x): x is { v: AutoAnimVariant; spec: AnimSpec } => !!x.spec);
+      if (!specs.length) { if (joint) addJointIssue(plan, b1, 'popVariantDisabled'); continue; }
+      const minBeats = Math.min(...specs.map((x) => x.spec.beats));
+      if (inZone('noPop', b1 - minBeats, b1 + 1)) { if (joint) addJointIssue(plan, b1, 'popNoZone'); continue; }
+      if (inLocked(b1 - minBeats, b1 + 1)) { if (joint) addJointIssue(plan, b1, 'popLocked'); continue; }
+      if (crossesPin(b1 - minBeats, b1)) { if (joint) addJointIssue(plan, b1, 'popPinned'); continue; }
       const sectionKind = music.sections.find((s) => s.b0 <= Math.floor(b1) && Math.floor(b1) < s.b1)?.kind;
+      const firstCutoutId = joint?.cutoutMediaIds?.[0] ?? joint?.cutoutMediaId;
+      const custom = firstCutoutId ? media.find((m) => m.id === firstCutoutId && (m.pop?.ok || m.pop?.loose)) : undefined;
       const candidates = media.filter((m) => m.kind === 'image' && (m.pop?.ok || m.pop?.loose) &&
         (m.weight !== 0 || !media.some((item) => item.weight !== 0)));
       const subjects = candidates.some((m) => m.popSuit !== 0)
         ? candidates.filter((m) => m.popSuit !== 0) : candidates;
-      // 窗口至少需有另一個底軌素材。
-      if (media.length < 2) continue;
+      const hasSelfContained = specs.some((x) => x.spec.selfContained);
+      const allNeedSubject = specs.every((x) => x.spec.needSubject);
+      // 窗口至少需有另一個底軌素材（除非我的動畫本身已具備完整素材）。
+      if (media.length < 2 && !hasSelfContained) { if (joint) addJointIssue(plan, b1, 'popNeedTwoMedia'); continue; }
+      if (!subjects.length && !custom && allNeedSubject) { if (joint) addJointIssue(plan, b1, 'popNoSubject'); continue; }
       // 前幾版用過的往後排（越近用過扣越多），每一版換一張
       const recentMedia = popOptions.recentMedia ?? [];
       const staleness = (id: string) => { const i = recentMedia.lastIndexOf(id); return i < 0 ? 0 : 1.5 * (i + 1) / recentMedia.length + 0.5; };
-      const ranked = subjects.map((m) => ({ m, rank: (m.roles === undefined ? 0.5 : sectionKind && m.roles.includes(sectionKind) ? 1 : 0) +
+      const fallbackPool = !subjects.length && !custom ? media.filter((m) => !m.popOnly && (m.weight !== 0 || !media.some((item) => item.weight !== 0))) : [];
+      const basePool = subjects.length || custom ? subjects : fallbackPool.length ? fallbackPool : media;
+      const ranked = basePool.filter((m) => m.id !== custom?.id).map((m) => ({ m, rank: (m.roles === undefined ? 0.5 : sectionKind && m.roles.includes(sectionKind) ? 1 : 0) +
         (m.weight ?? 0.5) * 0.5 + (m.popSuit ?? 0.5) + jointRng() * 0.8 - staleness(m.id) -
         // 已經做過主體跳出的圖往後排，每次換一張
         plan.pops.filter((p) => p.mediaId === m.id).length * 2 })).sort((a, b) => b.rank - a.rank);
+      if (custom) ranked.unshift({ m: custom, rank: Infinity });
+      const reservedExtras = new Set(joint?.cutoutMediaIds?.slice(1).filter((id): id is string => !!id) ?? []);
+      const primaryRanked = firstCutoutId ? ranked : [
+        ...ranked.filter((x) => !reservedExtras.has(x.m.id)),
+        ...ranked.filter((x) => reservedExtras.has(x.m.id)),
+      ];
       let picked: PlanPop | undefined;
-      for (const { m } of ranked) {
+      let rejectReason: JointIssue | undefined;
+      const validTiming = (beatsLen: number) => b1 - beatsLen >= start && !inZone('noPop', b1 - beatsLen, b1 + 1) &&
+        !inLocked(b1 - beatsLen, b1 + 1) && !crossesPin(b1 - beatsLen, b1);
+      for (const { m } of primaryRanked) {
+        const isSubject = !!(m.pop?.ok || m.pop?.loose);
         // 揭露用的另一個畫面：圖片，或影片（停在片段起點那一格）；不能跟主體是同一支影片
         const revealImages = media.filter((other) => !other.popOnly && other.id !== m.id && other.id !== m.srcId &&
           !plan.pops.some((p) => (p.mediaId === other.id || p.revealMediaId === other.id) &&
@@ -342,17 +510,35 @@ function skeleton(ctx: Context) {
         const freshTier = tier.filter((o) => staleness(o.id) === 0);
         const revealPool = freshTier.length ? freshTier : tier;
         const revealImage = revealPool.length ? revealPool[Math.floor(popRng() * revealPool.length)] : undefined;
-        const variants = enabled.filter((v) => (!joint || (joint.pop[v] ?? 0) > 0) && (!['step', 'shake', 'trail', 'grid', 'spin', 'halo'].includes(v) || m.pop!.centered) &&
-          (v !== 'crossShot' || !!revealImage && media.some((base) =>
+        const isCustom = !!firstCutoutId && m.id === firstCutoutId;
+        const variants = specs.filter(({ v: _v, spec }) =>
+          (!spec.needSubject || isSubject) &&
+          (!spec.needCentered || m.pop?.centered || isCustom) &&
+          (!spec.needExtraBase || (!!revealImage && media.some((base) =>
             base.id !== m.id && base.id !== revealImage.id &&
-            (base.weight !== 0 || !media.some((item) => item.weight !== 0)))) &&
-          (!['silhouetteWindow', 'subjectHole'].includes(v) || !!m.pop!.path?.trim() && !!revealImage) &&
-          (v !== 'textBehind' || !!popOptions.text?.trim()) &&
-          b1 - (v === 'fly' ? 2 : 4) >= start);
-        if (!variants.length) continue;
+            (base.weight !== 0 || !media.some((item) => item.weight !== 0))))) &&
+          (!spec.needOutline || (!!m.pop?.path?.trim() && !!revealImage)) &&
+          (!spec.needReveal || !!revealImage) &&
+          (!spec.needText || !!popOptions.text?.trim()) &&
+          (spec.selfContained || media.length >= 2) &&
+          validTiming(spec.beats)).map((x) => x.v);
+        if (!variants.length) {
+          if (joint && !rejectReason && specs.length) {
+            const { v, spec } = specs[0];
+            if (b1 - spec.beats < start) rejectReason = 'popTooEarly';
+            else if (inZone('noPop', b1 - spec.beats, b1 + 1)) rejectReason = 'popNoZone';
+            else if (inLocked(b1 - spec.beats, b1 + 1)) rejectReason = 'popLocked';
+            else if (crossesPin(b1 - spec.beats, b1)) rejectReason = 'popPinned';
+            else if (spec.needSubject && !isSubject) rejectReason = 'popNoSubject';
+            else if (!isCustom && spec.needCentered && !m.pop?.centered) rejectReason = 'popNotCentered';
+            else if (v === 'textBehind' && !popOptions.text?.trim()) rejectReason = 'popNoText';
+            else rejectReason = 'popNoReveal';
+          }
+          continue;
+        }
         // 勾的種類平均輪流：這一版、前幾版都還沒用過的先（最久沒用的優先），不連續兩次一樣
         const used = [...(popOptions.recent ?? []), ...plan.pops.map((p) => p.variant)];
-        const age = (v: PopVariant) => { const i = used.lastIndexOf(v); return i < 0 ? -1 : i; };
+        const age = (v: AutoAnimVariant) => { const i = used.lastIndexOf(v); return i < 0 ? -1 : i; };
         const fresh = variants.filter((v) => v !== lastVariant);
         const cand = fresh.length ? fresh : variants;
         const oldest = Math.min(...cand.map(age));
@@ -360,16 +546,42 @@ function skeleton(ctx: Context) {
         const weights = pool.map((v) => joint ? Math.max(0, joint.pop[v] ?? 0) : 1);
         let ticket = jointRng() * weights.reduce((a, b) => a + b, 0);
         const variant = pool[Math.max(0, weights.findIndex((w) => (ticket -= w) < 0))];
-        picked = { b0: b1 - (variant === 'fly' ? 2 : 4), b1, variant, mediaId: m.id, cx: m.pop!.cx, cy: m.pop!.cy,
-          ...(['crossShot', 'silhouetteWindow', 'subjectHole'].includes(variant) ? { revealMediaId: revealImage!.id } : {}),
+        const spec = animSpec(variant, popOptions.presets)!;
+        const chosenSubjects: string[] = [];
+        for (let i = 0; i < spec.subjectCount; i++) {
+          const requestedId = joint?.cutoutMediaIds?.[i] ?? (i === 0 ? joint?.cutoutMediaId : undefined);
+          const requested = requestedId && media.find((item) => item.id === requestedId && (item.pop?.ok || item.pop?.loose));
+          chosenSubjects.push(requested ? requested.id : i === 0 ? m.id :
+            ranked.find((x) => !chosenSubjects.includes(x.m.id) && !reservedExtras.has(x.m.id) && (!spec.needSubject || !!(x.m.pop?.ok || x.m.pop?.loose)))?.m.id ??
+            ranked.find((x) => !chosenSubjects.includes(x.m.id) && (!spec.needSubject || !!(x.m.pop?.ok || x.m.pop?.loose)))?.m.id ?? m.id);
+        }
+        const extraMediaIds = chosenSubjects.slice(1);
+        const chosenMediaId = !firstCutoutId && spec.selfContained && spec.presetMediaId && media.some((x) => x.id === spec.presetMediaId)
+          ? spec.presetMediaId
+          : chosenSubjects[0] ?? m.id;
+        picked = { b0: b1 - spec.beats, b1, variant, mediaId: chosenMediaId, cx: m.pop?.cx ?? 0, cy: m.pop?.cy ?? 0,
+          ...(spec.needReveal && revealImage ? { revealMediaId: revealImage.id } : {}),
+          ...(extraMediaIds.length ? { extraMediaIds } : {}),
+          ...(joint ? { subjectOverrides: chosenSubjects.map((_, i) => !!(joint.cutoutMediaIds?.[i] ?? (i === 0 ? joint.cutoutMediaId : undefined))) } : {}),
           // 主體輪廓：遮罩類的形狀；其他種類用它濾掉人以外的東西（只用在原位縮放的層）
-          ...(m.pop!.path ? { path: m.pop!.path } : {}),
+          ...(m.pop?.path ? { path: m.pop.path } : {}),
           ...(variant === 'textBehind' ? { text: popOptions.text!.trim() } : {}),
-          ...(variant === 'fly' ? { side: jointRng() < 0.5 ? -1 as const : 1 as const } : {}) };
+          ...(variant === 'fly' ? { side: jointRng() < 0.5 ? -1 as const : 1 as const } : {}),
+          ...((joint?.cutoutEdits?.[0] ?? (isCustom ? joint?.cutoutEdit : undefined)) ?
+            { cutoutEdit: (joint?.cutoutEdits?.[0] ?? joint?.cutoutEdit)! } : {}),
+          ...(joint?.cutoutEdits ? { cutoutEdits: joint.cutoutEdits } : {}) };
         break;
       }
-      if (!picked) continue;
-      if (crossesPin(picked.b0, picked.b1)) continue;
+      if (!picked && hasSelfContained && media.length >= 1) {
+        const selfSpecs = specs.filter((x) => x.spec.selfContained && validTiming(x.spec.beats));
+        if (selfSpecs.length) {
+          const { v, spec } = selfSpecs[0];
+          const chosenMediaId = spec.presetMediaId && media.some((x) => x.id === spec.presetMediaId) ? spec.presetMediaId : media[0].id;
+          picked = { b0: b1 - spec.beats, b1, variant: v, mediaId: chosenMediaId, cx: 0, cy: 0 };
+        }
+      }
+      if (!picked) { if (joint) addJointIssue(plan, b1, rejectReason ?? 'popNoSubject'); continue; }
+      if (crossesPin(picked.b0, picked.b1)) { if (joint) addJointIssue(plan, b1, 'popPinned'); continue; }
       plan.pops.push(picked);
       lastVariant = picked.variant;
       counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
@@ -598,8 +810,8 @@ function shots(ctx: Context) {
         refill(shotOrder);
         choice = findDiffRoom();
       }
-      if (choice < 0) choice = findDiffAny();
       if (choice < 0) choice = queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1) && room(m));
+      if (choice < 0) choice = findDiffAny();
       if (choice < 0) choice = queue.findIndex((m) => zoneAllowed(m) && !blockedMedia(m.id, b0, b1));
       if (choice < 0) choice = queue.findIndex((m) => !blockedMedia(m.id, b0, b1));
     }
@@ -699,7 +911,9 @@ function transitions(ctx: Context) {
 function speed(ctx: Context) {
   const { beats, music, media, seeds, plan, start, end, duration, inZone, reveal,
     speedOptions, every, boost, reserveReverse, speedBudget, speedCounts } = ctx;
-  if (speedOptions?.variants.length && (speedOptions.per32 > 0 || every) || ctx.settings.peak?.speed) {
+  const hasZoneSpeed = ctx.zones.some((z) => z.speedBlock && z.speedBlock.rate > 0 && Object.values(z.speedBlock.w).some((w) => (w ?? 0) > 0));
+  const hasJointSpeed = ctx.settings.joints?.some((j) => j.on && Object.values(j.speed).some((w) => (w ?? 0) > 0));
+  if (speedOptions?.variants.length && (speedOptions.per32 > 0 || every) || ctx.settings.peak?.speed || hasZoneSpeed || hasJointSpeed) {
     const assignmentRng = random(ruleHash(seeds.shots, 'speed'));
     const skip: Partial<Record<SpeedSkip, number>> = {};
     const skipped = (k: SpeedSkip) => { skip[k] = (skip[k] ?? 0) + 1; };
@@ -709,6 +923,7 @@ function speed(ctx: Context) {
     const strongTransitions = new Set(['tr-whip', 'tr-zoomblur', 'tr-crashzoom', 'tr-flash', 'tr-rgbsplit', 'tr-glitch']);
     const whooshTransitions = new Set(['tr-whip', 'tr-zoomblur', 'tr-crashzoom', 'tr-push', 'tr-spin']);
     const reverseVariants = new Set<SpeedVariant>(['rewindToCut', 'reverseForwardB', 'rewindReturn', 'beatBoomerang']);
+    const remapOf = (id: string) => ctx.settings.remaps?.[id] ?? BUILTIN_MODULES.find((m) => m.id === id && m.kind === 'remap');
     for (const shot of plan.shots) {
       const item = media.find((m) => m.id === shot.mediaId);
       if (item?.kind !== 'video') continue;
@@ -723,26 +938,32 @@ function speed(ctx: Context) {
     let lastEnd = -Infinity;
     for (let i = 0; i < plan.shots.length; i++) {
       const shot = plan.shots[i];
-      if (shot.speed) { lastEnd = shot.b1; continue; }
-      const item = media.find((m) => m.id === shot.mediaId);
-      if (inZone('noSpeed', shot.b0, shot.b1)) continue;
-      const zone = ctx.zoneAt(shot.b0);
       const joint = ctx.settings.joints?.find((j) => j.on && Math.abs(j.b - shot.b1) < 1e-6);
-      const jointSpeed = joint && Object.entries(joint.speed).filter(([, w]) => (w ?? 0) > 0).map(([v]) => v as SpeedVariant);
+      const jointSpeed = joint ? Object.entries(joint.speed).filter(([, w]) => (w ?? 0) > 0).map(([v]) => v) : [];
+      if (shot.speed) {
+        const spKey = shot.speed.moduleId ?? shot.speed.variant ?? '';
+        if (jointSpeed.length && !jointSpeed.includes(spKey)) addJointIssue(plan, shot.b1, 'speedReserved');
+        lastEnd = shot.b1; continue;
+      }
+      const item = media.find((m) => m.id === shot.mediaId);
+      if (inZone('noSpeed', shot.b0, shot.b1)) { if (jointSpeed.length) addJointIssue(plan, shot.b1, 'speedOff'); continue; }
+      const zone = ctx.zoneAt(shot.b0);
       const peak = music.level[Math.floor(shot.b0)] === 2 && !zone?.manual ? ctx.settings.peak?.speed : undefined;
-      const local = zone?.speedBlock ? { variants: [...new Set([...Object.keys(zone.speedBlock.w).filter((v) => (zone.speedBlock!.w[v as SpeedVariant] ?? 0) > 0) as SpeedVariant[], ...(jointSpeed ?? [])])],
+      const local = zone?.speedBlock ? { variants: [...new Set([...Object.keys(zone.speedBlock.w).filter((v) => (zone.speedBlock!.w[v] ?? 0) > 0), ...jointSpeed])],
         per32: zone.speedBlock.rate * 32 / Math.max(1, zone.cuts?.beats ?? 2), intensity: zone.speedBlock.intensity }
-        : peak ? { variants: peak.variants, per32: speedOptions?.per32 ?? 0, intensity: peak.intensity } : speedOptions;
-      const everyShot = zone?.speedBlock ? true : peak ? peak.every : every;
-      if (!local?.variants.length || (!everyShot && local.per32 <= 0)) continue;
+        : peak ? { variants: [...new Set([...peak.variants, ...jointSpeed])], per32: speedOptions?.per32 ?? 0, intensity: peak.intensity }
+          : speedOptions ? { ...speedOptions, variants: [...new Set([...speedOptions.variants, ...jointSpeed])] }
+            : jointSpeed.length ? { variants: jointSpeed, per32: 0, intensity: 0.5 } : undefined;
+      const everyShot = zone?.speedBlock ? true : peak ? peak.every : every || jointSpeed.length > 0;
+      if (!local?.variants.length || (!everyShot && local.per32 <= 0)) { if (jointSpeed.length) addJointIssue(plan, shot.b1, 'speedOff'); continue; }
       const enabled = new Set(local.variants);
       const nextFixed = reserveReverse ? plan.shots.slice(i + 1).find((s) => !!s.speed) : undefined;
-      if (item?.kind !== 'video') continue;
-      if (!everyShot && (shot.b0 - lastEnd < 4 || nextFixed && nextFixed.b0 - shot.b1 < 4)) { skipped('spacing'); continue; }
+      if (item?.kind !== 'video') { if (jointSpeed.length) addJointIssue(plan, shot.b1, 'speedNotVideo'); continue; }
+      if (!everyShot && (shot.b0 - lastEnd < 4 || nextFixed && nextFixed.b0 - shot.b1 < 4)) { skipped('spacing'); if (jointSpeed.length) addJointIssue(plan, shot.b1, 'speedOff'); continue; }
       const bucket = Math.floor((shot.b0 - start) / 32);
       if (!speedBudget.has(bucket)) speedBudget.set(bucket,
         Math.floor(local.per32) + (assignmentRng() < local.per32 % 1 ? 1 : 0));
-      if (!everyShot && (speedCounts.get(bucket) ?? 0) >= speedBudget.get(bucket)!) { skipped('spacing'); continue; }
+      if (!everyShot && (speedCounts.get(bucket) ?? 0) >= speedBudget.get(bucket)!) { skipped('spacing'); if (jointSpeed.length) addJointIssue(plan, shot.b1, 'speedOff'); continue; }
       const level = music.level[Math.floor(shot.b0)] ?? 1;
       const length = shot.b1 - shot.b0;
       const hits = [...new Set([...music.accents, ...beats.flatMap((beat, b) => beat.down ? [b] : [])])]
@@ -757,7 +978,7 @@ function speed(ctx: Context) {
       const nextStrong = strongTransitions.has(plan.shots[i + 1]?.transition?.moduleId ?? '');
       const nextWhoosh = whooshTransitions.has(plan.shots[i + 1]?.transition?.moduleId ?? '');
       const ownStrong = strongTransitions.has(shot.transition?.moduleId ?? '');
-      const candidates: { variant: SpeedVariant; hitBeat?: number }[] = [];
+      const candidates: { variant?: SpeedVariant; moduleId?: string; hitBeat?: number }[] = [];
       if (enabled.has('hitRamp') && level >= 1 && length >= 2 && hardEnd) candidates.push({ variant: 'hitRamp' });
       if (enabled.has('beatPulse') && level >= 1 && length >= 2) candidates.push({ variant: 'beatPulse' });
       if (enabled.has('drift') && level === 0 && length >= 4) candidates.push({ variant: 'drift' });
@@ -777,24 +998,52 @@ function speed(ctx: Context) {
         candidates.push({ variant: 'whooshRamp' });
       if (enabled.has('beatStutter') && level === 2 && length >= 2)
         candidates.push({ variant: 'beatStutter' });
+      for (const id of enabled) {
+        if (id === 'remap-none' || id === 'remap-beat' || (['hitRamp', 'beatPulse', 'drift', 'holdHit', 'rewindToCut', 'reverseForwardB', 'rewindReturn', 'beatBoomerang', 'slowPocket', 'tapeStop', 'whooshRamp', 'beatStutter'] as string[]).includes(id)) continue;
+        if (length >= 1 && remapOf(id)) candidates.push({ moduleId: id });
+      }
+      const keyOf = (c: { variant?: SpeedVariant; moduleId?: string }) => (c.moduleId ?? c.variant)!;
+      const jointCandidates = jointSpeed.length ? candidates.some((c) => jointSpeed.includes(keyOf(c))) : false;
+      if (jointSpeed.length && !jointCandidates) {
+        const v = jointSpeed[0];
+        if (level < 1) addJointIssue(plan, shot.b1, 'speedLowEnergy');
+        else if ((v === 'hitRamp' && length < 2) || length < 1) addJointIssue(plan, shot.b1, 'speedTooShort');
+        else if ((v === 'hitRamp' || v === 'tapeStop') && !boundaryEnd) addJointIssue(plan, shot.b1, 'speedNoBoundary');
+        else if (v === 'hitRamp' && boundaryEnd && plan.shots[i + 1]?.transition) addJointIssue(plan, shot.b1, 'speedHasTransition');
+        else if (v === 'whooshRamp' && !nextWhoosh) addJointIssue(plan, shot.b1, 'speedNeedWhoosh');
+      }
       if (!candidates.length) { skipped('kind'); continue; }
       const speedRng = zone?.seed ? random(ruleHash(zone.seed.speed, 'speed', Math.round(shot.b0 * 1000))) : assignmentRng;
-      const jointCandidates = jointSpeed?.length ? candidates.some((c) => jointSpeed.includes(c.variant)) : false;
       if (zone?.speedBlock && !jointCandidates && speedRng() >= zone.speedBlock.rate) continue;
-      const weighted = candidates.map((c) => Math.max(0, jointCandidates ? joint?.speed[c.variant as keyof typeof joint.speed] ?? 0 : zone?.speedBlock?.w[c.variant] ?? 1));
+      const weighted = candidates.map((c) => {
+        const k = keyOf(c);
+        return Math.max(0, jointCandidates ? joint?.speed[k] ?? 0 : zone?.speedBlock?.w[k] ?? 1);
+      });
       const totalWeight = weighted.reduce((a, b) => a + b, 0);
       if (totalWeight <= 0) continue;
       let ticket = speedRng() * totalWeight;
       const pick = candidates[Math.max(0, weighted.findIndex((w) => (ticket -= w) < 0))];
-      const raw = speedCurve(pick.variant, shot.b0, shot.b1, (b) => beatTime(beats, b),
-         local.intensity, { hitBeat: pick.hitBeat });
-      if (!raw) { skipped('kind'); continue; }
-      // 加速後素材不夠長：這個鏡頭不加速
-      let speed = boostSpeed(raw, boost);
-      if (speed.sourceMax - speed.sourceMin > item.duration - 0.02) speed = raw;
+      let speed: PlanSpeed | null = null;
+      if (pick.moduleId) {
+        const mod = remapOf(pick.moduleId);
+        if (mod) {
+          speed = moduleSpeedCurve(mod, shot.b0, shot.b1, (b) => beatTime(beats, b), local.intensity, boost);
+          if (speed && boost > 1 && speed.sourceMax - speed.sourceMin > item.duration - 0.02) {
+            speed = moduleSpeedCurve(mod, shot.b0, shot.b1, (b) => beatTime(beats, b), local.intensity, 1);
+          }
+        }
+      } else if (pick.variant) {
+        const raw = speedCurve(pick.variant, shot.b0, shot.b1, (b) => beatTime(beats, b),
+          local.intensity, { hitBeat: pick.hitBeat });
+        if (raw) {
+          speed = boostSpeed(raw, boost);
+          if (speed.sourceMax - speed.sourceMin > item.duration - 0.02) speed = raw;
+        }
+      }
+      if (!speed) { skipped('kind'); if (jointCandidates) addJointIssue(plan, shot.b1, 'speedTooShort'); continue; }
       const window = speed.sourceMax - speed.sourceMin;
       const latest = item.duration - 0.02 - speed.sourceMax;
-      if (!(window > 0) || latest < -speed.sourceMin) { skipped('short'); continue; }
+      if (window < 0 || latest < -speed.sourceMin) { skipped('short'); if (jointCandidates) addJointIssue(plan, shot.b1, 'speedSourceShort'); continue; }
       const prior = regions.get(item.id) ?? [];
       const own = prior.indexOf(regionOf.get(shot)!);
       if (own >= 0) prior.splice(own, 1);
@@ -804,16 +1053,18 @@ function speed(ctx: Context) {
       // 動作最大的那格對準曲線的重點（剪前倒抽 = 開始倒帶那一刻）
       const w0 = alignPeak(item, pick0, window, speedFocus(speed, shot.b0, shot.b1, (b) => beatTime(beats, b)) - speed.sourceMin, prior, everyShot);
       const sourceEnd = w0 + window;
-      const margin = reverseVariants.has(pick.variant) ? (item.info?.step ?? 0.2) / 2 : 0.1;
+      const isRev = !!pick.variant && reverseVariants.has(pick.variant);
+      const margin = isRev ? (item.info?.step ?? 0.2) / 2 : 0.1;
       const meanMotion = item.info ? item.info.motion
         .slice(Math.max(0, Math.floor(w0 / item.info.step)), Math.min(item.info.motion.length, Math.ceil(sourceEnd / item.info.step)))
         .reduce((sum, value, _, samples) => sum + value / samples.length, 0) : 1;
       const why: SpeedSkip | null = !(w0 >= -1e-8 && sourceEnd <= item.duration - 0.02 + 1e-8) ? 'short'
         : banned(item.ban, w0, sourceEnd) ? 'ban'
           : item.info?.cuts.some((cut) => w0 < cut + margin && sourceEnd > cut - margin) ? 'cut'
-            : !everyShot && (reverseVariants.has(pick.variant) || pick.variant === 'beatStutter') && meanMotion < 0.15 ? 'motion' : null;
+            : !everyShot && (isRev || pick.variant === 'beatStutter') && meanMotion < 0.15 ? 'motion' : null;
       if (why) {
         skipped(why);
+        if (jointCandidates) addJointIssue(plan, shot.b1, why === 'short' ? 'speedSourceShort' : why === 'cut' ? 'speedSourceCut' : why === 'ban' ? 'speedSourceBan' : 'speedLowMotion');
         prior.push(regionOf.get(shot)!);
         continue;
       }
@@ -822,6 +1073,14 @@ function speed(ctx: Context) {
       prior.push({ t0: w0, t1: sourceEnd });
       speedCounts.set(bucket, (speedCounts.get(bucket) ?? 0) + 1);
       lastEnd = shot.b1;
+    }
+    for (const j of ctx.settings.joints ?? []) {
+      if (j.on && Object.values(j.speed).some((w) => (w ?? 0) > 0) && !plan.shots.some((s) => Math.abs(s.b1 - j.b) < 1e-6))
+        addJointIssue(plan, j.b, 'speedTooShort');
+    }
+  } else {
+    for (const j of ctx.settings.joints ?? []) {
+      if (j.on && Object.values(j.speed).some((w) => (w ?? 0) > 0)) addJointIssue(plan, j.b, 'speedOff');
     }
   }
   for (const pin of ctx.board?.shots ?? []) {

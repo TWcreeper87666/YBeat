@@ -11,11 +11,12 @@ import type { Timeline } from './projectDoc';
 import { mediaBeats } from './beats';
 import { FLAT_SHAPE, type EnergyShape } from './energyShape';
 import { trackHistory } from './history';
-import type { PopVariant } from './subjectPop';
+import type { AutoAnimVariant } from './subjectPop';
 import type { BeatEvery } from './trigger';
 import type { RuleWhen } from './autoEdit';
 import type { SpeedVariant } from './speedRamp';
 import { applyTemplate, defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
+import type { CutoutFix } from './cutoutEdit';
 import { isFullCrop, type Crop } from './transform';
 
 type S = ReturnType<typeof useStore.getState>;
@@ -36,7 +37,7 @@ export interface AutoEditSettings {
   rules: FxRule[];
   /** 轉場權重：0 = 不用；沒列的 = 1 */
   trWeights: Record<string, number>;
-  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: SpeedVariant[]; every: boolean; intensity: number } };
+  peak?: { trWeights?: Record<string, number>; trRate?: number; speed?: { variants: (SpeedVariant | string)[]; every: boolean; intensity: number } };
   /** 密度：所有特效層的機率一起乘（1 = 照設定） */
   density: number;
   /** 強度 0..1：特效的主要參數（見 autoEditPools 的 INTENSITY） */
@@ -59,14 +60,14 @@ export interface AutoEditSettings {
   shape: EnergyShape;
   /** 主體跳出：去背的圖片跟著節拍進場，揭露拍切到完整圖 */
   popOn: boolean;
-  popVariants: PopVariant[];
+  popVariants: AutoAnimVariant[];
   /** 每 32 拍最多幾次 */
   popsPer32: number;
   /** 「文字在主體後面」用的文字（空的 = 不用這種） */
   popText: string;
   /** 跟拍變速：影片片段的播放速度跟著節拍變化 */
   speedOn: boolean;
-  speedVariants: SpeedVariant[];
+  speedVariants: (SpeedVariant | string)[];
   /** 每 32 拍最多幾次 */
   speedsPer32: number;
   /** 強度 0..1 */
@@ -112,22 +113,40 @@ export const TAKE_STYLE = [
 export type TakeStyle = Partial<Pick<AutoEditSettings, typeof TAKE_STYLE[number]>>;
 const styleOf = (s: AutoEditSettings): TakeStyle => Object.fromEntries(TAKE_STYLE.map((k) => [k, s[k]])) as TakeStyle;
 
+export interface AeJointCutout {
+  mediaId: string;
+  time?: number;
+  fix?: CutoutFix[];
+}
+
 export interface AeJointCard {
   id: string;
   name?: string;
-  pop: Partial<Record<PopVariant, number>>;
-  speed: Partial<Record<'hitRamp' | 'tapeStop' | 'whooshRamp', number>>;
+  pop: Record<string, number>;
+  speed: Record<string, number>;
+  cutout?: AeJointCutout;
+  cutouts?: (AeJointCutout | null)[];
   locked?: true;
   seed: number;
   zoneId?: string;
+}
+
+export const jointCutout = (card: AeJointCard, index: number): AeJointCutout | null =>
+  card.cutouts?.[index] ?? (index === 0 && !card.cutouts ? card.cutout : null) ?? null;
+
+export function setJointCutout(card: AeJointCard, index: number, value: AeJointCutout | null): AeJointCard {
+  const cutouts = card.cutouts ? [...card.cutouts] : card.cutout ? [card.cutout] : [];
+  cutouts[index] = value;
+  while (cutouts.length && !cutouts[cutouts.length - 1]) cutouts.pop();
+  return { ...card, cutout: cutouts[0] ?? undefined, cutouts: cutouts.length ? cutouts : undefined };
 }
 
 export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; jointCards?: AeJointCard[]; board?: AeBoard; plan?: EditPlan }
 
 export interface AeJoint {
   on: boolean;
-  pop: Partial<Record<PopVariant, number>>;
-  speed: Partial<Record<'hitRamp' | 'tapeStop' | 'whooshRamp', number>>;
+  pop: Record<string, number>;
+  speed: Record<string, number>;
   locked?: true;
   seed: number;
 }
@@ -135,7 +154,7 @@ export interface AeJoint {
 export interface AeZoneBlocks {
   cuts: { mode: 'beats' | 'energy' | 'drum'; beats?: number; jitter: number };
   tr: { w: Record<string, number>; rate: number; beats?: number };
-  speed: { w: Partial<Record<SpeedVariant, number>>; rate: number; intensity: number };
+  speed: { w: Record<string, number>; rate: number; intensity: number };
   fx: { moduleId: string; when: RuleWhen; every?: BeatEvery; chance: number }[];
   locks?: string[];
   seeds: { cuts: number; tr: number; speed: number; fx: number; shots: number };
@@ -250,7 +269,8 @@ export const styleFields = (id: RecipeId): Pick<AutoEditSettings, 'rules' | 'trW
 export function styleSettings(id: RecipeId): Partial<AutoEditSettings> {
   const sp = STYLES[id].speed;
   return { recipe: id, params: { ...RECIPES[id] }, ...styleFields(id), peak: STYLES[id].peak ? structuredClone(STYLES[id].peak) : undefined,
-    ...(id === 'calm' ? { speedOn: false } : sp ? { speedOn: true, speedsPer32: sp.per32, speedIntensity: sp.intensity } : id === 'burst' ? { speedOn: true } : {}) };
+    speedOn: id !== 'calm', speedVariants: ['beatPulse'], speedEvery: false,
+    speedsPer32: sp?.per32 ?? 2, speedIntensity: sp?.intensity ?? 0.5, speedBoost: 1 };
 }
 
 /** 選自己的風格 */
@@ -277,7 +297,7 @@ export function saveMyStyle(name: string) {
 }
 
 /** Fit a saved arrangement to the current song while leaving its music and footage selection in place. */
-export function linkTemplateEntrances(song: AeSong, zones: AeZone[], popVariants: PopVariant[], force = false): AeSong {
+export function linkTemplateEntrances(song: AeSong, zones: AeZone[], popVariants: AutoAnimVariant[], force = false): AeSong {
   if (song.jointCards && !force) return song;
   const makeCard = (zone: AeZone) => {
     const joint = song.joints?.[zone.id] ?? defaultJoint(popVariants, true);
@@ -398,12 +418,22 @@ registerTakes(() => useAutoEdit.getState().takes, (takes) => useAutoEdit.setStat
 const relinkFootageId = (id: string, oldId: string, newId: string) => id === oldId ? newId : id.startsWith(`${oldId}@`) ? `${newId}${id.slice(oldId.length)}` : id;
 const relinkSong = (song: AeSong | null | undefined, oldId: string, newId: string): AeSong | null | undefined => song && ({ ...song,
   mediaId: song.mediaId === oldId ? newId : song.mediaId,
+  jointCards: song.jointCards?.map((card) => ({ ...card,
+    cutout: card.cutout && { ...card.cutout, mediaId: relinkFootageId(card.cutout.mediaId, oldId, newId) },
+    cutouts: card.cutouts?.map((cutout) => cutout && { ...cutout, mediaId: relinkFootageId(cutout.mediaId, oldId, newId) }),
+  })),
   board: song.board && { ...song.board,
     shots: song.board.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),
   },
   plan: song.plan && { ...song.plan,
     shots: song.plan.shots.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId) })),
-    pops: song.plan.pops.map((x) => ({ ...x, mediaId: relinkFootageId(x.mediaId, oldId, newId), revealMediaId: x.revealMediaId ? relinkFootageId(x.revealMediaId, oldId, newId) : x.revealMediaId })),
+    pops: song.plan.pops.map((x) => ({ ...x,
+      mediaId: relinkFootageId(x.mediaId, oldId, newId),
+      revealMediaId: x.revealMediaId ? relinkFootageId(x.revealMediaId, oldId, newId) : x.revealMediaId,
+      ...(x.extraMediaIds ? { extraMediaIds: x.extraMediaIds.map((id) => relinkFootageId(id, oldId, newId)) } : {}),
+      cutoutEdit: x.cutoutEdit && { ...x.cutoutEdit, mediaId: relinkFootageId(x.cutoutEdit.mediaId, oldId, newId) },
+      cutoutEdits: x.cutoutEdits?.map((edit) => edit && { ...edit, mediaId: relinkFootageId(edit.mediaId, oldId, newId) }),
+    })),
   },
 });
 registerAutoEditRelink((oldId, newId) => {
@@ -478,5 +508,5 @@ export const songClip = (song: AeSong, start: number, id: string, take?: string)
 });
 
 /** 可以拿來剪的素材（影片 / 圖片，素材庫順序） */
-export const footage = (s: S): Media[] => s.media.filter((m) => !m.missing && (m.kind === 'video' || m.kind === 'image'));
+export const footage = (s: S): Media[] => s.media.filter((m) => !m.missing && !m.hidden && (m.kind === 'video' || m.kind === 'image'));
 

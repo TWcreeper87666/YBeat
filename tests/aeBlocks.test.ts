@@ -1,4 +1,4 @@
-import { applyTemplate, blockLocked, filledZone, rerollZone, zoneSeeds, zoneTemplate } from '../src/engine/aeBlocks';
+import { applyTemplate, blockLocked, filledZone, jointLinkStatus, rerollZone, zoneSeeds, zoneTemplate } from '../src/engine/aeBlocks';
 import { upgradeLocalProject } from '../src/engine/localUpgrade';
 import { RECIPES } from '../src/engine/autoEdit';
 
@@ -31,3 +31,38 @@ const cleaned = upgradeLocalProject(blockSaved);
 ok(cleaned.changed && Object.keys(cleaned.project.autoEdit.song.board).sort().join(',') === 'n,shots' &&
   !('trRate' in cleaned.project.autoEdit.song.zones[0]) && !!cleaned.project.autoEdit.song.zones[0].cuts,
   'local upgrade removes obsolete board and zone fields');
+
+{
+  const card = { pop: { step: 1 }, speed: {}, zoneId: 'z2' };
+  const okStatus = jointLinkStatus({
+    card, beat: 32,
+    plan: { pops: [{ b0: 28, b1: 32, variant: 'step', mediaId: 'i1', cx: 0, cy: 0 }], shots: [] },
+    popOn: true, popsPer32: 4, popVariants: ['step'], speedOn: true,
+  });
+  ok(okStatus.status === 'ok' && okStatus.reason === null, 'jointLinkStatus reports ok when pop is placed');
+
+  const spaced = jointLinkStatus({
+    card, beat: 24,
+    plan: { pops: [], shots: [], jointIssues: [{ b: 24, issues: ['popSpacing'] }] },
+    popOn: true, popsPer32: 4, popVariants: ['step'], speedOn: true,
+  });
+  ok(spaced.status === 'error' && !!spaced.reason && spaced.reason.includes('16'), 'jointLinkStatus reports 16-beat spacing failure');
+
+  const globalOff = jointLinkStatus({
+    card, beat: 32,
+    plan: { pops: [], shots: [] },
+    popOn: false, popsPer32: 4, popVariants: ['step'], speedOn: true,
+  });
+  ok(globalOff.status === 'error' && !!globalOff.reason, 'jointLinkStatus reports global pop off');
+
+  const partial = jointLinkStatus({
+    card: { pop: { step: 1 }, speed: { hitRamp: 1 }, zoneId: 'z2' }, beat: 32,
+    plan: {
+      pops: [{ b0: 28, b1: 32, variant: 'step', mediaId: 'i1', cx: 0, cy: 0 }],
+      shots: [{ b0: 28, b1: 32, mediaId: 'v1', in: 0 }],
+      jointIssues: [{ b: 32, issues: ['speedNoBoundary'] }],
+    },
+    popOn: true, popsPer32: 4, popVariants: ['step'], speedOn: true,
+  });
+  ok(partial.status === 'warn' && !!partial.reason, 'jointLinkStatus reports warn when one joint effect applies and the other fails');
+}

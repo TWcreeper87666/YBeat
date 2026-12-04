@@ -1,7 +1,9 @@
-import type { AeJoint, AeZone, AeZoneBlocks, AutoEditSettings } from './autoEditSettings';
-import type { Recipe } from './autoEdit';
-import type { PopVariant } from './subjectPop';
+import type { AeJoint, AeJointCard, AeZone, AeZoneBlocks, AutoEditSettings } from './autoEditSettings';
+import type { EditPlan, JointIssue, Recipe } from './autoEdit';
+import type { AutoAnimVariant } from './subjectPop';
 import type { SpeedVariant } from './speedRamp';
+import { beatVariantOf } from './beatRemap';
+import { $t } from '../i18n';
 
 const randomSeed = () => (Math.random() * 0x100000000) >>> 0;
 export const zoneSeeds = (base?: string): AeZoneBlocks['seeds'] => {
@@ -35,7 +37,7 @@ export function filledZone(zone: AeZone, template: AeZoneBlocks): AeZone & AeZon
     speed: zone.speed ?? structuredClone(template.speed), fx: zone.fx ?? structuredClone(template.fx), seeds: zone.seeds ?? zoneSeeds() };
 }
 
-export function defaultJoint(pop: PopVariant[] = ['step'], rising = false): AeJoint {
+export function defaultJoint(pop: AutoAnimVariant[] = ['step'], rising = false): AeJoint {
   return { on: rising, pop: Object.fromEntries(pop.map((v) => [v, 1])) as AeJoint['pop'], speed: {}, seed: randomSeed() };
 }
 
@@ -53,6 +55,16 @@ export function rerollZone(zone: AeZone, row: Exclude<BlockRow, 'joints'> | 'all
   if (blockLocked(zone, row, [], rowLocks)) return zone;
   const key = row.startsWith('fx:') ? 'fx' : row;
   return { ...zone, seeds: { ...(zone.seeds ?? zoneSeeds()), [key]: randomSeed() } };
+}
+
+export function rerollJointCard(card: AeJointCard, popChoices: readonly string[], speedChoices: readonly string[], rng = Math.random): AeJointCard {
+  const currentPop = Object.entries(card.pop).find(([, weight]) => (weight ?? 0) > 0)?.[0];
+  const currentSpeed = Object.entries(card.speed).find(([, weight]) => (weight ?? 0) > 0)?.[0];
+  const pops = popChoices.filter((id) => id !== currentPop);
+  const speeds = speedChoices.filter((id) => id !== currentSpeed);
+  const pop = pops[Math.floor(rng() * pops.length)] ?? currentPop ?? popChoices[0];
+  const speed = speeds[Math.floor(rng() * speeds.length)] ?? currentSpeed ?? speedChoices[0];
+  return { ...card, pop: pop ? { [pop]: 1 } : {}, speed: speed ? { [speed]: 1 } : {}, seed: Math.floor(rng() * 0x100000000) >>> 0 };
 }
 
 export function applyTemplate(zone: AeZone, template: AeZoneBlocks, rowLocks: readonly string[] = []): AeZone {
@@ -94,4 +106,76 @@ export function deleteZone(list: AeZone[], id: string): AeZone[] {
   return list.filter((zone) => zone.id !== id).map((zone) => zone.id === prior.id ? { ...zone, t1: removed.t1 }
     : zone.id === successor?.id ? { ...zone, groupId: undefined }
     : zone.groupId === removed.id ? { ...zone, groupId: successor?.id } : zone);
+}
+
+const JOINT_ISSUE_TEXT: Record<JointIssue, string> = {
+  popOff: '全域「主體跳出」未開啟或次數為 0',
+  popSpacing: '距離上一個跳出動畫不到 16 拍，無法加入',
+  popTooEarly: '前方空間不足 4 拍，無法放入跳出動畫',
+  popLocked: '交界前 4 拍內有鎖住的片段',
+  popPinned: '交界前 4 拍內有固定的鏡頭',
+  popNoZone: '此分段已停用跳出動畫',
+  popNeedTwoMedia: '素材不足 2 個，無法製作跳出動畫',
+  popNoSubject: '沒有可用的去背主體素材（可點遮罩欄位手動指定）',
+  popVariantDisabled: '此跳出動畫種類未在全域設定勾選',
+  popNotCentered: '主體未置中，無法套用此跳出動畫',
+  popNoReveal: '缺少可供揭露的另一個素材或主體輪廓',
+  popNoText: '「文字在主體後面」尚未設定文字',
+  speedOff: '全域「跟拍變速」未開啟或未啟用',
+  speedNotVideo: '交界前的鏡頭不是影片，無法套用進場變速',
+  speedTooShort: '交界前的鏡頭太短，無法套用進場變速',
+  speedLowEnergy: '交界前段落能量太低，未觸發進場變速',
+  speedNoBoundary: '此交界不是音樂段落或 drop 邊界，無法觸發此變速',
+  speedHasTransition: '交界有轉場，無法套用「衝入剪接」（需硬切）',
+  speedNeedWhoosh: '「甩鏡加速」需要交界處有甩鏡 / 變焦類轉場',
+  speedReserved: '交界前鏡頭已被其他倒播變速佔用',
+  speedSourceShort: '影片素材剩餘長度不足以套用變速',
+  speedSourceCut: '套用變速會跨過影片原本的剪接點',
+  speedSourceBan: '可用片段被 AI 導演避開，無法套用變速',
+  speedLowMotion: '畫面動作太少，未套用進場變速',
+};
+
+/** Evaluate whether a connected joint card took effect and why it failed if not. */
+export function jointLinkStatus(opts: {
+  card: Pick<AeJointCard, 'pop' | 'speed' | 'zoneId'>;
+  beat: number;
+  zoneSkipped?: boolean;
+  plan?: Pick<EditPlan, 'pops' | 'shots' | 'jointIssues'> | null;
+  popOn: boolean;
+  popsPer32: number;
+  popVariants: readonly AutoAnimVariant[];
+  speedOn: boolean;
+}): { status: 'ok' | 'warn' | 'error'; reason: string | null } {
+  const { card, beat, zoneSkipped, plan, popOn, popsPer32, popVariants, speedOn } = opts;
+  const wantPop = Object.values(card.pop).some((w) => (w ?? 0) > 0);
+  const wantSpeed = Object.values(card.speed).some((w) => (w ?? 0) > 0);
+  if (!wantPop && !wantSpeed) return { status: 'error', reason: $t('尚未選擇跳出動畫或進場變速') };
+  if (zoneSkipped) return { status: 'error', reason: $t('分段太短或未連線，無法產生進場切點') };
+  if (!plan) return { status: 'ok', reason: null };
+  const popOk = !wantPop || (popOn && popsPer32 > 0 && popVariants.length > 0 && plan.pops.some((p) => Math.abs(p.b1 - beat) < 1e-3));
+  const speedOk = !wantSpeed || (speedOn && plan.shots.some((s) => Math.abs(s.b1 - beat) < 1e-3 && !!s.speed &&
+    ((s.speed.variant && (card.speed[s.speed.variant] ?? 0) > 0) ||
+     (s.speed.moduleId && ((card.speed[s.speed.moduleId] ?? 0) > 0 ||
+       (beatVariantOf(s.speed.moduleId) && (card.speed[beatVariantOf(s.speed.moduleId)!] ?? 0) > 0))))));
+  if (popOk && speedOk) return { status: 'ok', reason: null };
+  const issues = plan.jointIssues?.find((x) => Math.abs(x.b - beat) < 1e-3)?.issues ?? [];
+  const reasons: string[] = [];
+  if (wantPop && !popOk) {
+    if (!popOn || popsPer32 <= 0 || !popVariants.length) reasons.push($t(JOINT_ISSUE_TEXT.popOff));
+    else {
+      const popIssues = issues.filter((k) => k.startsWith('pop'));
+      if (popIssues.length) popIssues.forEach((k) => reasons.push($t(JOINT_ISSUE_TEXT[k])));
+      else reasons.push($t('無法在此交界加入跳出動畫'));
+    }
+  }
+  if (wantSpeed && !speedOk) {
+    if (!speedOn) reasons.push($t(JOINT_ISSUE_TEXT.speedOff));
+    else {
+      const speedIssues = issues.filter((k) => k.startsWith('speed'));
+      if (speedIssues.length) speedIssues.forEach((k) => reasons.push($t(JOINT_ISSUE_TEXT[k])));
+      else reasons.push($t('無法在此交界套用進場變速'));
+    }
+  }
+  const anyOk = (wantPop && popOk) || (wantSpeed && speedOk);
+  return { status: anyOk ? 'warn' : 'error', reason: reasons.join('；') };
 }

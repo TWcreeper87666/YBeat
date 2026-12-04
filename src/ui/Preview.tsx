@@ -25,8 +25,9 @@ import { GridOverlay } from './GridOverlay';
 import { ParamGizmos } from './ParamGizmos';
 import { TextInlineEdit } from './TextInlineEdit';
 import { stopPreviewFx, toast, useAnimPick, useColorPick, useKeySel, useLayout, usePreviewFx, useTrimView } from './uiStore';
-import { matteAt, MATTE_SIZE, useMatte } from '../engine/matte';
-import { scoreMatte } from '../engine/subjectPop';
+import { useMatte } from '../engine/matte';
+import { clipEdit, slotEdit } from '../engine/cutoutEdit';
+import { finalMatteBox } from '../engine/finalMatte';
 import { focusSection } from './EffectControls';
 import { slotNames } from './animNames';
 import { useEditorWindow } from './EditorWindow';
@@ -92,7 +93,7 @@ export function Preview() {
       [st, usePreviewFx.getState(), useLayout.getState(), useTrimView.getState(), allTakes(), document.fonts.status, rt, key];
     const loop = (now: number) => {
       const st = useStore.getState();
-      if (!useSession.getState().exporting) {
+      if (!useSession.getState().exporting && !document.body.classList.contains('cut-open')) {
         const scope = useTakeScope.getState();
         const take = takeById(scope.id ?? undefined);
         if (scope.id !== lastScopeId) {
@@ -385,7 +386,17 @@ function boxOf(clip: Clip, media: Media | undefined, local: number, W: number, H
   const [sw, sh] = clip.text ? textSize(clip.text, useStore.getState().format.h) : fitSize(clip.fit === 'cover', media!.width / media!.height, frameAspect());
   // 跟隨鏡頭：框畫在實際的位置（拖曳改的是片段自己的位置 = 偏移，照 xf 算）
   const at = clip.text ? xf : placedTransform(clip, media, local, frameAspect());
-  return { xf, cx: (0.5 + at.x) * W, cy: (0.5 + at.y) * H, w: sw * Math.abs(at.scaleX) * H, h: sh * Math.abs(at.scaleY) * H, rot: xf.rotation };
+  const fullW = sw * Math.abs(at.scaleX) * H, fullH = sh * Math.abs(at.scaleY) * H;
+  const sourceTime = media?.kind === 'video' ? clipSource(clip, local, media, new Map(useStore.getState().modules.map((m) => [m.id, m]))).src : 0;
+  const bounds = clip.aiMatte && media ? finalMatteBox(media, sourceTime, clipEdit(clip)) : undefined;
+  if (!bounds) return { xf, cx: (0.5 + at.x) * W, cy: (0.5 + at.y) * H, w: fullW, h: fullH, rot: xf.rotation };
+  const [u0, v0, u1, v1] = bounds;
+  const r = xf.rotation * Math.PI / 180;
+  const dx = ((u0 + u1) / 2 - 0.5) * fullW * Math.sign(at.scaleX || 1);
+  const dy = ((v0 + v1) / 2 - 0.5) * fullH * Math.sign(at.scaleY || 1);
+  return { xf, cx: (0.5 + at.x) * W + dx * Math.cos(r) - dy * Math.sin(r),
+    cy: (0.5 + at.y) * H + dx * Math.sin(r) + dy * Math.cos(r),
+    w: fullW * (u1 - u0), h: fullH * (v1 - v0), rot: xf.rotation };
 }
 
 /**
@@ -549,18 +560,8 @@ const sameRect = (a: Rect, b: Rect) => a.left === b.left && a.top === b.top && a
 interface LayerBox extends Box { layerId: string; name: string }
 
 /** 去背遮罩的外框（素材的 0..1 座標）；還沒算好 / 沒有主體 = 整張 */
-const matteBoxes = new Map<string, [number, number, number, number]>();
-function subjectBox(media: Media, t: number): [number, number, number, number] {
-  const m = matteAt(media, t);
-  if (!m) return [0, 0, 1, 1];
-  const key = `${media.id}:${m.idx}`;
-  let b = matteBoxes.get(key);
-  if (!b) {
-    const sc = scoreMatte(m.data, MATTE_SIZE);
-    b = sc.area ? sc.bbox : [0, 0, 1, 1];
-    matteBoxes.set(key, b);
-  }
-  return b;
+function subjectBox(media: Media, t: number, edit?: ReturnType<typeof slotEdit>): [number, number, number, number] {
+  return finalMatteBox(media, t, edit) ?? [0, 0, 1, 1];
 }
 
 /** 動畫裡每個看得到的圖層在預覽上的框（去背的圖層只框住主體） */
@@ -580,7 +581,7 @@ function slotFrame(slot: AnimItem['slots'][number], W: number, H: number) {
   if (!media || media.missing) return null;
   // 素材 cover 到畫面上：素材座標 → 畫面比例座標
   const k = Math.max(W / media.width, H / media.height), sx = (media.width * k) / W, sy = (media.height * k) / H;
-  const [u0, v0, u1, v1] = slot.cutout?.mode === 'auto' ? subjectBox(media, media.kind === 'image' ? 0 : slot.sourceTime) : [0, 0, 1, 1];
+  const [u0, v0, u1, v1] = slot.cutout?.mode === 'auto' ? subjectBox(media, media.kind === 'image' ? 0 : slot.sourceTime, slotEdit(slot)) : [0, 0, 1, 1];
   return { cx: ((u0 + u1) / 2 - 0.5) * sx, cy: ((v0 + v1) / 2 - 0.5) * sy, w: (u1 - u0) * sx, h: (v1 - v0) * sy };
 }
 

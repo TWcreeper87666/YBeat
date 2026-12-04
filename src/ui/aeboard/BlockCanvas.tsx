@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { create } from 'zustand';
-import { ArrowLeftRight, Camera, ChevronDown, ChevronRight, Clapperboard, Dices, Film, Gauge, GripVertical, Layers, Link2, Lock, MoreHorizontal, Music, Plus, Scissors, Sparkles, Unlock, X, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Camera, ChevronDown, ChevronRight, Clapperboard, Dices, Film, Gauge, GripVertical, ImagePlus, Layers, Link2, Lock, MoreHorizontal, Music, Plus, Scissors, Sparkles, Unlock, X, Zap } from 'lucide-react';
 import { onScopeKey } from '../keyScope';
 import { $t, displayName } from '../../i18n';
-import { useStore, uid } from '../../store';
+import { useStore, uid, type Media } from '../../store';
+import { captureVideoFrameImage } from '../../engine/media';
 import { trackHistory } from '../../engine/history';
-import { useAutoEdit, saveZoneStyle, type AeJointCard, type AeMediaSet, type AeZone } from '../../engine/autoEditSettings';
-import { aeSong, canReplaceLast, currentZones, editZones, planBoard, songSource, useAutoEditRun, zoneBeat, zoneTime } from '../../engine/autoEditApply';
-import { applyTemplate, blockLocked, defaultJoint, deleteZone, filledZone, rerollZone, splitZone, zoneTemplate, type BlockRow } from '../../engine/aeBlocks';
+import { useAutoEdit, saveZoneStyle, jointCutout, setJointCutout, type AeJointCard, type AeMediaSet, type AeZone } from '../../engine/autoEditSettings';
+import { jointSubjectSlots } from '../../engine/subjectPop';
+import { aeSong, canReplaceLast, currentZones, editZones, planBoard, songSource, takeItems, useAutoEditRun, zoneBeat, zoneTime } from '../../engine/autoEditApply';
+import { applyTemplate, blockLocked, defaultJoint, deleteZone, filledZone, jointLinkStatus, rerollJointCard, rerollZone, splitZone, zoneTemplate, type BlockRow } from '../../engine/aeBlocks';
 import { applySettings, applySong, connectBoardZones, detachBoardZone, editBoard, editZoneCells, setBoardShotPinned, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { pickBoardShot } from '../../engine/aeSwap';
 import { pinBoardShot } from './trackLayout';
@@ -16,11 +19,19 @@ import { openShotFocus } from '../LeadDialog';
 import { openMenu, useLayout } from '../uiStore';
 import { dragPan } from '../middlePan';
 import { useMediaCache } from '../../engine/mediaCache';
+import { ensureMatte, matteAt, MATTE_SIZE, useMatte } from '../../engine/matte';
+import { editedMatte, slotEdit, type CutoutFix } from '../../engine/cutoutEdit';
+import { scoreMatte } from '../../engine/subjectPop';
+import { matteDataId } from '../../engine/finalMatte';
 import { EnergyRuler, MusicWave, ShotFrame } from './CanvasMedia';
+import { MediaCutoutEditor } from '../CutoutEditor';
+import { AnimMediaPicker } from '../AnimMediaPicker';
 import { CommitNumber } from '../DragNumber';
 import { Seg } from '../Toggle';
 import { SPEED_NAMES, SPEED_VARIANTS, type SpeedVariant } from '../../engine/speedRamp';
-import { POP_ORDER, animName } from '../PopPicker';
+import { ALL_ANIM_TEMPLATES, ANIM_GROUPS, animDisplayName, isAutoAnim, templateName } from '../PopPicker';
+import { BUILTIN_COMBOS } from '../../modules/combos';
+import { fxCombo, usePrefs } from '../../prefs';
 import { setScrubbing } from '../../engine/audio';
 import { useSession } from '../../sessionStore';
 import { useTakeScope } from '../takeScope';
@@ -38,7 +49,7 @@ const MemoFootagePanel = React.memo(AeFootagePanel);
 
 import type { AeJoint } from '../../engine/autoEditSettings';
 const JOINT = 220, BETWEEN = 120, PX_PER_SEC = 16;
-const JOINT_TOP = 0, TRACK_TOP = 250, ZONE_TOP = 720, TRACK_H = 310;
+const JOINT_TOP = 0, TRACK_TOP = 400, ZONE_TOP = 870, TRACK_H = 310;
 const defaultWidthFor = (zone: AeZone) => Math.max(640, Math.min(760, 600 + (zone.t1 - zone.t0) * 6));
 const bezierH = (x0: number, y0: number, x1: number, y1: number, dir0: 1 | -1 = 1) => {
   const dx = Math.max(40, Math.abs(x1 - x0) * 0.45);
@@ -127,6 +138,13 @@ function CanvasBlock({
     }}
     onContextMenu={(e) => {
       if (!onContextMenu) return;
+      const title = e.currentTarget.querySelector(':scope > header');
+      if (!title?.contains(e.target as Node)) {
+        // 內容區只有自己提供複製等操作的 section / piece 才開選單。
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       onSelect?.(false);
@@ -217,23 +235,16 @@ function CommitRange({ value, commit, label }: { value: number; commit: (v: numb
 }
 
 function withWildcardAuto(w: Record<string, number>, ensure = false): Record<string, number> {
-  if (!ensure && !('*' in w)) return w;
-  const hasSpecific = Object.entries(w).some(([k, v]) => k !== '*' && v > 0);
-  return { ...w, '*': hasSpecific ? 0 : 1 };
+  void ensure;
+  return w;
 }
 
 function weightsAtPercent(values: Record<string, number>, id: string, percent: number, ensureWildcard = false): Record<string, number> {
-  const withStar = ensureWildcard && !('*' in values) ? { '*': 0, ...values } : values;
-  if (id === '*') {
-    return percent >= 50
-      ? Object.fromEntries(Object.keys(withStar).map((key) => [key, key === '*' ? 1 : 0]))
-      : withStar;
-  }
-  const base = '*' in withStar && percent > 0 ? { ...withStar, '*': 0 } : withStar;
+  const base = values;
   const fraction = Math.max(0, Math.min(1, percent / 100));
   if (fraction === 0) return withWildcardAuto({ ...base, [id]: 0 }, ensureWildcard);
   if (fraction === 1) return withWildcardAuto(Object.fromEntries(Object.keys(base).map((key) => [key, key === id ? 1 : 0])), ensureWildcard);
-  const others = Object.keys(base).filter((key) => key !== id && key !== '*');
+  const others = Object.keys(base).filter((key) => key !== id);
   if (!others.length) return withWildcardAuto({ ...base, [id]: 1 }, ensureWildcard);
   const next = { ...base };
   if (others.every((key) => !next[key])) others.forEach((key) => { next[key] = 1; });
@@ -259,16 +270,10 @@ function WeightRows({ values, wildcard = false, names, change, remove, onPieceDo
   const committed = useRef(values);
   useEffect(() => { setDraft(values); draftRef.current = values; gestureBase.current = values; committed.current = values; }, [values]);
   const rawEntries = Object.entries(draft);
-  const hasWildcard = wildcard || '*' in draft;
-  const specificEntries = rawEntries.filter(([id]) => id !== '*');
-  const specificTotal = specificEntries.reduce((sum, [, v]) => sum + Math.max(0, v), 0);
-  const entries: [string, number][] = hasWildcard
-    ? [['*', specificTotal === 0 ? 1 : 0], ...specificEntries]
-    : rawEntries;
-  const pctFor = (id: string, v: number) => id === '*'
-    ? (specificTotal === 0 ? 100 : 0)
-    : (specificTotal ? v / specificTotal * 100 : 0);
-  const effectiveDrop = dropIndex === null ? null : entries[0]?.[0] === '*' ? Math.max(1, dropIndex) : dropIndex;
+  const entries: [string, number][] = rawEntries;
+  const total = entries.reduce((sum, [, v]) => sum + Math.max(0, v), 0);
+  const pctFor = (_id: string, v: number) => total ? v / total * 100 : 0;
+  const effectiveDrop = dropIndex;
   const preview = (id: string, percent: number) => {
     const next = weightsAtPercent(gestureBase.current, id, percent, wildcard);
     draftRef.current = next; setDraft(next);
@@ -278,41 +283,39 @@ function WeightRows({ values, wildcard = false, names, change, remove, onPieceDo
   } };
   return <div className="aeb-canvas-weights">
     {entries.map(([id, v], i) => {
-      const pinned = id === '*';
+      const random = id === '*';
       const pct = pctFor(id, v);
       return <React.Fragment key={id}>
         {effectiveDrop === i && <div className="aeb-drop-line" />}
-        <div className={`aeb-canvas-weight ${pinned ? 'pinned' : `aeb-piece ${dragId === id ? 'dragging' : ''} ${selectedPieceId === id ? 'selected' : ''}`}`}
-          {...(pinned ? {} : {
-            'data-piece-id': id,
-            onClick: (e: React.MouseEvent) => { e.stopPropagation(); onSelectPiece?.({ kind, value: id, label: names(id), weight: v, percent: pct }); },
-            onPointerDown: (e: React.PointerEvent<HTMLElement>) => onPieceDown(id, v, pct, e),
-          })}
+        <div className={`aeb-canvas-weight aeb-piece ${random ? 'aeb-random-block' : ''} ${dragId === id ? 'dragging' : ''} ${selectedPieceId === id ? 'selected' : ''}`}
+          data-piece-id={id}
+          onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind, value: id, label: names(id), weight: v, percent: pct }); }}
+          onPointerDown={(e) => onPieceDown(id, v, pct, e)}
           onContextMenu={(e) => {
             e.preventDefault(); e.stopPropagation();
             const token: BlockToken = { kind, value: id, label: names(id), weight: v, percent: pct };
-            if (!pinned) onSelectPiece?.(token);
+            onSelectPiece?.(token);
             openMenu(e.clientX, e.clientY, [
-              ...(!pinned ? [{ label: $t('複製'), shortcut: 'Ctrl+C', action: () => onCopyPiece?.(token) }] : []),
+              { label: $t('複製'), shortcut: 'Ctrl+C', action: () => onCopyPiece?.(token) },
               { label: $t('加到所有分段'), action: () => void editZoneCells(() => editZones((list) => list.map((z) => {
                 const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
-                const row = useStore.getState().modules.find((m) => m.id === id)?.kind === 'transition' ? 'tr' : 'speed';
+                const row = kind;
                 if (blockLocked(z, row, useAeBoardEdit.getState().board?.locks)) return z;
                 return row === 'tr' ? { ...z, tr: { ...block.tr, w: { ...block.tr.w, [id]: v } } }
                   : { ...z, speed: { ...block.speed, w: { ...block.speed.w, [id]: v } } };
               })), 'all') },
-              ...(!pinned ? [{ separator: true as const }, { label: $t('刪除'), shortcut: 'Del', danger: true, action: () => remove(id) }] : []),
+              { separator: true }, { label: $t('刪除'), shortcut: 'Del', danger: true, action: () => remove(id) },
             ]);
           }}>
-          {pinned ? <GripVertical size={12} className="aeb-piece-grip placeholder" aria-hidden="true" /> : <GripVertical size={12} className="aeb-piece-grip" />}
+          <GripVertical size={12} className="aeb-piece-grip" />
           {kindIcon(kind)}
           <span title={names(id)}>{names(id)}</span>
-          <input aria-label={names(id)} type="range" min="0" max="100" step={pinned ? 100 : 1} value={pct}
+          <input aria-label={names(id)} type="range" min="0" max="100" step={1} value={pct}
             onPointerDown={() => { gestureBase.current = draftRef.current; }}
             onChange={(e) => preview(id, +e.target.value)} onPointerUp={finish} onKeyUp={finish} onBlur={finish} />
-          <CommitNumber variant="text" value={Math.round(pct)} min={0} max={100} step={pinned ? 100 : 1} decimals={0} suffix="%"
+          <CommitNumber variant="text" value={Math.round(pct)} min={0} max={100} step={1} decimals={0} suffix="%"
             onCommit={(n) => { const next = weightsAtPercent(draftRef.current, id, n, wildcard); draftRef.current = next; setDraft(next); committed.current = next; change(next); }} />
-          {pinned ? <button className="aeb-piece-del-placeholder" tabIndex={-1} aria-hidden="true">×</button> : <button title={$t('刪除')} onClick={() => remove(id)}>×</button>}
+          <button title={$t('刪除')} onClick={() => remove(id)}>×</button>
         </div>
       </React.Fragment>;
     })}
@@ -376,20 +379,35 @@ function ZoneCard({ zone, segments, index, left, width, height, getHead, startPi
     const r = e.currentTarget.getBoundingClientRect();
     if (row === 'tr') {
       const items = modules.filter((m) => m.kind === 'transition' && !(m.id in block.tr.w));
-      openMenu(r.left, r.bottom, items.length
-        ? items.map((m) => ({ label: displayName(m.name), action: () => patch('tr', { ...block.tr, w: { ...block.tr.w, ...('*' in block.tr.w ? { '*': 0 } : {}), [m.id]: 1 }, rate: Math.max(block.tr.rate, .25) }) }))
-        : [{ label: $t('已全部加入'), disabled: true, action: () => {} }]);
+      openMenu(r.left, r.bottom, [
+        ...(!('*' in block.tr.w) ? [{ label: $t('隨機'), action: () => patch('tr', { ...block.tr, w: { ...block.tr.w, '*': 1 }, rate: Math.max(block.tr.rate, .25) }) }] : []),
+        ...items.map((m) => ({ label: displayName(m.name), action: () => patch('tr', { ...block.tr, w: { ...block.tr.w, [m.id]: 1 }, rate: Math.max(block.tr.rate, .25) }) })),
+      ]);
     } else if (row === 'speed') {
-      const items = SPEED_VARIANTS.filter((v) => !(v in block.speed.w));
-      openMenu(r.left, r.bottom, items.length
-        ? items.map((v: SpeedVariant) => ({ label: $t(SPEED_NAMES[v]), action: () => patch('speed', { ...block.speed, w: { ...block.speed.w, ...('*' in block.speed.w ? { '*': 0 } : {}), [v]: 1 }, rate: Math.max(block.speed.rate, .25) }) }))
-        : [{ label: $t('已全部加入'), disabled: true, action: () => {} }]);
+      const beatItems = SPEED_VARIANTS.filter((v) => !(v in block.speed.w)).map((v: SpeedVariant) => ({
+        label: $t(SPEED_NAMES[v]),
+        action: () => patch('speed', { ...block.speed, w: { ...block.speed.w, ...('*' in block.speed.w ? { '*': 0 } : {}), [v]: 1 }, rate: Math.max(block.speed.rate, .25) }),
+      }));
+      const modItems = modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-beat' && m.id !== 'remap-none' && !beatVariantOf(m.id) && !(m.id in block.speed.w)).map((m) => ({
+        label: displayName(m.name),
+        action: () => patch('speed', { ...block.speed, w: { ...block.speed.w, ...('*' in block.speed.w ? { '*': 0 } : {}), [m.id]: 1 }, rate: Math.max(block.speed.rate, .25) }),
+      }));
+      const items = [...(!('*' in block.speed.w) ? [{ label: $t('隨機'), action: () => patch('speed', { ...block.speed, w: { ...block.speed.w, '*': 1 }, rate: Math.max(block.speed.rate, .25) }) }] : []),
+        ...beatItems, ...(beatItems.length && modItems.length ? [{ separator: true as const }] : []), ...modItems];
+      openMenu(r.left, r.bottom, items.length ? items : [{ label: $t('已全部加入'), disabled: true, action: () => {} }]);
     } else {
       const used = new Set(block.fx.map((fx) => fx.moduleId));
-      const items = modules.filter((m) => m.kind === 'effect' && !used.has(m.id));
-      openMenu(r.left, r.bottom, items.length
-        ? items.map((m) => ({ label: displayName(m.name), action: () => patch('fx', [...block.fx, { moduleId: m.id, when: 'cut' as const, chance: 1 }]) }))
-        : [{ label: $t('已全部加入'), disabled: true, action: () => {} }]);
+      const modItems = modules.filter((m) => m.kind === 'effect' && !used.has(m.id)).map((m) => ({
+        label: displayName(m.name),
+        action: () => patch('fx', [...block.fx, { moduleId: m.id, when: 'cut' as const, chance: 1 }]),
+      }));
+      const comboItems = [...usePrefs.getState().fxCombos, ...BUILTIN_COMBOS].filter((c) => !used.has(c.id)).map((c) => ({
+        label: displayName(c.name),
+        action: () => patch('fx', [...block.fx, { moduleId: c.id, when: 'cut' as const, chance: 1 }]),
+      }));
+      const items = [...(!used.has('*') ? [{ label: $t('隨機'), action: () => patch('fx', [...block.fx, { moduleId: '*', when: 'cut' as const, chance: 1 }]) }] : []),
+        ...modItems, ...(modItems.length && comboItems.length ? [{ separator: true as const }] : []), ...comboItems];
+      openMenu(r.left, r.bottom, items.length ? items : [{ label: $t('已全部加入'), disabled: true, action: () => {} }]);
     }
   };
 
@@ -423,7 +441,8 @@ function ZoneCard({ zone, segments, index, left, width, height, getHead, startPi
     </section>;
   };
 
-  const name = (id: string) => displayName(modules.find((m) => m.id === id)?.name ?? id);
+  const name = (id: string) => id === '*' ? $t('隨機') : displayName(modules.find((m) => m.id === id)?.name ?? fxCombo(id)?.name ?? id);
+  const speedLabel = (id: string) => (SPEED_NAMES[id as SpeedVariant] ? $t(SPEED_NAMES[id as SpeedVariant]) : name(id));
   const dropFor = (row: BlockKind): DropHint | null =>
     pieceDrag?.drop && pieceDrag.drop.zoneId === zone.id && pieceDrag.drop.kind === row ? pieceDrag.drop
       : externalRow === row ? { zoneId: zone.id, kind: row,
@@ -444,17 +463,17 @@ function ZoneCard({ zone, segments, index, left, width, height, getHead, startPi
     const hint = dropFor(row);
     const dragId = pieceDrag?.token.fromZone === zone.id && pieceDrag.token.kind === row ? pieceDrag.token.value : null;
     const isSelPiece = selectedPiece?.zoneId === zone.id && selectedPiece?.kind === row ? selectedPiece.value : null;
-    return <WeightRows values={block[row].w} wildcard={row === 'tr'} names={row === 'tr' ? name : (id) => $t(SPEED_NAMES[id as keyof typeof SPEED_NAMES] ?? id)}
+    return <WeightRows values={block[row].w} wildcard={row === 'tr'} names={row === 'tr' ? name : speedLabel}
       kind={row}
       selectedPieceId={isSelPiece}
       onSelectPiece={(token) => onSelectPiece?.({ ...token, zoneId: zone.id })}
       onCopyPiece={onCopyPiece}
       onDuplicatePiece={onDuplicatePiece}
       change={(w) => patch(row, { ...block[row], w })}
-      remove={(id) => { if (id === '*') return; const w = { ...block[row].w }; delete w[id as keyof typeof w]; patch(row, { ...block[row], w: withWildcardAuto(w, row === 'tr') }); }}
+      remove={(id) => { const w = { ...block[row].w }; delete w[id as keyof typeof w]; patch(row, { ...block[row], w }); }}
       dragId={dragId} dropIndex={hint && !hint.locked ? hint.index : null}
       onPieceDown={(id, value, percent, e) => startPieceDrag({ kind: row, value: id,
-        label: row === 'tr' ? name(id) : $t(SPEED_NAMES[id as keyof typeof SPEED_NAMES] ?? id), fromZone: zone.id, weight: value, percent }, e)} />;
+        label: row === 'tr' ? name(id) : speedLabel(id), fromZone: zone.id, weight: value, percent }, e)} />;
   };
 
   const split = () => {
@@ -555,7 +574,7 @@ function ZoneCard({ zone, segments, index, left, width, height, getHead, startPi
           const isDragging = pieceDrag?.token.fromZone === zone.id && pieceDrag.token.kind === 'fx' && pieceDrag.token.value === fx.moduleId;
           return <React.Fragment key={`${fx.moduleId}:${i}`}>
             {fxHint && !fxHint.locked && fxHint.index === i && <div className="aeb-drop-line" />}
-            <div className={`aeb-piece ${isDragging ? 'dragging' : ''} ${selectedPiece?.zoneId === zone.id && selectedPiece.kind === 'fx' && selectedPiece.value === fx.moduleId ? 'selected' : ''}`} data-piece-id={fx.moduleId}
+            <div className={`aeb-piece ${fx.moduleId === '*' ? 'aeb-random-block' : ''} ${isDragging ? 'dragging' : ''} ${selectedPiece?.zoneId === zone.id && selectedPiece.kind === 'fx' && selectedPiece.value === fx.moduleId ? 'selected' : ''}`} data-piece-id={fx.moduleId}
               data-ae-zone={zone.id} data-ae-row={`fx:${fx.moduleId}`}
               onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), zoneId: zone.id, fx }); }}
               onPointerDown={(e) => startPieceDrag({ kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), fromZone: zone.id, fx }, e)}
@@ -589,7 +608,126 @@ function ZoneCard({ zone, segments, index, left, width, height, getHead, startPi
   </CanvasBlock>;
 }
 
-function JointCard({ card, left, width, height, position, moveBlock, draggingNode, onHeight, startPieceDrag, pieceDrag, onResize, onStartLink, hoverPort, selectedPiece, onSelectPiece, onCopyPiece, onDuplicatePiece, isMarqueeSelected, onFocusCanvas, onSelectNode, onChange, onCopy, onDelete }: {
+const EMPTY_FIX: CutoutFix[] = [];
+const jointFrames = new Map<string, HTMLCanvasElement>();
+const jointPreviews = new Map<string, { canvas: HTMLCanvasElement; matte?: Uint8Array }>();
+function remember<K, V>(cache: Map<K, V>, key: K, value: V, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) cache.delete(cache.keys().next().value!);
+}
+
+const JointMaskPreview = React.memo(function JointMaskPreview({ media, time, fix }: { media: Media; time: number; fix?: CutoutFix[] }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [frameVer, setFrameVer] = useState(0);
+  const t = media.kind === 'image' ? 0 : time;
+  useMatte((s) => s.ver);
+  const ai = matteAt(media, t);
+  const frameKey = `${media.id}|${media.url}|${t}`;
+  const previewKey = `${frameKey}|${media.width}x${media.height}|${ai ? `${ai.idx}:${matteDataId(ai.data)}` : 'none'}|${JSON.stringify(fix ?? EMPTY_FIX)}`;
+  useEffect(() => {
+    if (!ai) void ensureMatte(media, [t]);
+  }, [media, t, !ai]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let alive = true;
+    if (jointFrames.has(frameKey)) return;
+    const save = (source: CanvasImageSource, width: number, height: number) => {
+      if (!alive || !width || !height) return;
+      const scale = Math.min(1, 320 / Math.max(width, height));
+      const snap = document.createElement('canvas');
+      snap.width = Math.max(1, Math.round(width * scale));
+      snap.height = Math.max(1, Math.round(height * scale));
+      snap.getContext('2d')?.drawImage(source, 0, 0, snap.width, snap.height);
+      remember(jointFrames, frameKey, snap, 32);
+      setFrameVer((v) => v + 1);
+    };
+    if (media.kind === 'image') {
+      const img = new Image();
+      img.onload = () => save(img, img.naturalWidth, img.naturalHeight);
+      img.src = media.url;
+      return () => { alive = false; };
+    }
+    const video = document.createElement('video');
+    const release = () => {
+      video.pause();
+      video.onloadedmetadata = null;
+      video.onseeked = null;
+      video.removeAttribute('src');
+      video.load();
+    };
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.onloadedmetadata = () => {
+      if (alive) video.currentTime = Math.max(0, Math.min(media.duration || t, t));
+    };
+    video.onseeked = () => {
+      if (!alive || !video.videoWidth || !video.videoHeight) return;
+      save(video, video.videoWidth, video.videoHeight);
+      release();
+    };
+    video.src = media.url;
+    return () => { alive = false; release(); };
+  }, [frameKey, media.kind, media.duration, t]);
+  useLayoutEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const cached = jointPreviews.get(previewKey);
+    if (cached && cached.matte === ai?.data) {
+      c.width = cached.canvas.width; c.height = cached.canvas.height;
+      c.getContext('2d')?.drawImage(cached.canvas, 0, 0);
+      return;
+    }
+    const frame = jointFrames.get(frameKey);
+    if (!frame) { c.getContext('2d')?.clearRect(0, 0, c.width, c.height); return; }
+    const w = frame.width, h = frame.height;
+    const output = document.createElement('canvas');
+    output.width = w; output.height = h;
+    const g = output.getContext('2d');
+    if (!g) return;
+    g.drawImage(frame, 0, 0);
+    if (ai) {
+      const aspect = (media.width || w) / Math.max(1, media.height || h);
+      const data = fix?.length
+        ? editedMatte({ data: ai.data, size: MATTE_SIZE }, fix, aspect, `joint:${frameKey}:${ai.idx}:${matteDataId(ai.data)}`)
+        : ai.data;
+      const S = fix?.length ? Math.round(Math.sqrt(data.length)) : MATTE_SIZE;
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = S;
+      maskCanvas.height = S;
+      const imgData = maskCanvas.getContext('2d')!.createImageData(S, S);
+      for (let i = 0; i < data.length; i++) {
+        imgData.data[i * 4] = imgData.data[i * 4 + 1] = imgData.data[i * 4 + 2] = 255;
+        imgData.data[i * 4 + 3] = data[i];
+      }
+      maskCanvas.getContext('2d')!.putImageData(imgData, 0, 0);
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(maskCanvas, 0, 0, w, h);
+      g.globalCompositeOperation = 'source-over';
+      const box = scoreMatte(data, S).bbox;
+      const bw = box[2] - box[0], bh = box[3] - box[1];
+      if (bw > 0 && bh > 0) {
+        const zoom = Math.min(4, 0.84 / Math.max(bw, bh));
+        if (zoom > 1) {
+          const centered = document.createElement('canvas');
+          centered.width = w; centered.height = h;
+          const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+          centered.getContext('2d')?.drawImage(output, (0.5 - cx * zoom) * w, (0.5 - cy * zoom) * h, zoom * w, zoom * h);
+          output.getContext('2d')?.clearRect(0, 0, w, h);
+          output.getContext('2d')?.drawImage(centered, 0, 0);
+        }
+      }
+    }
+    remember(jointPreviews, previewKey, { canvas: output, matte: ai?.data }, 64);
+    c.width = w; c.height = h;
+    c.getContext('2d')?.drawImage(output, 0, 0);
+  }, [frameVer, previewKey, frameKey, ai, fix, media.width, media.height]);
+  return <canvas ref={canvasRef} className="ae-lead-cutout" />;
+});
+
+type EditingJointMask = { cardId: string; slotIdx: number; mediaId: string; time: number; fix: CutoutFix[]; commitOnClean?: boolean };
+
+function JointCard({ card, left, width, height, position, moveBlock, draggingNode, onHeight, startPieceDrag, pieceDrag, onResize, onStartLink, hoverPort, linkIssue, selectedPiece, onSelectPiece, onCopyPiece, onDuplicatePiece, isMarqueeSelected, onFocusCanvas, onSelectNode, onEditMask, onChange, onCopy, onDelete }: {
   card: AeJointCard; left: number; width: number; height?: number; position: (id: string) => Point;
   moveBlock: MoveBlock; draggingNode: string | null; onHeight: (id: string, height: number) => void;
   startPieceDrag: (token: BlockToken, e: React.PointerEvent<HTMLElement>) => void;
@@ -597,6 +735,7 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
   onResize: StartResize;
   onStartLink?: (e: React.PointerEvent<HTMLElement>) => void;
   hoverPort?: boolean;
+  linkIssue?: { status: 'ok' | 'warn' | 'error'; reason: string | null };
   selectedPiece?: SelectedPiece | null;
   onSelectPiece?: (piece: SelectedPiece) => void;
   onCopyPiece?: (token: BlockToken) => void;
@@ -604,12 +743,16 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
   isMarqueeSelected?: boolean;
   onFocusCanvas?: () => void;
   onSelectNode?: (additive: boolean) => void;
+  onEditMask: (req: EditingJointMask) => void;
   onChange: (next: AeJointCard) => void;
   onCopy: () => void;
   onDelete: () => void;
 }) {
   const cardRef = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
+  const [maskTab, setMaskTab] = useState(0);
+  const maskDropSlot = useDrag((state) => state.drag?.target?.kind === 'aeJointMask' && state.drag.target.cardId === card.id
+    ? state.drag.target.slotIdx : -1);
   useLayoutEffect(() => {
     const el = cardRef.current;
     if (!el) return;
@@ -619,12 +762,56 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
     measure();
     return () => observer.disconnect();
   }, [card.id, onHeight]);
-  const { selection, select } = useAeBoardEdit();
+  const { view, plan, prep, selection, select } = useAeBoardEdit();
+  const storeMedia = useStore((s) => s.media);
+  const takeId = useAutoEdit((s) => s.lastTake?.id);
   const selected = isMarqueeSelected || selection?.kind === 'joint' && selection.zoneId === card.id;
   const change = (next: AeJointCard) => { if (!card.locked) onChange(next); };
   const lock = () => onChange({ ...card, locked: card.locked ? undefined : true });
   const popId = Object.entries(card.pop).find(([, v]) => (v ?? 0) > 0)?.[0];
   const speedId = Object.entries(card.speed).find(([, v]) => (v ?? 0) > 0)?.[0];
+  const maskSlots = jointSubjectSlots(card.pop, usePrefs.getState().animPresets);
+  const source = view && songSource(useStore.getState(), view.song);
+  const linkedZone = card.zoneId ? currentZones().list.find((z) => z.id === card.zoneId) : undefined;
+  const linkedBeat = linkedZone && source && view ? zoneBeat(linkedZone.t0, source.beats, view.song.b) : null;
+  const activePop = linkedBeat !== null && plan ? plan.pops.find((p) => Math.abs(p.b1 - linkedBeat) < 1e-3) : undefined;
+  const takeAnimSlots = (() => {
+    if (!takeId || !activePop || !source) return undefined;
+    const anim = takeItems(null, takeId).anims.find((a) => Math.abs(a.start - source.time(activePop.b0)) < 1e-3);
+    return anim?.slots.filter((sl) => sl.role === 'subject' && sl.cutout?.mode !== 'off');
+  })();
+  const maskAt = (slotIdx: number) => {
+    const cutout = jointCutout(card, slotIdx);
+    const plannedId = [activePop?.mediaId, ...(activePop?.extraMediaIds ?? [])][slotIdx];
+    const footage = plannedId ? prep?.media.find((m) => m.id === plannedId) ?? view?.media.find((m) => m.id === plannedId) : undefined;
+    const realId = footage && 'srcId' in footage && typeof footage.srcId === 'string' ? footage.srcId : plannedId?.split('@')[0];
+    const takeSlot = takeAnimSlots?.[slotIdx];
+    const media = storeMedia.find((m) => m.id === (cutout?.mediaId ?? realId ?? takeSlot?.mediaId));
+    const time = media?.kind === 'video' ? cutout?.time ?? takeSlot?.sourceTime ?? (footage && 'from' in footage && typeof footage.from === 'number' ? footage.from : 0) : 0;
+    return { cutout, media, time, fix: cutout ? cutout.fix ?? EMPTY_FIX : takeSlot ? slotEdit(takeSlot)?.fix ?? EMPTY_FIX : EMPTY_FIX };
+  };
+  const openAsImage = async (slotIdx: number, m: Media, t: number, fix: CutoutFix[], commitOnClean: boolean) => {
+    if (m.kind === 'image') {
+      onEditMask({ cardId: card.id, slotIdx, mediaId: m.id, time: 0, fix, commitOnClean });
+      return;
+    }
+    const img = await captureVideoFrameImage(m, t);
+    if (img) onEditMask({ cardId: card.id, slotIdx, mediaId: img.id, time: 0, fix, commitOnClean: true });
+  };
+  const pickMaskMedia = (slotIdx: number, anchor: HTMLElement) => {
+    if (card.locked) return;
+    openPicker(anchor, $t('選擇素材'), (close) => <AnimMediaPicker onPick={(id) => {
+      close();
+      const picked = useStore.getState().media.find((m) => m.id === id);
+      if (picked) void openAsImage(slotIdx, picked, 0, [], true);
+    }} />);
+  };
+  const openMaskEdit = (slotIdx: number, anchor: HTMLElement) => {
+    if (card.locked) return;
+    const { media, time, fix } = maskAt(slotIdx);
+    if (media) void openAsImage(slotIdx, media, time, fix, false);
+    else pickMaskMedia(slotIdx, anchor);
+  };
   const hintFor = (kind: 'pop' | 'speed') =>
     pieceDrag?.drop && pieceDrag.drop.joint && pieceDrag.drop.zoneId === card.id && pieceDrag.drop.kind === kind ? pieceDrag.drop : null;
   const pickMenu = (kind: 'pop' | 'speed', e: React.MouseEvent<HTMLButtonElement>) => {
@@ -632,15 +819,47 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
     if (card.locked) return;
     const r = e.currentTarget.getBoundingClientRect();
     if (kind === 'pop') {
-      openMenu(r.left, r.bottom, POP_ORDER.map((v) => ({
-        label: animName(v), checked: v === popId,
-        action: () => change({ ...card, pop: { [v]: 1 } }),
-      })));
+      const presets = usePrefs.getState().animPresets;
+      openMenu(r.left, r.bottom, [
+        ...ANIM_GROUPS.map((g) => ({
+          label: g.label(),
+          submenu: g.items.map((v) => ({
+            label: templateName(v)!, checked: v === popId,
+            action: () => change({ ...card, pop: { [v]: 1 } }),
+          })),
+        })),
+        ...(presets.length ? [{ separator: true as const }, {
+          label: $t('我的動畫'),
+          submenu: presets.map((p) => {
+            const id = `my:${p.id}`;
+            return { label: p.name, checked: id === popId, action: () => change({ ...card, pop: { [id]: 1 } }) };
+          }),
+        }] : []),
+      ]);
     } else {
-      openMenu(r.left, r.bottom, (['hitRamp', 'tapeStop', 'whooshRamp'] as const).map((v) => ({
-        label: $t(SPEED_NAMES[v]), checked: v === speedId,
-        action: () => change({ ...card, speed: { [v]: 1 } }),
-      })));
+      const otherBeat = SPEED_VARIANTS.filter((v) => v !== 'hitRamp' && v !== 'tapeStop' && v !== 'whooshRamp');
+      const otherRemaps = useStore.getState().modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id));
+      openMenu(r.left, r.bottom, [
+        ...(['hitRamp', 'tapeStop', 'whooshRamp'] as const).map((v) => ({
+          label: $t(SPEED_NAMES[v]), checked: v === speedId,
+          action: () => change({ ...card, speed: { [v]: 1 } }),
+        })),
+        { separator: true as const },
+        {
+          label: $t('跟拍'),
+          submenu: otherBeat.map((v) => ({
+            label: $t(SPEED_NAMES[v]), checked: v === speedId,
+            action: () => change({ ...card, speed: { [v]: 1 } }),
+          })),
+        },
+        ...(otherRemaps.length ? [{
+          label: $t('變速'),
+          submenu: otherRemaps.map((m) => ({
+            label: displayName(m.name), checked: m.id === speedId,
+            action: () => change({ ...card, speed: { [m.id]: 1 } }),
+          })),
+        }] : []),
+      ]);
     }
   };
   const singleSlot = (kind: 'pop' | 'speed', id: string | undefined, label: string) => {
@@ -675,12 +894,9 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
     </div>;
   };
   const rerollJoint = () => {
-    const pops = POP_ORDER.filter((v) => v !== popId);
-    const nextPop = pops[Math.floor(Math.random() * pops.length)] ?? POP_ORDER[0];
-    const speeds = ['hitRamp', 'tapeStop', 'whooshRamp'] as const;
-    const otherSpeeds = speeds.filter((v) => v !== speedId);
-    const nextSpeed = speedId ? { [otherSpeeds[Math.floor(Math.random() * otherSpeeds.length)]]: 1 } : {};
-    change({ ...card, pop: { [nextPop]: 1 }, speed: nextSpeed, seed: Math.random() * 0x100000000 >>> 0 });
+    const pops = [...ALL_ANIM_TEMPLATES, ...usePrefs.getState().animPresets.map((p) => `my:${p.id}`)];
+    const speeds = [...SPEED_VARIANTS, ...useStore.getState().modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id)).map((m) => m.id)];
+    change(rerollJointCard(card, pops, speeds));
   };
   const shift = position(`joint:${card.id}`);
   const title = card.name || $t('段落進場');
@@ -698,8 +914,8 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
         { label: $t('刪除'), shortcut: 'Del', danger: true, action: onDelete },
       ]);
     }}
-    ports={onStartLink && <button type="button" className={`aeb-link-port bottom aeb-joint-port ${hoverPort ? 'active' : ''}`} title={$t('拖曳連線到軌道以啟用')} onPointerDown={onStartLink} />}
-    resize={<ResizeHandles onStart={(dir, e) => onResize(`joint:${card.id}`, dir, width, e, 640, 180)} />}>
+    ports={onStartLink && <button type="button" className={`aeb-link-port bottom aeb-joint-port ${hoverPort ? 'active' : ''} ${linkIssue && linkIssue.status !== 'ok' ? `is-${linkIssue.status}` : ''}`} title={linkIssue?.reason ?? $t('拖曳連線到軌道以啟用')} onPointerDown={onStartLink} />}
+    resize={<ResizeHandles onStart={(dir, e) => onResize(`joint:${card.id}`, dir, width, e, 640, 220)} />}>
     <header className="aeb-canvas-card-title" title={$t('拖曳移動')} onPointerDown={(e) => { moveBlock(`joint:${card.id}`, e); onFocusCanvas?.(); }}>
       <GripVertical size={13} /><Zap size={13} className="aeb-kind-icon" />
       {renaming ? <input className="text-input aeb-footage-rename" autoFocus defaultValue={title}
@@ -714,12 +930,52 @@ function JointCard({ card, left, width, height, position, moveBlock, draggingNod
     <div className="aeb-card-fields aeb-joint-body">
       <section className="aeb-canvas-field" data-ae-row="pop">
         <header>{kindIcon('pop', 12)}<strong>{$t('跳出動畫')}</strong><span className="spacer" /><button title={$t('選擇')} disabled={!!card.locked} onClick={(e) => pickMenu('pop', e)}><Plus size={13} /></button></header>
-        {singleSlot('pop', popId, popId ? animName(popId as Parameters<typeof animName>[0]) : '')}
+        {singleSlot('pop', popId, popId ? animDisplayName(popId) : '')}
       </section>
       <section className="aeb-canvas-field" data-ae-row="speed">
         <header>{kindIcon('speed', 12)}<strong>{$t('進場變速')}</strong><span className="spacer" /><button title={$t('選擇')} disabled={!!card.locked} onClick={(e) => pickMenu('speed', e)}><Plus size={13} /></button></header>
-        {singleSlot('speed', speedId, speedId ? $t(SPEED_NAMES[speedId as keyof typeof SPEED_NAMES] ?? speedId) : '')}
+        {singleSlot('speed', speedId, speedId ? (SPEED_NAMES[speedId as SpeedVariant] ? $t(SPEED_NAMES[speedId as SpeedVariant]) : displayName(useStore.getState().modules.find((m) => m.id === speedId)?.name ?? speedId)) : '')}
       </section>
+      {!!maskSlots.length && (() => {
+        const activeIdx = Math.min(maskTab, maskSlots.length - 1);
+        const { cutout, media, time, fix } = maskAt(activeIdx);
+        return <section className="ae-lead-wrap ae-joint-masks" aria-label={$t('遮罩')}>
+          <div className="ae-joint-masks-head"><ImagePlus size={13} /><strong>{$t('遮罩')}</strong><span className="spacer" /><span className="ae-joint-mask-count">{maskSlots.length}</span></div>
+          {maskSlots.length > 1 && (
+            <div className="ae-mask-tabs" role="tablist" onPointerDown={(e) => e.stopPropagation()}>
+              {maskSlots.map((slot, idx) => (
+                <button key={slot.key || idx} type="button" role="tab" aria-selected={idx === activeIdx}
+                  className={`ae-mask-tab ${idx === activeIdx ? 'on' : ''}`}
+                  onClick={(e) => { e.stopPropagation(); setMaskTab(idx); }}>
+                  <span>{$t('遮罩')} {idx + 1}</span>{jointCutout(card, idx) && <small className="ae-mask-edited">{$t('自訂')}</small>}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={`ae-lead-card lib-thumb ${maskDropSlot === activeIdx ? 'drop-here' : ''}`} role="button" tabIndex={0}
+            data-ae-joint-mask={card.id} data-ae-mask-slot={activeIdx} data-ae-mask-locked={card.locked ? '1' : '0'}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); openMaskEdit(activeIdx, e.currentTarget); }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (card.locked) return;
+              const anchor = e.currentTarget;
+              openMenu(e.clientX, e.clientY, [
+                ...(media ? [{ label: $t('修正遮罩'), action: () => openMaskEdit(activeIdx, anchor) }] : []),
+                { label: $t('選擇素材'), action: () => pickMaskMedia(activeIdx, anchor) },
+                ...(cutout ? [{ separator: true as const }, { label: $t('清除'), danger: true, action: () => change(setJointCutout(card, activeIdx, null)) }] : []),
+              ]);
+            }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMaskEdit(activeIdx, e.currentTarget); } }}>
+            {media ? <>
+              <JointMaskPreview media={media} time={time} fix={fix} />
+              {cutout && <button type="button" className="ec-icon ae-lead-clear" title={$t('清除')} disabled={!!card.locked}
+                onClick={(e) => { e.stopPropagation(); change(setJointCutout(card, activeIdx, null)); }}><X size={15} /></button>}
+            </> : <span><ImagePlus size={26} />{maskSlots.length > 1 ? `${$t('遮罩')} ${activeIdx + 1}` : $t('遮罩')}</span>}
+          </div>
+        </section>;
+      })()}
     </div>
   </CanvasBlock>;
 }
@@ -801,6 +1057,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const [selectedPiece, setSelectedPiece] = useState<SelectedPiece | null>(null);
   const focusCanvas = useCallback(() => viewport.current?.focus({ preventScroll: true }), []);
   const [pieceDrag, setPieceDrag] = useState<PieceDrag | null>(null);
+  const [editingMask, setEditingMask] = useState<EditingJointMask | null>(null);
+  const [hoveredJointLink, setHoveredJointLink] = useState<{ cardId: string; x: number; y: number; reason: string; status: 'warn' | 'error' } | null>(null);
   const [panning, setPanning] = useState(false);
   const didPan = useRef(false);
   const [jointHeights, setJointHeights] = useState<Record<string, number>>({});
@@ -961,7 +1219,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const footageHeight = footageSize?.h ?? 420;
   const footageShift = position('footage');
   const footageLeft = (emptyMessage ? 0 : -380) + footageShift.x;
-  const footageTop = (emptyMessage ? 260 : 260) + footageShift.y;
+  const footageTop = 400 + footageShift.y;
 
   const stMediaSets = useAutoEdit((s) => s.mediaSets);
   const stDefaultSetId = useAutoEdit((s) => s.defaultMediaSetId);
@@ -983,7 +1241,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     const sz = sizes[`${scope}:${key}`];
     const w = sz?.w ?? 340, h = sz?.h ?? 420;
     const shift = position(key);
-    return { key, left: (emptyMessage ? 0 : -380) + shift.x, top: 260 + idx * 440 + shift.y, width: w, height: h };
+    return { key, left: (emptyMessage ? 0 : -380) + shift.x, top: 400 + idx * 440 + shift.y, width: w, height: h };
   };
   const defaultMediaIdx = Math.max(0, mediaSets.findIndex((s) => s.id === defaultMediaSetId));
   const defaultMediaBox = mediaBox(defaultMediaSetId, defaultMediaIdx);
@@ -991,6 +1249,9 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const selectedNodesRef = useRef(selectedNodes);
   selectedNodesRef.current = selectedNodes;
   const stPopVariants = useAutoEdit((s) => s.popVariants);
+  const stPopOn = useAutoEdit((s) => s.popOn);
+  const stPopsPer32 = useAutoEdit((s) => s.popsPer32);
+  const stSpeedOn = useAutoEdit((s) => s.speedOn);
   const jointCards: AeJointCard[] = view?.song.jointCards ?? (
     view ? segmentZones.slice(1).map((z) => {
       const j = view.song.joints?.[z.id] ?? defaultJoint(stPopVariants);
@@ -1007,12 +1268,30 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       return { id: `j_${z.id}`, zoneId: j.on ? z.id : undefined, locked: j.locked, pop: j.pop, speed: j.speed, seed: j.seed } satisfies AeJointCard;
     });
   };
-  const commitJointCards = (next: AeJointCard[], rerender = true) => {
+  const commitJointCards = (next: AeJointCard[], rerender = true, jointMask?: { cardId: string; slotIdx: number }) => {
     const s = aeSong(useStore.getState(), useAutoEdit.getState());
     if (!s) return;
-    if (rerender) void editZoneCells(() => useAutoEdit.getState().set({ song: { ...s, jointCards: next } }), 'joints');
+    if (rerender) void editZoneCells(() => useAutoEdit.getState().set({ song: { ...s, jointCards: next } }), 'joints', undefined, jointMask);
     else useAutoEdit.getState().set({ song: { ...s, jointCards: next } });
   };
+  useEffect(() => {
+    let active = true;
+    const onMaskDrop = (event: Event) => {
+      const { cardId, slotIdx, mediaId } = (event as CustomEvent<{ cardId: string; slotIdx: number; mediaId: string }>).detail;
+      const card = getJointCards().find((item) => item.id === cardId);
+      const media = useStore.getState().media.find((item) => item.id === mediaId);
+      if (!card || card.locked || !media || media.kind === 'audio' ||
+        !Number.isInteger(slotIdx) || slotIdx < 0 || slotIdx >= jointSubjectSlots(card.pop, usePrefs.getState().animPresets).length) return;
+      void (async () => {
+        const image = media.kind === 'video' ? await captureVideoFrameImage(media, 0) : media;
+        const current = getJointCards().find((item) => item.id === cardId);
+        if (active && image && current && !current.locked)
+          setEditingMask({ cardId, slotIdx, mediaId: image.id, time: 0, fix: [], commitOnClean: true });
+      })();
+    };
+    window.addEventListener('aeb-joint-mask-drop', onMaskDrop);
+    return () => { active = false; window.removeEventListener('aeb-joint-mask-drop', onMaskDrop); };
+  });
   const jointBaseLeft = (card: AeJointCard) => {
     const zId = card.zoneId ?? (card.id.startsWith('j_') ? card.id.slice(2) : undefined);
     const z = zId ? segmentZones.find((d, i) => i > 0 && d.id === zId) : undefined;
@@ -1250,7 +1529,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       const zoom = Math.min(1, Math.max(.5, Math.min((el.clientWidth - 48) / footageWidth, (el.clientHeight - 48) / totalH)));
       next = { zoom, x: Math.max(24, (el.clientWidth - footageWidth * zoom) / 2), y: 24 };
     } else {
-      const minX = -380, totalW = canvasWidth - minX, height = 1250;
+      const minX = -380, totalW = canvasWidth - minX, height = ZONE_TOP + 530;
       const zoom = Math.min(1, Math.max(.05, Math.min((el.clientWidth - 48) / totalW, (el.clientHeight - 48) / height)));
       next = { zoom, x: Math.max(24, (el.clientWidth - totalW * zoom) / 2) - minX * zoom, y: 24 };
     }
@@ -1324,32 +1603,35 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const timeX = (time: number) => trackX + 21 + editFraction(time) * (trackWidth - 42);
   const addBlock = (kind: BlockKind, value: string, label: string, x: number, y: number) =>
     setLoose((list) => [...list, { id: uid(), kind, value, label, x, y, width: 320, percent: 25, weight: 1 }]);
+  const externalDropRef = useRef<(event: Event) => void>(() => {});
+  externalDropRef.current = (event: Event) => {
+    const { payload, point } = (event as CustomEvent<{ payload: DragPayload; point: { x: number; y: number; grabX?: number; grabY?: number; label?: string } }>).detail;
+    const box = viewport.current?.getBoundingClientRect();
+    if (!box) return;
+    const cam = cameraRef.current;
+    const x = (point.x - box.left - cam.x) / cam.zoom - (point.grabX ?? 160);
+    const y = (point.y - box.top - cam.y) / cam.zoom - (point.grabY ?? 12);
+    if (payload.kind === 'anim') {
+      if (isAutoAnim(payload.id))
+        addBlock('pop', payload.id, point.label ?? animDisplayName(payload.id), x, y);
+    } else if (payload.kind === 'module') {
+      const module = useStore.getState().modules.find((item) => item.id === payload.id);
+      if (payload.moduleKind === 'remap') {
+        if (payload.id === 'remap-none' || payload.id === 'remap-beat') return;
+        const variant = beatVariantOf(payload.id);
+        addBlock('speed', variant ?? payload.id, variant ? $t(SPEED_NAMES[variant]) : (point.label ?? displayName(module?.name ?? payload.id)), x, y);
+      } else addBlock(payload.moduleKind === 'transition' ? 'tr' : 'fx', payload.id,
+        point.label ?? displayName(module?.name ?? fxCombo(payload.id)?.name ?? payload.id), x, y);
+    }
+  };
   useEffect(() => {
-    const drop = (event: Event) => {
-      const { payload, point } = (event as CustomEvent<{ payload: DragPayload; point: { x: number; y: number; grabX?: number; grabY?: number; label?: string } }>).detail;
-      const box = viewport.current?.getBoundingClientRect();
-      if (!box) return;
-      const cam = cameraRef.current;
-      const x = (point.x - box.left - cam.x) / cam.zoom - (point.grabX ?? 160);
-      const y = (point.y - box.top - cam.y) / cam.zoom - (point.grabY ?? 12);
-      if (payload.kind === 'anim') {
-        if (POP_ORDER.includes(payload.id as typeof POP_ORDER[number]))
-          addBlock('pop', payload.id, animName(payload.id as typeof POP_ORDER[number]), x, y);
-      } else if (payload.kind === 'module') {
-        const module = useStore.getState().modules.find((item) => item.id === payload.id);
-        if (payload.moduleKind === 'remap') {
-          const variant = beatVariantOf(payload.id);
-          if (variant) addBlock('speed', variant, $t(SPEED_NAMES[variant]), x, y);
-        } else addBlock(payload.moduleKind === 'transition' ? 'tr' : 'fx', payload.id,
-          point.label ?? displayName(module?.name ?? payload.id), x, y);
-      }
-    };
+    const drop = (event: Event) => externalDropRef.current(event);
     window.addEventListener('aeb-external-block-drop', drop);
     return () => window.removeEventListener('aeb-external-block-drop', drop);
-  });
+  }, []);
 
-  const insertBlock = (item: BlockToken, zoneId: string, insertIndex?: number, isJoint?: boolean) => {
-    const row = item.kind;
+  const insertBlock = (item: BlockToken, zoneId: string, insertIndex?: number, isJoint?: boolean, targetKind?: BlockKind) => {
+    const row = targetKind ?? item.kind;
     if (isJoint) {
       if (row !== 'pop' && row !== 'speed') return;
       const list = getJointCards();
@@ -1381,7 +1663,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           ? Object.entries(curTarget.pop).find(([, v]) => (v ?? 0) > 0)?.[0]
           : Object.entries(curTarget.speed).find(([, v]) => (v ?? 0) > 0)?.[0];
         if (oldId && oldId !== item.value) {
-          const oldLabel = row === 'pop' ? animName(oldId as Parameters<typeof animName>[0]) : $t(SPEED_NAMES[oldId as keyof typeof SPEED_NAMES] ?? oldId);
+          const oldLabel = row === 'pop' ? animDisplayName(oldId)
+            : SPEED_NAMES[oldId as SpeedVariant] ? $t(SPEED_NAMES[oldId as SpeedVariant]) : displayName(useStore.getState().modules.find((m) => m.id === oldId)?.name ?? oldId);
           const box = jointBox(curTarget);
           addBlock(row, oldId, oldLabel, box.left + box.width + 16, box.top + (row === 'pop' ? 46 : 112));
         }
@@ -1408,9 +1691,9 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
 
     if (row === 'pop') return;
     const from = zones.find((z) => z.id === item.fromZone);
-    if (blockLocked(target, row, board?.locks) || from && blockLocked(from, row, board?.locks)) return;
+    if (blockLocked(target, row, board?.locks) || from && blockLocked(from, item.kind === 'pop' ? 'joints' : item.kind, board?.locks)) return;
 
-    if (item.fromZone === zoneId) {
+    if (item.fromZone === zoneId && item.kind === row) {
       const block = filledZone(target, zoneTemplate(useAutoEdit.getState()));
       if (row === 'fx') {
         const oldIdx = block.fx.findIndex((fx) => fx.moduleId === item.value);
@@ -1422,7 +1705,6 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         nextFx.splice(toIdx, 0, moved);
         void editZoneCells(() => editZones((list) => list.map((z) => z.id === zoneId ? { ...z, fx: nextFx } : z)), row);
       } else {
-        if (item.value === '*') return;
         const raw = Object.entries(block[row].w);
         const entries: [string, number][] = raw[0]?.[0] === '*' || !('*' in block[row].w) ? raw : [['*', block[row].w['*']], ...raw.filter(([k]) => k !== '*')];
         const oldIdx = entries.findIndex(([k]) => k === item.value);
@@ -1448,17 +1730,22 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       }
       editZones((list) => list.map((z) => {
         const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
-        if (z.id === item.fromZone) {
-          if (row === 'fx') return { ...z, fx: block.fx.filter((fx) => fx.moduleId !== item.value) };
-          const w: Record<string, number> = { ...block[row].w }; delete w[item.value];
-          return { ...z, [row]: { ...block[row], w: withWildcardAuto(w, row === 'tr') } };
+        if (z.id === item.fromZone && z.id !== zoneId) {
+          if (item.kind === 'fx') return { ...z, fx: block.fx.filter((fx) => fx.moduleId !== item.value) };
+          if (item.kind === 'pop') return z;
+          const w: Record<string, number> = { ...block[item.kind].w }; delete w[item.value];
+          return { ...z, [item.kind]: { ...block[item.kind], w } };
         }
         if (z.id !== zoneId) return z;
+        const sourceRemoved: AeZone = z.id === item.fromZone && item.kind !== row
+          ? item.kind === 'fx' ? { ...z, fx: block.fx.filter((fx) => fx.moduleId !== item.value) }
+            : item.kind === 'pop' ? z : { ...z, [item.kind]: { ...block[item.kind], w: Object.fromEntries(Object.entries(block[item.kind].w).filter(([id]) => id !== item.value)) } }
+          : z;
         if (row === 'fx') {
           const filtered = block.fx.filter((fx) => fx.moduleId !== item.value);
           const idx = insertIndex === undefined ? filtered.length : Math.max(0, Math.min(filtered.length, insertIndex));
           filtered.splice(idx, 0, item.fx ?? { moduleId: item.value, when: 'cut' as const, chance: 1 });
-          return { ...z, fx: filtered };
+          return { ...sourceRemoved, fx: filtered };
         }
         const nextW = item.percent === undefined
           ? withWildcardAuto({ ...block[row].w, [item.value]: item.weight ?? 1 }, row === 'tr')
@@ -1468,7 +1755,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         const minIdx = without[0]?.[0] === '*' ? 1 : 0;
         const idx = insertIndex === undefined ? without.length : Math.max(minIdx, Math.min(without.length, insertIndex));
         without.splice(idx, 0, [item.value, nextW[item.value]]);
-        return { ...z, [row]: { ...block[row], w: Object.fromEntries(without), rate: Math.max(block[row].rate, .25) } };
+        return { ...sourceRemoved, [row]: { ...block[row], w: Object.fromEntries(without), rate: Math.max(block[row].rate, .25) } };
       }));
       if (item.detachedId) setLoose((list) => list.filter((b) => b.id !== item.detachedId));
     }, row);
@@ -1517,7 +1804,6 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
 
 
   const startPieceDrag = (token: BlockToken, e: React.PointerEvent<HTMLElement>) => {
-    if (token.value === '*') return;
     if (e.button !== 0 || (e.target as HTMLElement).closest('button, input, select, textarea, .dragnum')) return;
     if (token.fromZone && token.kind !== 'pop') {
       const from = zones.find((z) => z.id === token.fromZone);
@@ -1536,28 +1822,33 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     let active = false;
     let lifted: ReturnType<typeof liftDraggedCard> = null;
     let lastDrop: DropHint | null = null;
-    type CachedSlot = { zoneId: string; locked: boolean; joint: boolean; rect: DOMRect; midpoints: number[] };
+    type CachedSlot = { zoneId: string; kind: BlockKind; locked: boolean; joint: boolean; rect: DOMRect; midpoints: number[] };
     let cachedSlots: CachedSlot[] = [];
     const buildCache = () => {
       cachedSlots = [];
-      for (const slot of document.querySelectorAll<HTMLElement>(`.aeb-block-slot[data-slot-kind="${token.kind}"]`)) {
+      const selector = token.value === '*'
+        ? '.aeb-block-slot[data-slot-kind="tr"], .aeb-block-slot[data-slot-kind="speed"], .aeb-block-slot[data-slot-kind="fx"]'
+        : `.aeb-block-slot[data-slot-kind="${token.kind}"]`;
+      for (const slot of document.querySelectorAll<HTMLElement>(selector)) {
         const zoneId = slot.dataset.aeZone;
         if (!zoneId) continue;
+        const kind = slot.dataset.slotKind as BlockKind;
         const isJoint = slot.dataset.aeJoint === '1';
+        if (token.value === '*' && isJoint) continue;
         if (isJoint) {
           const card = jointCards.find((c) => c.id === zoneId);
           const lz = card?.zoneId ? zones.find((z) => z.id === card.zoneId) : undefined;
           const locked = !card || !!card.locked || (!!lz && blockLocked(lz, 'joints', board?.locks));
-          cachedSlots.push({ zoneId, locked, joint: true, rect: slot.getBoundingClientRect(), midpoints: [] });
+          cachedSlots.push({ zoneId, kind, locked, joint: true, rect: slot.getBoundingClientRect(), midpoints: [] });
           continue;
         }
         const target = zones.find((z) => z.id === zoneId);
-        const locked = token.kind === 'pop' || !target || blockLocked(target, token.kind, board?.locks);
+        const locked = token.kind === 'pop' || !target || blockLocked(target, kind === 'pop' ? 'joints' : kind, board?.locks);
         const midpoints = isJoint ? [] : Array.from(slot.querySelectorAll<HTMLElement>('.aeb-piece[data-piece-id]')).map((el) => {
           const pr = el.getBoundingClientRect();
           return pr.top + pr.height / 2;
         });
-        cachedSlots.push({ zoneId, locked, joint: isJoint, rect: slot.getBoundingClientRect(), midpoints });
+        cachedSlots.push({ zoneId, kind, locked, joint: isJoint, rect: slot.getBoundingClientRect(), midpoints });
       }
     };
     const hitCached = (cx: number, cy: number): DropHint | null => {
@@ -1565,12 +1856,12 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         if (cx < s.rect.left - 8 || cx > s.rect.right + 8 || cy < s.rect.top - 8 || cy > s.rect.bottom + 8) continue;
         let index = 0;
         for (const mid of s.midpoints) if (cy > mid) index++;
-        return { zoneId: s.zoneId, kind: token.kind, index, locked: s.locked, joint: s.joint };
+        return { zoneId: s.zoneId, kind: s.kind, index, locked: s.locked, joint: s.joint };
       }
       return null;
     };
     const sameDrop = (a: DropHint | null, b: DropHint | null) =>
-      a === b || (!!a && !!b && a.zoneId === b.zoneId && a.index === b.index && a.locked === b.locked && a.joint === b.joint);
+      a === b || (!!a && !!b && a.zoneId === b.zoneId && a.kind === b.kind && a.index === b.index && a.locked === b.locked && a.joint === b.joint);
 
     const move = (ev: PointerEvent) => {
       if (!active) {
@@ -1596,18 +1887,22 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
       if (!active) return;
-      lifted?.restore();
-      setPieceDrag(null);
-      if (ev.type === 'pointercancel') return;
-      if (lastDrop && !lastDrop.locked) {
-        insertBlock(token, lastDrop.zoneId, lastDrop.index, lastDrop.joint);
-      } else if (!lastDrop && viewport.current) {
-        const vr = viewport.current.getBoundingClientRect();
-        if (ev.clientX >= vr.left && ev.clientX <= vr.right && ev.clientY >= vr.top && ev.clientY <= vr.bottom) {
-          const cam = cameraRef.current;
-          detachBlock(token, (ev.clientX - vr.left - grabX - cam.x) / cam.zoom, (ev.clientY - vr.top - grabY - cam.y) / cam.zoom);
-        }
-      }
+      // Commit the source and destination in one render while the drag copy still covers the piece.
+      try {
+        flushSync(() => {
+          setPieceDrag(null);
+          if (ev.type === 'pointercancel') return;
+          if (lastDrop && !lastDrop.locked) {
+            insertBlock(token, lastDrop.zoneId, lastDrop.index, lastDrop.joint, lastDrop.kind);
+          } else if (!lastDrop && viewport.current) {
+            const vr = viewport.current.getBoundingClientRect();
+            if (ev.clientX >= vr.left && ev.clientX <= vr.right && ev.clientY >= vr.top && ev.clientY <= vr.bottom) {
+              const cam = cameraRef.current;
+              detachBlock(token, (ev.clientX - vr.left - grabX - cam.x) / cam.zoom, (ev.clientY - vr.top - grabY - cam.y) / cam.zoom);
+            }
+          }
+        });
+      } finally { lifted?.restore(); }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', end);
@@ -1840,7 +2135,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         const srcIdx = ms.id === 'default' ? 0 : mediaSets.findIndex((s) => s.id === ms.id);
         const srcBox = mediaBox(ms.id, Math.max(0, srcIdx));
         const targetIdx = mediaSets.length + i;
-        const baseTop = 260 + targetIdx * 440;
+        const baseTop = 400 + targetIdx * 440;
         const targetLeft = atX ?? srcBox.left + 36;
         const targetTop = atY ?? srcBox.top + 36;
         nextPos[`${scope}:footage:${id}`] = { x: targetLeft - (emptyMessage ? 0 : -380), y: targetTop - baseTop };
@@ -2087,7 +2382,9 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         const cam = cameraRef.current;
         const sx = e.clientX, sy = e.clientY;
         const x = (sx - r.left - cam.x) / cam.zoom, y = (sy - r.top - cam.y) / cam.zoom;
-        const modName = (id: string) => displayName(useStore.getState().modules.find((m) => m.id === id)?.name ?? id);
+        const modName = (id: string) => displayName(useStore.getState().modules.find((m) => m.id === id)?.name ?? fxCombo(id)?.name ?? id);
+        const otherRemaps = useStore.getState().modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-beat' && m.id !== 'remap-none' && !beatVariantOf(m.id));
+        const animPresets = usePrefs.getState().animPresets;
         openMenu(sx, sy, [
           { label: $t('新增素材集合'), action: () => addMediaSet(x, y) },
           { label: $t('新增段落進場'), disabled: !view, action: () => addJointCard(x, y) },
@@ -2097,7 +2394,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             <ModuleLibrary kind="transition" onPick={(id) => { addBlock('tr', id, modName(id), x, y); close(); }} />
           ), { x: sx, y: sy }) },
           { label: $t('特效'), action: () => openPicker(null, $t('特效'), (close) => (
-            <ModuleLibrary kind="effect" onPick={(id) => { addBlock('fx', id, modName(id), x, y); close(); }} />
+            <ModuleLibrary kind="effect" allowCombos onPick={(id) => { addBlock('fx', id, modName(id), x, y); close(); }} />
           ), { x: sx, y: sy }) },
           { label: $t('變速'), action: () => openPicker(null, $t('變速'), (close) => (
             <div className="aeb-picker-list">
@@ -2108,18 +2405,24 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
                   {kindIcon('speed', 13)}<span>{$t(SPEED_NAMES[v])}</span>
                 </button>
               ))}
+              {otherRemaps.map((m) => {
+                const label = displayName(m.name);
+                return <button key={m.id} type="button" onPointerDown={(e) => startLibraryDrag(e,
+                  { kind: 'module', id: m.id, moduleKind: 'remap' }, label)}
+                  onClick={() => { addBlock('speed', m.id, label, x, y); close(); }}>
+                  {kindIcon('speed', 13)}<span>{label}</span>
+                </button>;
+              })}
             </div>
           ), { w: 220, x: sx, y: sy }) },
-          { label: $t('跳出動畫'), action: () => openPicker(null, $t('跳出動畫'), (close) => (
-            <div className="aeb-picker-list">
-              {POP_ORDER.map((v) => (
-                <button key={v} type="button" onPointerDown={(e) => startLibraryDrag(e, { kind: 'anim', id: v }, animName(v))}
-                  onClick={() => { addBlock('pop', v, animName(v), x, y); close(); }}>
-                  {kindIcon('pop', 13)}<span>{animName(v)}</span>
-                </button>
-              ))}
-            </div>
-          ), { w: 220, x: sx, y: sy }) },
+          { label: $t('跳出動畫'), submenu: [
+            ...ANIM_GROUPS.map((g) => ({ label: g.label(), submenu: g.items.map((v) => ({
+              label: templateName(v)!, action: () => addBlock('pop', v, templateName(v)!, x, y),
+            })) })),
+            ...(animPresets.length ? [{ label: $t('我的動畫'), submenu: animPresets.map((p) => ({
+              label: p.name, action: () => addBlock('pop', `my:${p.id}`, p.name, x, y),
+            })) }] : []),
+          ] },
           { separator: true },
           { label: $t('重抽自動的'), disabled: !board || useAutoEditRun.getState().running, action: () => board && void editBoard(board, { cuts: true, shots: true, tr: true, fx: true }) },
           { label: $t('全部重抽'), disabled: !board || useAutoEditRun.getState().running, action: () => board && void editBoard(board, { all: true }) },
@@ -2190,10 +2493,31 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           {jointCards.map((card) => {
             const zIdx = card.zoneId ? segmentZones.findIndex((d, i) => i > 0 && d.id === card.zoneId) : -1;
             if (zIdx < 1) return null;
-            return <path key={`jl:${card.id}`} className="aeb-joint-link aeb-link-interactive" data-link-joint={card.id}
-              onClick={(e) => { e.stopPropagation(); setJointLink(card.id, undefined); }}
-              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, [{ label: $t('移除連線'), action: () => setJointLink(card.id, undefined) }]); }}
-              d={drawnLinks.joints[card.id]} />;
+            const z = segmentZones[zIdx];
+            const b0 = source && view ? zoneBeat(z.t0, source.beats, view.song.b) : 0;
+            const b1 = source && view ? zoneBeat(z.t1, source.beats, view.song.b) : 0;
+            const root = z.groupId ? segmentZones.find((candidate) => candidate.id === z.groupId) ?? z : z;
+            const statusInfo = jointLinkStatus({
+              card, beat: b0,
+              zoneSkipped: !!z.unlinked || !!root.unlinked || b1 - b0 < 0.25,
+              plan, popOn: stPopOn, popsPer32: stPopsPer32, popVariants: stPopVariants, speedOn: stSpeedOn,
+            });
+            const updateHover = (e: React.PointerEvent<SVGPathElement>) => {
+              if (statusInfo.status === 'ok' || !statusInfo.reason || !viewport.current) { setHoveredJointLink(null); return; }
+              const vr = viewport.current.getBoundingClientRect();
+              setHoveredJointLink({ cardId: card.id, x: e.clientX - vr.left, y: e.clientY - vr.top, reason: statusInfo.reason, status: statusInfo.status });
+            };
+            return <path key={`jl:${card.id}`}
+              className={`aeb-joint-link aeb-link-interactive ${statusInfo.status !== 'ok' ? `is-${statusInfo.status}` : ''}`}
+              data-link-joint={card.id}
+              onPointerEnter={updateHover}
+              onPointerMove={updateHover}
+              onPointerLeave={() => setHoveredJointLink((cur) => cur?.cardId === card.id ? null : cur)}
+              onClick={(e) => { e.stopPropagation(); setHoveredJointLink(null); setJointLink(card.id, undefined); }}
+              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setHoveredJointLink(null); openMenu(e.clientX, e.clientY, [{ label: $t('移除連線'), action: () => setJointLink(card.id, undefined) }]); }}
+              d={drawnLinks.joints[card.id]}>
+              {statusInfo.reason && <title>{statusInfo.reason}</title>}
+            </path>;
           })}
           {mediaLink && <path className="aeb-link-draft" d={mediaLink.kind === 'joint' || mediaLink.kind === 'zone' ? bezierV(mediaLink.x0, mediaLink.y0, mediaLink.x1, mediaLink.y1, mediaLink.dir) : bezierH(mediaLink.x0, mediaLink.y0, mediaLink.x1, mediaLink.y1, mediaLink.dir)} />}
         </svg>
@@ -2278,10 +2602,21 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         </CanvasBlock>}
         {jointCards.map((card) => {
           const box = jointBox(card);
+          const zIdx = card.zoneId ? segmentZones.findIndex((d, i) => i > 0 && d.id === card.zoneId) : -1;
+          const z = zIdx > 0 ? segmentZones[zIdx] : undefined;
+          const b0 = z && source && view ? zoneBeat(z.t0, source.beats, view.song.b) : 0;
+          const b1 = z && source && view ? zoneBeat(z.t1, source.beats, view.song.b) : 0;
+          const root = z?.groupId ? segmentZones.find((candidate) => candidate.id === z.groupId) ?? z : z;
+          const linkIssue = z ? jointLinkStatus({
+            card, beat: b0,
+            zoneSkipped: !!z.unlinked || !!root?.unlinked || b1 - b0 < 0.25,
+            plan, popOn: stPopOn, popsPer32: stPopsPer32, popVariants: stPopVariants, speedOn: stSpeedOn,
+          }) : undefined;
           return <JointCard key={card.id} card={card} left={box.baseLeft} width={box.width} height={sizes[`${scope}:joint:${card.id}`]?.h}
             position={position} moveBlock={moveBlock} draggingNode={draggingNode} onHeight={onJointHeight}
+            linkIssue={linkIssue}
             onChange={(next) => {
-              const contentChanged = next.pop !== card.pop || next.speed !== card.speed || next.seed !== card.seed;
+              const contentChanged = next.pop !== card.pop || next.speed !== card.speed || next.seed !== card.seed || next.cutout !== card.cutout || next.cutouts !== card.cutouts;
               commitJointCards(getJointCards().map((c) => c.id === card.id ? next : c), !!card.zoneId && contentChanged);
             }}
             startPieceDrag={startPieceDrag} pieceDrag={pieceDrag} onResize={resizeNode}
@@ -2290,6 +2625,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             isMarqueeSelected={selectedNodes.includes(`joint:${card.id}`)} onFocusCanvas={focusCanvas}
             onSelectNode={(add) => selectNode(`joint:${card.id}`, add)}
             hoverPort={mediaLink?.kind === 'joint' && mediaLink.hoverJointId === card.id}
+            onEditMask={setEditingMask}
             onCopy={() => copySelected(undefined, card.id)}
             onDelete={() => removeJointCard(card.id)}
             onStartLink={(e) => startPortLink('joint', card.id, jointCenterX(card), jointBottomY(card), e, () => {
@@ -2315,7 +2651,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         </>}
         {loose.map((b) => <div key={b.id}
           data-loose-id={b.id}
-          className={`aeb-loose-block aeb-piece ${b.kind} ${selectedLoose === b.id || selectedNodes.includes(`loose:${b.id}`) ? 'selected' : ''} ${pieceDrag?.token.detachedId === b.id ? 'dragging' : ''}`}
+          className={`aeb-loose-block aeb-piece ${b.kind} ${b.value === '*' ? 'aeb-random-block' : ''} ${selectedLoose === b.id || selectedNodes.includes(`loose:${b.id}`) ? 'selected' : ''} ${pieceDrag?.token.detachedId === b.id ? 'dragging' : ''}`}
           style={{ left: b.x, top: b.y, width: b.width ?? 320 }}
           onClick={(e) => { e.stopPropagation();
             if (!(e.target as HTMLElement).closest('input, select, button')) focusCanvas(); }}
@@ -2353,6 +2689,32 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0),
         }} />}
       </div>
+      {hoveredJointLink && (
+        <div className={`aeb-joint-tooltip is-${hoveredJointLink.status}`}
+          style={{ left: hoveredJointLink.x, top: hoveredJointLink.y }}>
+          <AlertTriangle size={13} />
+          <span>{hoveredJointLink.reason}</span>
+        </div>
+      )}
     </div>
+    {editingMask && createPortal(<MediaCutoutEditor
+      mediaId={editingMask.mediaId}
+      time={editingMask.time}
+      init={editingMask.fix}
+      commitOnClean={editingMask.commitOnClean}
+      onCommit={(nextFix) => {
+        const list = getJointCards();
+        const target = list.find((c) => c.id === editingMask.cardId);
+        if (!target || target.locked) return;
+        const next = setJointCutout(target, editingMask.slotIdx, {
+            mediaId: editingMask.mediaId,
+            ...(editingMask.time ? { time: editingMask.time } : {}),
+            ...(nextFix.length ? { fix: nextFix } : {}),
+          });
+        commitJointCards(list.map((c) => c.id === target.id ? next : c), !!target.zoneId,
+          { cardId: target.id, slotIdx: editingMask.slotIdx });
+      }}
+      onClose={() => setEditingMask(null)}
+    />, document.body)}
   </div>;
 }

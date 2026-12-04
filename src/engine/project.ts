@@ -203,10 +203,11 @@ async function loadProject() {
       const media: Media[] = [];
       await hydrateMediaCache(data.media.map((m) => m.id));
       const referenced = usedMediaIds({ clips: data.clips ?? [], audios: data.audios ?? [], anims: data.anims ?? [] }, data.autoEdit?.takes ?? []);
+      for (const jc of data.autoEdit?.song?.jointCards ?? []) if (jc.cutout?.mediaId) referenced.add(jc.cutout.mediaId);
       for (const m of data.media) {
         const color = m.color;
-        // 色板：時間軸沒用到就不載入；資料不見就重新產生（不會變成遺失）
-        if (color && !referenced.has(m.id)) continue;
+        // 色板 / 背景截取圖：沒用到就不載入；色板資料不見會重新產生
+        if ((color || m.hidden) && !referenced.has(m.id)) continue;
         let blob = await loadMediaBlob(m.id).catch(() => undefined);
         if (!blob && color) {
           blob = (await colorBlob(color)) ?? undefined;

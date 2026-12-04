@@ -93,11 +93,12 @@ function entry(mediaId: string): Entry {
         .then(async (rec) => {
           if (!rec) return;
           const keep = rec.v === STORE_VERSION || rec.v === 6;
-          if (!keep || !rec.fps) {
+          // 圖片沒有 fps（只有第 0 格）：照樣讀回來，不要當成壞掉刪掉
+          if (!keep) {
             idb('readwrite', (os) => os.delete(mediaId)).catch(() => {});
             return;
           }
-          ent.fps = rec.fps;
+          ent.fps = rec.fps ?? null;
           ent.redetect = rec.v !== STORE_VERSION;
           ent.off = rec.off ?? 0;
           ent.step = rec.step ?? 1;
@@ -127,13 +128,18 @@ async function persist(mediaId: string) {
   await idb('readwrite', (os) => os.put({ v: STORE_VERSION, fps: e.fps, off: e.off, step: e.step, idx, data }, mediaId)).catch((err) => console.warn('matte save failed', err));
 }
 
-/** 示範圖（素材庫試看用，不在專案裡）：直接給遮罩，不跑模型、不存檔 */
-export function seedMatte(mediaId: string, data: Uint8Array) {
+/** 示範圖 / 背景擷取影格：直接給遮罩，不重跑模型 */
+export function seedMatte(mediaId: string, data: Uint8Array, persistIt = false) {
   const e = entry(mediaId);
-  if (e.frames.has(0)) return;
-  e.frames.set(0, data);
-  insertKey(e.keys, 0);
-  bump();
+  if (!e.frames.has(0)) {
+    e.frames.set(0, data);
+    insertKey(e.keys, 0);
+    bump();
+  }
+  if (persistIt) {
+    e.dirty = true;
+    void persist(mediaId);
+  }
 }
 
 /** 素材被刪除 / 替換時清掉快取 */
@@ -359,13 +365,28 @@ async function runJob(media: Media, times: number[], live: () => boolean) {
       insertKey(e.keys, 0);
       bump();
     } else {
-      // 優先：直接解碼影片檔（不受頁面在不在前景影響、時間戳記是檔案裡的實際值）
+      // 只有 1~2 個時間點時直接用 <video> 單格 seek，不載入整支檔案 + mp4box 拆檔以免主執行緒卡頓
+      const single = times.length <= 2;
+      // 要的格子都算過了：不開影片、不重寫存檔（自動剪輯準備主體跳出時會一格一格來問）
+      if (e.fps) {
+        const fps = e.fps, off = e.off, step = e.step;
+        // 單格：跟取用時（matteAt）同一個規則，格子時間不整齊的影片才不會算了又對不上、一直重算
+        const done = times.every((t) => {
+          if (single) return pickFrame(e.keys, t, 1 / fps, step) !== null;
+          let k = Math.max(0, Math.floor((t - off) * fps + 1e-3));
+          k -= k % step;
+          return hasKeyIn(e.keys, toKey(off + k / fps) - 10, toKey(off + (k + step) / fps) - 10);
+        });
+        if (done) return;
+      }
       let decoded = false;
-      try {
-        await runDecode(media, e, times, live);
-        decoded = true;
-      } catch (err) {
-        console.warn('matte: WebCodecs decode failed, falling back to seeking', err);
+      if (!single) {
+        try {
+          await runDecode(media, e, times, live);
+          decoded = true;
+        } catch (err) {
+          console.warn('matte: WebCodecs decode failed, falling back to seeking', err);
+        }
       }
       if (decoded) return finish(media.id);
       const vid: RVFCVideo = document.createElement('video');
@@ -385,12 +406,18 @@ async function runJob(media: Media, times: number[], live: () => boolean) {
           rej(new Error('video load failed'));
         };
       });
-      if (!e.fps || e.redetect) {
-        e.redetect = false;
-        const d = await detectFps(vid, media.duration || 1);
-        e.fps = d.fps;
-        e.off = d.off;
-        e.step = 1; // 每一格都算：隔格算的話播放時一半的格子遮罩會慢一格
+      if (!e.fps || (!single && e.redetect)) {
+        if (single) {
+          e.fps ||= FALLBACK_FPS;
+          e.redetect = true;
+          e.step = 1;
+        } else {
+          e.redetect = false;
+          const d = await detectFps(vid, media.duration || 1);
+          e.fps = d.fps;
+          e.off = d.off;
+          e.step = 1; // 每一格都算：隔格算的話播放時一半的格子遮罩會慢一格
+        }
       }
       const fps = e.fps, step = e.step;
       // 第一格的時間戳記不一定是 0（例如 0.02 秒）：格子從那裡開始對齊，seek 才會落在每格的正中間
@@ -414,16 +441,16 @@ async function runJob(media: Media, times: number[], live: () => boolean) {
       const last = Math.max(0, (media.duration || 0) - 0.5 / fps);
       let n = 0;
       // 第一輪全部跑；沒抓到的格子（seek 逾時）再補一輪
-      for (let pass = 0; pass < 2 && todo.length; pass++) {
+      for (let pass = 0; pass < (single ? 1 : 2) && todo.length; pass++) {
         for (const k of todo) {
           if (!cache.has(media.id)) return; // 中途被清掉
           if (!live()) return void (await persist(media.id)); // 沒人需要了
           // 對準這一格的正中間，再用畫面真正出來的那一格的時間戳記當 key
-          const target = Math.min(off + (k + 0.5) / fps, last);
+          const target = single ? Math.max(0, Math.min(times[0] ?? 0, last)) : Math.min(off + (k + 0.5) / fps, last);
           let pts = await seek(vid, target, 1 / fps);
-          if (pts === null && !noRvfc) pts = await seek(vid, Math.min(target + 0.1 / fps, last), 1 / fps);
-          // 瀏覽器完全不支援 rVFC 才用推算的時間；有支援但等不到 = 這格先跳過，下一輪再補（寧可沒有也不要標錯）
-          const at = pts ?? (noRvfc ? off + k / fps : null);
+          if (pts === null && !noRvfc && !single) pts = await seek(vid, Math.min(target + 0.1 / fps, last), 1 / fps);
+          // 單格快取時若 rVFC 未觸發但 seeked 已完成，仍直接使用目標時間，避免空等
+          const at = pts ?? (noRvfc || single ? (single ? target : off + k / fps) : null);
           if (at !== null) {
             const key = toKey(at);
             if (!e.frames.has(key)) {
@@ -530,14 +557,20 @@ export async function prepareAnimMattes(anims: AnimItem[], media: Map<string, Me
 
 /** 預覽：片段開了 AI 去背但遮罩還沒好 → 背景開始算（片段範圍 / 速度沒變就不重複排） */
 const requested = new Map<string, string>();
+/** 動畫圖層最後一次被預覽要遮罩的時間 */
+const animSeen = new Map<string, number>();
 export function requestMatte(clip: Clip, media: Media, modules: Map<string, Module>) {
   const key = `${media.id}|${clip.in}|${clip.duration}|${clip.rate}|${JSON.stringify(clip.remap)}`;
+  if (clip.id.startsWith('anim:')) animSeen.set(clip.id, performance.now());
   if (requested.get(clip.id) === key) return;
   requested.set(clip.id, key);
   // 動畫的圖層（id = anim:<動畫>:<圖片位置>:<圖層>）不在時間軸上：只用那一格（定格），動畫還用著這張就繼續算
   if (clip.id.startsWith('anim:')) {
     const [, animId, slotId] = clip.id.split(':');
-    const still = () => !!useStore.getState().anims.find((a) => a.id === animId)?.slots.some((s) => s.id === slotId && s.mediaId === media.id && Math.abs(s.sourceTime - clip.in) < 1e-6);
+    // 預覽還在要（例如自動剪輯預覽的動畫不一定對得上 store 裡的那一份）也算還在用：
+    // 否則工作一開始就放棄 → 清掉 requested → 下一次重畫又排一次，一直重開影片
+    const still = () => performance.now() - (animSeen.get(clip.id) ?? 0) < 3000
+      || !!useStore.getState().anims.find((a) => a.id === animId)?.slots.some((s) => s.id === slotId && s.mediaId === media.id && Math.abs(s.sourceTime - clip.in) < 1e-6);
     void ensureMatte(media, [media.kind === 'image' ? 0 : +clip.in.toFixed(4)], { id: clip.id, still });
     return;
   }

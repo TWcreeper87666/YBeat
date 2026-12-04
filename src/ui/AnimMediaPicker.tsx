@@ -15,7 +15,7 @@ export function AnimMediaPicker({ current, onPick }: { current?: string; onPick:
   const cat = useLayout((s) => (s.libFilterOpen.animMedia ? s.modCat.animMedia ?? 'all' : 'all'));
   const setCat = (c: string) => useLayout.getState().set({ modCat: { ...useLayout.getState().modCat, animMedia: c } });
   const [q, setQ] = useState('');
-  const usable = media.filter((m) => (m.kind === 'image' || m.kind === 'video') && !m.color && mediaUsable(m));
+  const usable = media.filter((m) => (m.kind === 'image' || m.kind === 'video') && !m.color && !m.hidden && mediaUsable(m));
   const cats = (['all', 'image', 'video'] as const).map((id) => ({
     id, label: id === 'all' ? $t('全部') : id === 'image' ? $t('圖片') : $t('影片'),
     count: id === 'all' ? usable.length : usable.filter((m) => m.kind === id).length,

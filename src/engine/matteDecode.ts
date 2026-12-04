@@ -244,8 +244,7 @@ export async function decodeRange(o: {
   alive: () => boolean;
 }): Promise<void> {
   if (typeof VideoDecoder === 'undefined') throw new Error('no WebCodecs');
-  const buf = await (await fetch(o.url)).arrayBuffer();
-  const { file, track, samples } = await demux(buf);
+  const { file, track, samples } = await demuxUrl(o.url);
   const ts = track.timescale;
   const shift = editShift(track);
   const ptsOf = (s: Sample) => s.cts / ts + shift;

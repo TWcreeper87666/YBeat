@@ -9,6 +9,7 @@ import { PEAKS_PER_SEC, computePeaks, getAudioBuffer } from './audio';
 import { saveMediaBlob } from './project';
 import { deleteMediaCache, saveMediaCache, useMediaCache, type MediaCacheEntry } from './mediaCache';
 import { detachedMedia, detachedMediaOrder } from './detachedMedia';
+import { matteAt, seedMatte } from './matte';
 import { beginHistoryTransaction, endHistoryTransaction, isApplyingHistory } from './history';
 import { setBusy, toast } from '../ui/uiStore';
 
@@ -128,6 +129,77 @@ export async function addMediaBlob(blob: Blob, name: string) {
   return m;
 }
 
+const capturedJointFrames = new Map<string, Promise<Media | null>>();
+
+/** 把影片指定時間點擷取成隱藏靜態圖片存進專案（段落進場遮罩編輯用，開窗時跟時間軸圖片一樣順） */
+export function captureVideoFrameImage(videoMedia: Media, time: number): Promise<Media | null> {
+  if (videoMedia.kind === 'image') return Promise.resolve(videoMedia);
+  if (videoMedia.kind !== 'video' || !videoMedia.url) return Promise.resolve(null);
+  const t = Math.max(0, Math.min(videoMedia.duration || time, time));
+  const key = `${videoMedia.id}:${t.toFixed(3)}`;
+  const hit = capturedJointFrames.get(key);
+  if (hit) return hit;
+  const task = (async (): Promise<Media | null> => {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.src = videoMedia.url;
+    try {
+      await once(v, 'loadedmetadata');
+      const target = Math.max(0, Math.min(Number.isFinite(v.duration) ? v.duration : (videoMedia.duration || t), t));
+      if (Math.abs((v.currentTime || 0) - target) > 1e-3) {
+        v.currentTime = target;
+        await once(v, 'seeked');
+      } else if (v.readyState < 2) {
+        await once(v, 'loadeddata');
+      }
+      const vv = v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
+      if (vv.requestVideoFrameCallback && v.readyState < 2) {
+        await Promise.race([new Promise<void>((r) => vv.requestVideoFrameCallback!(() => r())), new Promise((r) => setTimeout(r, 200))]);
+      }
+      const sw = v.videoWidth || videoMedia.width || 1080;
+      const sh = v.videoHeight || videoMedia.height || 1920;
+      const scale = Math.min(1, 1920 / Math.max(sw, sh));
+      const w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d')?.drawImage(v, 0, 0, w, h);
+      const blob = await new Promise<Blob | null>((res) => c.toBlob((b) => res(b), 'image/webp', 0.94))
+        ?? await new Promise<Blob | null>((res) => c.toBlob((b) => res(b), 'image/png'));
+      if (!blob) return null;
+      const id = uid();
+      await saveMediaBlob(id, blob);
+      const url = URL.createObjectURL(blob);
+      const m: Media = {
+        id,
+        name: `${videoMedia.name} @${t.toFixed(1)}s`,
+        kind: 'image',
+        url,
+        width: w,
+        height: h,
+        duration: 3600,
+        hasAudio: false,
+        hidden: true,
+      };
+      useStore.getState().addMedia(m);
+      const existing = matteAt(videoMedia, t);
+      if (existing) seedMatte(m.id, existing.data, true);
+      return m;
+    } catch {
+      capturedJointFrames.delete(key);
+      return null;
+    } finally {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    }
+  })();
+  capturedJointFrames.set(key, task);
+  return task;
+}
+
 /** 一個一個匯入，底部顯示進度（第幾個 / 共幾個、檔名）；each：每個匯入成功的素材（例如放到時間軸） */
 export async function addMediaFiles(files: File[], each?: (m: Media) => void): Promise<{ ok: number; bad: string[] }> {
   let ok = 0;
@@ -224,12 +296,26 @@ function dropMediaFromTakes(ids: Set<string>): Promise<void> | null {
     || active.anims.some((a) => ITEM_TYPES.anim.mediaRefs(a).some((id) => ids.has(id))));
   if (ae.takes.some((t) => t.song && ids.has(t.song.mediaId))) toast($t('音樂素材已移除，版本仍保留'));
   const cleanSong = (song: AeSong | null): AeSong | null => song && ({ ...song,
+    jointCards: song.jointCards?.map((card) => ({ ...card,
+      cutout: card.cutout && !ids.has(card.cutout.mediaId) ? card.cutout : undefined,
+      cutouts: card.cutouts?.map((cutout) => cutout && !ids.has(cutout.mediaId) ? cutout : null),
+    })),
     board: song.board && { ...song.board,
       shots: song.board.shots.filter((s) => !ids.has(s.mediaId)),
     },
     plan: song.plan && { ...song.plan,
       shots: song.plan.shots.filter((s) => !ids.has(s.mediaId)),
-      pops: song.plan.pops.filter((p) => !ids.has(p.mediaId) && (!p.revealMediaId || !ids.has(p.revealMediaId))),
+      pops: song.plan.pops.filter((p) => !ids.has(p.mediaId) && (!p.revealMediaId || !ids.has(p.revealMediaId)))
+        .map((p) => {
+          const kept = p.extraMediaIds?.map((id, i) => ({ id, i })).filter(({ id }) => !ids.has(id));
+          return { ...p,
+            extraMediaIds: kept?.map(({ id }) => id),
+            cutoutEdit: p.cutoutEdit && !ids.has(p.cutoutEdit.mediaId) ? p.cutoutEdit : undefined,
+            cutoutEdits: p.cutoutEdits && [p.cutoutEdits[0], ...(kept ?? []).map(({ i }) => p.cutoutEdits?.[i + 1] ?? null)]
+              .map((edit) => edit && !ids.has(edit.mediaId) ? edit : null),
+            subjectOverrides: p.subjectOverrides && [p.subjectOverrides[0] ?? false, ...(kept ?? []).map(({ i }) => p.subjectOverrides?.[i + 1] ?? false)],
+          };
+        }),
     },
   });
   const takes = ae.takes.map((t) => ({ ...t,

@@ -5,7 +5,8 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { $t } from '../i18n';
 import { POP_VARIANTS, type PopVariant } from '../engine/subjectPop';
-import { isCombo, type ComboId } from '../engine/animCombos';
+import { COMBO_IDS, isCombo, type ComboId } from '../engine/animCombos';
+import { usePrefs, type AnimPreset } from '../prefs';
 import { AnimLive } from './AnimThumb';
 
 /** 按鈕的順序：原位放大 → 背景 → 進場 → 換畫面 */
@@ -26,9 +27,19 @@ export const comboName = (v: ComboId) => ({
   monoBurst: $t('黑白爆色'), whipSwap: $t('甩鏡換畫'), bodyPortal: $t('人形開門'),
 })[v];
 
+export const ALL_ANIM_TEMPLATES: (PopVariant | ComboId)[] = [...POP_ORDER, ...COMBO_IDS];
+
 /** 內建範本（主體跳出 / 組合）的名稱；不是內建範本 = undefined */
 export const templateName = (id: string | undefined) =>
   isCombo(id) ? comboName(id) : id && (POP_VARIANTS as string[]).includes(id) ? animName(id as PopVariant) : undefined;
+
+/** 任何自動剪輯可用動畫（內建範本、組合、我的動畫）的顯示名稱 */
+export const animDisplayName = (id: string | undefined, presets: AnimPreset[] = usePrefs.getState().animPresets): string =>
+  templateName(id) ?? (id?.startsWith('my:') ? presets.find((p) => `my:${p.id}` === id)?.name : undefined) ?? id ?? '';
+
+/** 是否為有效的動畫來源 id */
+export const isAutoAnim = (id: string | undefined, presets: AnimPreset[] = usePrefs.getState().animPresets): boolean =>
+  !!id && ((POP_VARIANTS as string[]).includes(id) || isCombo(id) || (id.startsWith('my:') && presets.some((p) => `my:${p.id}` === id)));
 
 /** 範本的分組（素材庫的分類籤） */
 export const ANIM_GROUPS: { id: string; label: () => string; items: (PopVariant | ComboId)[] }[] = [
@@ -40,7 +51,7 @@ export const ANIM_GROUPS: { id: string; label: () => string; items: (PopVariant 
 ];
 
 /** anchor = 要貼著的按鈕；在它上方（放不下就下方）顯示 */
-export function PopDemoCard({ anchor, variant, name }: { anchor: HTMLElement; variant: PopVariant; name: string }) {
+export function PopDemoCard({ anchor, variant, name }: { anchor: HTMLElement; variant: PopVariant | ComboId | string; name: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   useLayoutEffect(() => {

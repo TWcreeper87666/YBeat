@@ -2,15 +2,20 @@ import { create } from 'zustand';
 import { $t } from '../i18n';
 import { useStore } from '../store';
 import type { EditPlan, OverlayFxEdit } from './autoEdit';
-import { aeSong, allAeFootage, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
-import { analyzeSource, cachedPrep, canReplaceLast, currentZones, editZones, placePlan, planBoard, prepareAutoEdit, songSource, zoneBeat, type Prep } from './autoEditApply';
+import { aeSong, allAeFootage, songKey, useAutoEdit, type AeBoard, type AeSong, type Footage, type AutoEditSettings } from './autoEditSettings';
+import { analyzeSource, cachedPrep, canReplaceLast, currentZones, editZones, placePlan, planBoard, prepareAutoEdit, songSource, songZones, zoneBeat, type Prep } from './autoEditApply';
 import type { MusicInfo } from './musicAnalysis';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { useBeatAnalysis } from './beatAnalysis';
 import { toast } from '../ui/uiStore';
 import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
-import type { PlanPop } from './subjectPop';
-import { applyTemplate, mergeZone, rerollZone, zoneTemplate } from './aeBlocks';
+import { POP_VARIANTS, type PlanPop } from './subjectPop';
+import { COMBO_IDS } from './animCombos';
+import { SPEED_VARIANTS } from './speedRamp';
+import { beatVariantOf } from './beatRemap';
+import { usePrefs } from '../prefs';
+import { applyTemplate, blockLocked, mergeZone, rerollJointCard, rerollZone, zoneTemplate } from './aeBlocks';
+import { shapeMusic } from './energyShape';
 
 export type BoardSelection =
   | { kind: 'cut' | 'shot' | 'pop' | 'speed' | 'overlay' | 'tr'; beats: number[]; lane?: number }
@@ -136,20 +141,33 @@ export async function applyZones(change: () => void): Promise<void> {
   await editZoneCells(change, 'all');
 }
 
-export async function editZoneCells(change: () => void, row: string, affected?: { t0: number; t1: number }[]): Promise<void> {
+export async function editZoneCells(change: () => void, row: string, affected?: { t0: number; t1: number }[], jointMask?: { cardId: string; slotIdx: number }): Promise<void> {
   beginHistoryTransaction();
   let ok = false;
   try {
+    const priorPrep = useAeBoardEdit.getState().prep;
     const song = useAutoEdit.getState().song;
     const source = song && songSource(useStore.getState(), song);
     const ranges: [number, number][] | undefined = song && source && affected
       ? affected.map((zone) => [zoneBeat(zone.t0, source.beats, song.b), zoneBeat(zone.t1, source.beats, song.b)])
       : undefined;
+    const card = jointMask && song?.jointCards?.find((item) => item.id === jointMask.cardId);
+    const zone = card?.zoneId && currentZones().list.find((item) => item.id === card.zoneId);
+    const maskAt = zone && source ? { beat: zoneBeat(zone.t0, source.beats, song!.b), slotIdx: jointMask!.slotIdx } : undefined;
     change();
+    const editedSong = useAutoEdit.getState().song;
     const board = useAeBoardEdit.getState().board;
-    ok = board && canReplaceLast()
-      ? await editBoard(board, {}, { fresh: true, zones: true, affected: ranges })
+    const rendered = board && canReplaceLast()
+      ? await editBoard(board, {}, { fresh: true, zones: true, affected: ranges, jointMask: maskAt, priorPrep })
       : true;
+    if (!rendered && editedSong && editedSong !== song) {
+      // Discard any partially replaced take, then commit only the card edit.
+      endHistoryTransaction(false);
+      beginHistoryTransaction();
+      useAutoEdit.getState().set({ song: editedSong });
+      ok = true;
+      toast($t(row === 'joints' ? '段落進場設定已保留，但目前編排未更新' : '卡片設定已保留，但目前編排未更新'), 'error');
+    } else ok = rendered;
   } finally { endHistoryTransaction(ok); }
 }
 
@@ -183,6 +201,62 @@ export function splicePlanSegments(previous: EditPlan, next: EditPlan, affected:
     [...oldItems.filter((item) => !touches(item)), ...newItems.filter(touches)].sort((a, b) => a.b0 - b.b0);
   return { ...next, shots: splice(previous.shots, next.shots), overlays: splice(previous.overlays, next.overlays),
     pops: splice(previous.pops, next.pops) };
+}
+
+/** A mask replacement changes one subject slot; keep every other rendered choice in this take. */
+export function replaceJointMaskPlan(previous: EditPlan, generated: EditPlan, prep: Prep, beat: number, slotIdx: number): EditPlan {
+  const near = (p: PlanPop) => Math.abs(p.b1 - beat) < 1e-3;
+  const fresh = generated.pops.find(near);
+  if (!fresh) return previous;
+  const old = previous.pops.find(near);
+  const ids = [fresh.mediaId, ...(fresh.extraMediaIds ?? [])];
+  if (old) {
+    const priorIds = [old.mediaId, ...(old.extraMediaIds ?? [])];
+    for (let i = 0; i < ids.length; i++)
+      if (i !== slotIdx && priorIds[i] && prep.media.some((m) => m.id === priorIds[i])) ids[i] = priorIds[i];
+  }
+  const edit = old?.edit && (() => {
+    let subject = 0;
+    return { ...old.edit, slots: old.edit.slots.map((slot) => {
+      if (slot.role !== 'subject' || slot.cutout?.mode === 'off') return slot;
+      const i = subject++;
+      if (i !== slotIdx) return slot;
+      const media = prep.media.find((m) => m.id === ids[i]);
+      if (!media) return slot;
+      return { ...slot, mediaId: media.srcId ?? media.id, sourceTime: media.kind === 'video' ? media.from ?? 0 : 0,
+        ...(slot.cutout ? { cutout: { ...slot.cutout, edit: fresh.cutoutEdits?.[i] ?? undefined } } : {}) };
+    }) };
+  })();
+  const changed: PlanPop = { ...fresh, mediaId: ids[0], ...(ids.length > 1 ? { extraMediaIds: ids.slice(1) } : {}), ...(edit ? { edit } : {}) };
+  return { ...previous, pops: [...previous.pops.filter((p) => !near(p)), changed].sort((a, b) => a.b0 - b.b0) };
+}
+
+export function keepPlanMedia(prep: Prep, oldPrep: Prep | null, plan: EditPlan): Prep {
+  if (!oldPrep || oldPrep === prep) return prep;
+  const used = new Set([
+    ...plan.shots.map((shot) => shot.mediaId),
+    ...plan.pops.flatMap((pop) => [pop.mediaId, ...(pop.extraMediaIds ?? []), pop.revealMediaId].filter((id): id is string => !!id)),
+  ]);
+  const known = new Set(prep.media.map((m) => m.id));
+  const kept = oldPrep.media.filter((m) => used.has(m.id) && !known.has(m.id));
+  if (!kept.length) return prep;
+  const extra = new Map(prep.extra);
+  for (const m of kept) if (oldPrep.extra.has(m.id)) extra.set(m.id, oldPrep.extra.get(m.id)!);
+  const keptIds = new Set(kept.map((m) => m.id));
+  return { ...prep, media: [...prep.media, ...kept], frames: [...prep.frames, ...oldPrep.frames.filter((m) => keptIds.has(m.id))], extra };
+}
+
+export function rerollSongJoints(song: AeSong, locks: readonly string[], popChoices: readonly string[], speedChoices: readonly string[], rng = Math.random): AeSong {
+  if (locks.includes('all') || locks.includes('joints')) return song;
+  const zoneLocked = (id: string | undefined) => !!id && !!song.zones?.find((z) => z.id === id && blockLocked(z, 'joints', [], locks));
+  if (song.jointCards) return { ...song, jointCards: song.jointCards.map((card) => card.locked || zoneLocked(card.zoneId)
+    ? card : rerollJointCard(card, popChoices, speedChoices, rng)) };
+  if (!song.joints) return song;
+  return { ...song, joints: Object.fromEntries(Object.entries(song.joints).map(([id, joint]) => {
+    if (!joint.on || joint.locked || zoneLocked(id)) return [id, joint];
+    const rolled = rerollJointCard({ id, ...joint }, popChoices, speedChoices, rng);
+    return [id, { ...joint, pop: rolled.pop, speed: rolled.speed, seed: rolled.seed }];
+  })) };
 }
 
 export async function applySong(song: AeSong): Promise<void> {
@@ -223,14 +297,29 @@ export function applySettings(p: Partial<AutoEditSettings> = {}, mode?: 'fresh' 
   const stBefore = useAutoEdit.getState();
   const styleChanged = p.recipe && p.recipe !== stBefore.recipe && p.recipe !== 'custom';
   stBefore.set(p);
-  if (styleChanged && stBefore.song?.zones) {
+  if (styleChanged && stBefore.song) {
     const st = useAutoEdit.getState(), song = st.song!;
-    const src = songSource(useStore.getState(), song), sections = st.analysis?.info.sections ?? [];
-    st.set({ song: { ...song, zones: song.zones!.map((z) => {
+    const src = songSource(useStore.getState(), song);
+    const music = st.analysis?.key === songKey(song) ? shapeMusic(st.analysis.info, st.shape) : null;
+    const inferred = src && music ? songZones({ ...song, zones: undefined }, src.beats, music, st.params).list : [];
+    const zones = song.zones?.map((z) => {
+      const inferredZone = inferred.find((item) => z.t0 >= item.t0 - 1e-3 && z.t0 < item.t1 - 1e-3);
       const b = src ? zoneBeat(z.t0, src.beats, song.b) : 0;
-      const kind = sections.find((section) => section.b0 <= b && b < section.b1)?.kind;
-      return applyTemplate(z, zoneTemplate(st, kind === 'drop' ? 2 : kind === 'intro' ? 0 : 1), song.board?.locks);
-    }) } });
+      const kind = music?.sections.find((section) => section.b0 <= b && b < section.b1)?.kind;
+      const next = applyTemplate(z, inferredZone ?? zoneTemplate(st, kind === 'drop' ? 2 : kind === 'intro' ? 0 : 1), song.board?.locks);
+      if (!Object.values(z.tr.w).some((w) => w > 0)) next.tr = z.tr;
+      if (!Object.values(z.speed.w).some((w) => w > 0)) next.speed = z.speed;
+      else if (!st.speedOn && !blockLocked(z, 'speed', [], song.board?.locks)) next.speed = { ...next.speed, w: {}, rate: 0 };
+      if (!z.fx.length) next.fx = z.fx;
+      return next;
+    });
+    const jointCards = song.jointCards?.map((card) => {
+      const zone = (zones ?? inferred).find((item) => item.id === card.zoneId);
+      const speed = zone && Object.keys(zone.speed.w).find((id) => (zone.speed.w[id] ?? 0) > 0);
+      if (card.locked || !zone || blockLocked(zone, 'joints', [], song.board?.locks) || !Object.values(card.speed).some((w) => w > 0)) return card;
+      return !st.speedOn ? { ...card, speed: {} } : speed ? { ...card, speed: { [speed]: 1 } } : card;
+    });
+    st.set({ song: { ...song, ...(zones ? { zones } : {}), ...(jointCards ? { jointCards } : {}) } });
   }
   if ('segs' in p || 'pick' in p || 'analyze' in p || 'lead' in p || 'order' in p || 'mediaSets' in p || 'defaultMediaSetId' in p) settingsNeedsPrep = true;
   const kind = mode ?? (Object.keys(p).every((k) => k === 'trWeights') ? 'tr' : Object.keys(p).every((k) => k === 'rules') ? 'fx' : 'fresh');
@@ -266,10 +355,11 @@ async function flushSettings() {
 }
 
 /** fresh = 設定變了（開關、風格）：整個照新的設定排，不沿用 */
-export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false, affected }: { fresh?: boolean; zones?: boolean; affected?: [number, number][] } = {}): Promise<boolean> {
+export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh = false, zones = false, affected, jointMask, priorPrep }: { fresh?: boolean; zones?: boolean; affected?: [number, number][]; jointMask?: { beat: number; slotIdx: number }; priorPrep?: Prep | null } = {}): Promise<boolean> {
+  const oldPrep = priorPrep ?? useAeBoardEdit.getState().prep;
   const cached = cachedPrep();
   if (!cached || useAeBoardEdit.getState().prep !== cached) await ensurePrep();
-  const prep = cachedPrep() ?? useAeBoardEdit.getState().prep;
+  let prep = cachedPrep() ?? useAeBoardEdit.getState().prep;
   const take = useAutoEdit.getState().lastTake;
   if (!prep || !take || next.n !== prep.n) return false;
   // 每一版自己存，時間軸上改不到：那一版還在就直接換掉它的內容
@@ -287,13 +377,22 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
         ...(reroll.tr ? ['tr' as const] : []),
         ...(reroll.fx ? ['fx' as const] : []),
       ];
-      if (rollRows.length && songBefore?.zones?.length) {
-        const rolledZones = songBefore.zones.map((z) => rollRows.reduce((acc, row) => rerollZone(acc, row, next.locks), z));
-        useAutoEdit.getState().set({ song: { ...songBefore, zones: rolledZones } });
+      if (songBefore && rollRows.length) {
+        let rolledSong = songBefore;
+        if (songBefore.zones?.length) rolledSong = { ...rolledSong,
+          zones: songBefore.zones.map((z) => rollRows.reduce((acc, row) => rerollZone(acc, row, next.locks), z)) };
+        if (reroll.all) {
+          const pops = [...POP_VARIANTS, ...COMBO_IDS, ...usePrefs.getState().animPresets.map((p) => `my:${p.id}`)];
+          const speeds = [...SPEED_VARIANTS, ...useStore.getState().modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id)).map((m) => m.id)];
+          rolledSong = rerollSongJoints(rolledSong, next.locks ?? [], pops, speeds);
+        }
+        useAutoEdit.getState().set({ song: rolledSong });
       }
-      const result = planBoard(prep, next, reroll);
       const previous = songBefore?.plan ?? cur.plan;
-      if (affected?.length && previous) result.plan = splicePlanSegments(previous, result.plan, affected);
+      if (jointMask && previous) prep = keepPlanMedia(prep, oldPrep, previous);
+      const result = planBoard(prep, next, reroll);
+      if (jointMask && previous) result.plan = replaceJointMaskPlan(previous, result.plan, prep, jointMask.beat, jointMask.slotIdx);
+      else if (affected?.length && previous) result.plan = splicePlanSegments(previous, result.plan, affected);
       result.board.locks = next.locks;
       const placed = placePlan(prep, result.plan, true);
       if ('error' in placed) throw new Error(placed.error);

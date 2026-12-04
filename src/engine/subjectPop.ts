@@ -1,4 +1,7 @@
 import type { AnimItem } from '../store';
+import { comboItem, isCombo, type ComboId } from './animCombos';
+import type { CutoutEdit } from './cutoutEdit';
+import type { AnimPreset } from '../prefs';
 
 /** 改過的動畫內容（時間、位置之外的全部）：有 = 重排時照這個放，不用範本重新產生 */
 export type PopAnimEdit = Omit<AnimItem, 'id' | 'start' | 'duration' | 'trackId' | 'group' | 'take' | 'beatTimes'>;
@@ -6,9 +9,25 @@ export type PopAnimEdit = Omit<AnimItem, 'id' | 'start' | 'duration' | 'trackId'
 export type PopVariant = 'step' | 'mono' | 'fly' | 'shake'
   | 'crossShot' | 'textBehind' | 'trail' | 'grid' | 'spin' | 'dim' | 'halo' | 'blur'
   | 'silhouetteWindow' | 'subjectHole';
+export type AutoAnimVariant = PopVariant | ComboId | `my:${string}`;
 export const POP_VARIANTS: PopVariant[] = ['step', 'mono', 'fly', 'shake',
   'crossShot', 'textBehind', 'trail', 'grid', 'spin', 'dim', 'halo', 'blur',
   'silhouetteWindow', 'subjectHole'];
+
+export function subjectSlots(variant: AutoAnimVariant | string | undefined, presets: AnimPreset[] = []): { key: string; label: string }[] {
+  if (!variant) return [{ key: 'subject', label: 'Subject' }];
+  if ((POP_VARIANTS as string[]).includes(variant)) return [{ key: 'subject', label: 'Subject' }];
+  const slots = isCombo(variant) ? comboItem(variant, { id: '', start: 0, duration: 1, trackId: '', under: { mediaId: '', sourceTime: 0 } }).slots
+    : variant.startsWith('my:') ? presets.find((p) => `my:${p.id}` === variant)?.item.slots ?? [] : [];
+  return slots.filter((sl) => sl.role === 'subject' && sl.cutout?.mode !== 'off')
+    .map((sl, i) => ({ key: sl.id, label: sl.label || `Subject ${i + 1}` }));
+}
+
+export function jointSubjectSlots(weights: Record<string, number>, presets: AnimPreset[] = []): { key: string; label: string }[] {
+  const variants = Object.entries(weights).filter(([, weight]) => weight > 0).map(([id]) => id);
+  if (!variants.length) return subjectSlots(undefined, presets);
+  return variants.map((id) => subjectSlots(id, presets)).sort((a, b) => b.length - a.length)[0];
+}
 
 type Point = [number, number];
 
@@ -200,13 +219,18 @@ export function popFraming(score: MatteScore, mediaW: number, mediaH: number, fr
 }
 
 export interface PlanPop {
-  b0: number; b1: number; variant: PopVariant; mediaId: string;
+  b0: number; b1: number; variant: AutoAnimVariant; mediaId: string;
   cx: number; cy: number; side?: -1 | 1;
-  revealMediaId?: string; text?: string;
+  revealMediaId?: string; extraMediaIds?: string[]; text?: string;
+  /** Which subject slots were explicitly assigned in the joint. */
+  subjectOverrides?: boolean[];
   /** 主體輪廓（只留臉連著的那一塊）：剪影窗 / 主體挖洞的遮罩；逐拍放大 / 震閃用它把人以外的東西濾掉 */
   path?: string;
   /** 在屬性面板改過的動畫（圖層、圖片、關鍵影格（拍）、遮罩、特效、去背修正）；換種類 / 改回自動就清掉 */
   edit?: PopAnimEdit;
+  /** 段落進場卡手動指定 / 修正的去背遮罩 */
+  cutoutEdit?: CutoutEdit;
+  cutoutEdits?: (CutoutEdit | null)[];
 }
 type PopEase = 'hold' | 'linear' | 'out' | 'back';
 type PopKey = { t: number; v: number; ease: PopEase };
@@ -248,6 +272,7 @@ function withOutline(l: PopLayer, pop: PlanPop): PopLayer {
 }
 
 function expandLayers(pop: PlanPop, T: (beat: number) => number): PopLayer[] {
+  if (!(POP_VARIANTS as string[]).includes(pop.variant)) return [];
   const t0 = T(pop.b0), t1 = T(pop.b1), end = t1 - t0;
   const layer = (index: number, matte: boolean): PopLayer => ({ layer: index, mediaId: pop.mediaId, t0, t1, matte });
   const steps = (values: number[]) => {

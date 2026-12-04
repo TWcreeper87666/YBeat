@@ -249,7 +249,7 @@ let classifying = false;
 
 const candidates = () => {
   const urls = useProxy.getState().urls;
-  return useStore.getState().media.filter((m) => m.kind === 'video' && !m.missing && !m.color && !urls[m.id] && !skip.has(m.id) && !running.has(m.id));
+  return useStore.getState().media.filter((m) => m.kind === 'video' && !m.missing && !m.color && !m.hidden && !urls[m.id] && !skip.has(m.id) && !running.has(m.id));
 };
 
 /** 排隊中的素材（素材卡片顯示等待的斜紋） */

@@ -1,3 +1,5 @@
+import type { ParamValues } from './params';
+
 export type SpeedVariant = 'beatPulse' | 'hitRamp' | 'drift' | 'holdHit' | 'rewindToCut' | 'reverseForwardB' | 'rewindReturn' | 'beatBoomerang' | 'slowPocket' | 'tapeStop' | 'whooshRamp' | 'beatStutter';
 export const SPEED_VARIANTS: SpeedVariant[] = ['beatPulse', 'hitRamp', 'drift', 'holdHit', 'rewindToCut', 'reverseForwardB', 'rewindReturn', 'beatBoomerang', 'slowPocket', 'tapeStop', 'whooshRamp', 'beatStutter'];
 export const SPEED_NAMES: Record<SpeedVariant, string> = {
@@ -9,7 +11,17 @@ export const SPEED_NAMES: Record<SpeedVariant, string> = {
 
 /** 曲線控制點：beat = 全域拍號、source = 相對 shot.in 的素材秒數、ease = 到下一點的緩動。 */
 export interface SpeedKnot { beat: number; source: number; ease: [number, number, number, number] | 'hold' }
-export interface PlanSpeed { variant: SpeedVariant; knots: SpeedKnot[]; sourceMin: number; sourceMax: number; intensity?: number; hitBeat?: number; boost?: number }
+export interface PlanSpeed {
+  variant?: SpeedVariant;
+  moduleId?: string;
+  params?: ParamValues;
+  knots: SpeedKnot[];
+  sourceMin: number;
+  sourceMax: number;
+  intensity?: number;
+  hitBeat?: number;
+  boost?: number;
+}
 
 /** 小數拍線性內插；範圍外沿用鄰近拍長。 */
 export function beatTimeF(T: (beat: number) => number, beat: number): number {
@@ -236,6 +248,7 @@ export function boostSpeed(sp: PlanSpeed, k: number): PlanSpeed {
 /** 曲線的重點（素材位置，跟 knots 的 source 同一套）：剪前倒抽 = 開始倒帶那一刻；其他 = 鏡頭中間 */
 export function speedFocus(sp: PlanSpeed, b0: number, b1: number, T: (beat: number) => number): number {
   if (sp.variant === 'rewindToCut') return sp.sourceMax;
+  if (!sp.knots.length) return (sp.sourceMin + sp.sourceMax) / 2;
   return speedSourceAt(sp, b0, T, (beatTimeF(T, b1) - beatTimeF(T, b0)) / 2);
 }
 

@@ -16,8 +16,10 @@ import { aeSong, footage, lastTake, myStyleSettings, songKey, songMedia, styleSe
 import { STYLE_IDS } from '../engine/autoEditStyles';
 import type { BeatEvery } from '../engine/trigger';
 import { FLAT_SHAPE, shapeMusic, type EnergyShape } from '../engine/energyShape';
-import { POP_VARIANTS, type PopVariant } from '../engine/subjectPop';
-import { SPEED_VARIANTS, type SpeedVariant } from '../engine/speedRamp';
+import { POP_VARIANTS, type AutoAnimVariant } from '../engine/subjectPop';
+import { COMBO_IDS } from '../engine/animCombos';
+import { SPEED_VARIANTS } from '../engine/speedRamp';
+import { beatVariantOf } from '../engine/beatRemap';
 
 type S = ReturnType<typeof useStore.getState>;
 export type AutoEditPatch = Partial<Omit<AutoEditSettings, 'analysis' | 'direction'>>;
@@ -111,7 +113,7 @@ export const AUTO_EDIT_DECLS = [
           description: 'Subject pop: a cut-out image grows / flies in on the beats before a drop or section change, and the reveal beat cuts to the full image. on: master switch; variants: which kinds may be used (step = grows one step per beat, mono = colour subject over its black-and-white image, fly = flies in, shake = grows with a shake + flash per beat, crossShot = subject of one image grows over the NEXT image which is then revealed, textBehind = big text placed behind the subject (needs text), trail = echo copies per beat, grid = four copies in the quadrants, spin = rotated copies, dim = subject over its darkened image, halo = glowing outline per beat, blur = subject over its blurred image, silhouetteWindow = the next image shows through the growing silhouette of the subject, subjectHole = a subject-shaped hole opens wider each beat revealing the next image); per_32: at most this many per 32 beats (0..4); text: the words for textBehind.',
           properties: {
             on: { type: 'boolean' },
-            variants: { type: 'array', items: { type: 'string', enum: POP_VARIANTS } },
+            variants: { type: 'array', items: { type: 'string' } },
             per_32: num(''),
             text: { type: 'string' },
           },
@@ -121,7 +123,7 @@ export const AUTO_EDIT_DECLS = [
           description: 'Beat-synced speed ramps on video shots. on: master switch; variants: beatPulse = fast through each beat, slow in between; hitRamp = accelerates into a hard cut at a drop / section change; drift = gentle slow motion in quiet parts; holdHit = brief freeze on an accent; rewindToCut = rewinds over the last beat or two into a cut / strong transition; reverseForwardB = the shot after a section change starts reversed and snaps forward on the next beat; rewindReturn = forward, rewind one beat, forward; beatBoomerang = every beat forward-back-forward; slowPocket = slow motion between beats, short burst on each beat; tapeStop = slows to a stop before a drop / section change; whooshRamp = speeds up into a whip / zoom transition; beatStutter = repeats a short slice on the last beat of the shot. Reverse kinds are only used on footage with motion. per_32: at most this many per 32 beats (0..8); every: apply to every video shot (ignores per_32; e.g. rewindToCut on every cut, even 1-beat shots); boost: overall speed-up of ramped shots, 1..3 (1 = normal); intensity 0..1. The moment with the most motion is aligned to the ramp\'s focus (the rewind turn for rewindToCut).',
           properties: {
             on: { type: 'boolean' },
-            variants: { type: 'array', items: { type: 'string', enum: SPEED_VARIANTS } },
+            variants: { type: 'array', items: { type: 'string' } },
             per_32: num(''), intensity: num(''), every: { type: 'boolean' }, boost: num(''),
           },
         },
@@ -372,9 +374,10 @@ export function proposeAutoEdit(a: Record<string, unknown>, s: S, fail: (m: stri
     if (sp.on !== undefined) patch.popOn = !!sp.on;
     if (sp.variants !== undefined) {
       const list = (Array.isArray(sp.variants) ? sp.variants : []).map(String);
-      const bad = list.filter((v) => !POP_VARIANTS.includes(v as PopVariant));
+      const validSet = new Set<string>([...POP_VARIANTS, ...COMBO_IDS, ...usePrefs.getState().animPresets.map((p) => `my:${p.id}`)]);
+      const bad = list.filter((v) => !validSet.has(v));
       if (bad.length) fail(`subject_pop.variants: unknown ${bad.join(', ')}`);
-      patch.popVariants = [...new Set(list)] as PopVariant[];
+      patch.popVariants = [...new Set(list)] as AutoAnimVariant[];
       if (sp.on === undefined && list.length) patch.popOn = true;
     }
     if (sp.text !== undefined) patch.popText = String(sp.text).slice(0, 40);
@@ -389,9 +392,11 @@ export function proposeAutoEdit(a: Record<string, unknown>, s: S, fail: (m: stri
     if (sr.on !== undefined) patch.speedOn = !!sr.on;
     if (sr.variants !== undefined) {
       const list = (Array.isArray(sr.variants) ? sr.variants : []).map(String);
-      const bad = list.filter((v) => !SPEED_VARIANTS.includes(v as SpeedVariant));
+      const normalized = list.map((v) => beatVariantOf(v) ?? v);
+      const validRemaps = new Set<string>([...SPEED_VARIANTS, ...s.modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat').map((m) => m.id)]);
+      const bad = normalized.filter((v) => !validRemaps.has(v));
       if (bad.length) fail(`speed_ramps.variants: unknown ${bad.join(', ')}`);
-      patch.speedVariants = [...new Set(list)] as SpeedVariant[];
+      patch.speedVariants = [...new Set(normalized)];
       if (sr.on === undefined && list.length) patch.speedOn = true;
     }
     for (const [k, field, hi] of [['per_32', 'speedsPer32', 8], ['intensity', 'speedIntensity', 1]] as const) {

@@ -5,10 +5,12 @@ import { useSession } from '../sessionStore';
  */
 import { animById } from '../engine/itemSource';
 import { useAutoEdit } from '../engine/autoEditSettings';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Brush, Lasso, Redo2, Undo2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Brush, Eye, Lasso, Redo2, Undo2, X } from 'lucide-react';
+import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
 import { useStore, type Media } from '../store';
+import { useMediaCache, thumbOf } from '../engine/mediaCache';
 import { ensureMatte, matteAt, MATTE_SIZE, useMatte } from '../engine/matte';
 import { animImage, frameIndexAt } from '../engine/animImage';
 import { clipSource } from '../engine/remap';
@@ -56,32 +58,97 @@ export function ClipCutoutEditor({ clipId, onClose }: { clipId: string; onClose:
   return <CutoutEditor media={media} time={time} init={editFor(clip.mediaId, clip.matteEdit)?.fix ?? []} onCommit={commit} onClose={onClose} />;
 }
 
-/** 素材在 time 的那一格（影片 / 圖片 / 動態圖片） */
-function Frame({ media, time }: { media: Media; time: number }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const anim = media.kind === 'image' ? animImage(media) : null;
-  useEffect(() => {
-    if (!anim || !ref.current) return;
-    const img = anim.frames[frameIndexAt(anim.starts, anim.total, time)];
-    const c = ref.current;
-    c.width = img.width;
-    c.height = img.height;
-    c.getContext('2d')!.drawImage(img, 0, 0);
-  }, [anim, time]);
-  if (anim) return <canvas ref={ref} className="cut-frame" />;
-  if (media.kind === 'video') return <video src={media.url} muted playsInline preload="auto" onLoadedMetadata={(e) => { e.currentTarget.currentTime = time; }} />;
-  return <img src={media.url} alt="" draggable={false} />;
+/** 指定素材與時間點（段落進場遮罩編輯用） */
+export function MediaCutoutEditor({ mediaId, time = 0, init, commitOnClean = false, onCommit, onClose }: {
+  mediaId: string; time?: number; init: CutoutFix[]; commitOnClean?: boolean; onCommit: (fix: CutoutFix[]) => void; onClose: () => void;
+}) {
+  const media = useStore((s) => s.media.find((m) => m.id === mediaId));
+  if (!media) return null;
+  return <CutoutEditor media={media} time={media.kind === 'image' ? 0 : +time.toFixed(4)}
+    init={init} commitOnClean={commitOnClean} onCommit={onCommit} onClose={onClose} />;
 }
 
-function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; time: number; init: CutoutFix[]; onCommit: (fix: CutoutFix[]) => void; onClose: () => void }) {
+const MAX_FRAME_DIM = 1920;
+
+const releaseVideo = (v: HTMLVideoElement) => {
+  v.pause();
+  v.onloadedmetadata = null;
+  v.onseeked = null;
+  v.onerror = null;
+  v.removeAttribute('src');
+  v.load();
+};
+
+const drawScaledFrame = (canvas: HTMLCanvasElement, src: CanvasImageSource, sw: number, sh: number) => {
+  if (!sw || !sh) return;
+  const scale = Math.min(1, MAX_FRAME_DIM / Math.max(sw, sh));
+  canvas.width = Math.max(1, Math.round(sw * scale));
+  canvas.height = Math.max(1, Math.round(sh * scale));
+  canvas.getContext('2d')?.drawImage(src, 0, 0, canvas.width, canvas.height);
+};
+
+/** 素材在 time 的那一格（影片 / 圖片 / 動態圖片）：一律快取成靜態 canvas，避免前景疊在即時 video 圖層上拖慢合成 */
+const Frame = React.memo(function Frame({ media, time }: { media: Media; time: number }) {
+  useMediaCache((s) => s.urls);
+  const ref = useRef<HTMLCanvasElement>(null);
+  const anim = media.kind === 'image' ? animImage(media) : null;
+  const fallback = thumbOf(media);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    if (anim) {
+      const img = anim.frames[frameIndexAt(anim.starts, anim.total, time)];
+      drawScaledFrame(c, img, img.width, img.height);
+      return;
+    }
+    if (media.kind !== 'video') return;
+    let alive = true;
+    // 先畫上縮圖占位，開啟當下立刻有畫面
+    if (fallback) {
+      const ph = new Image();
+      ph.onload = () => {
+        if (alive && !c.dataset.ready) drawScaledFrame(c, ph, ph.naturalWidth, ph.naturalHeight);
+      };
+      ph.src = fallback;
+    }
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.onloadedmetadata = () => {
+      if (alive) video.currentTime = Math.max(0, Math.min(media.duration || time, time));
+    };
+    video.onseeked = () => {
+      if (!alive || !video.videoWidth || !video.videoHeight) return;
+      c.dataset.ready = '1';
+      drawScaledFrame(c, video, video.videoWidth, video.videoHeight);
+      releaseVideo(video);
+    };
+    video.src = media.url;
+    return () => {
+      alive = false;
+      delete c.dataset.ready;
+      releaseVideo(video);
+    };
+  }, [anim, media.id, media.url, media.kind, media.duration, time, fallback]);
+  if (anim || media.kind === 'video') return <canvas ref={ref} className="cut-frame" />;
+  return <img src={media.url} decoding="async" alt="" draggable={false} />;
+});
+
+let cutOpenCount = 0;
+
+function CutoutEditor({ media, time, init, commitOnClean = false, onCommit, onClose }: {
+  media: Media; time: number; init: CutoutFix[]; commitOnClean?: boolean; onCommit: (fix: CutoutFix[]) => void; onClose: () => void;
+}) {
   const [fix, setFixState] = useState<CutoutFix[]>(init);
   const [undo, setUndo] = useState<CutoutFix[][]>([]);
   const [redo, setRedo] = useState<CutoutFix[][]>([]);
-  const [op, setOp] = useState<'add' | 'erase'>('add');
+  const [op, setOp] = useState<'add' | 'erase'>('erase');
   const [tool, setTool] = useState<'brush' | 'lasso'>('brush');
   const [brush, setBrush] = useState(0.04);
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const [before, setBefore] = useState(false);
   const [lasso, setLasso] = useState<{ op: CutoutFix['op']; pts: Pt[] } | null>(null);
+  const cursorRef = useRef<HTMLElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const space = useRef(false);
@@ -96,41 +163,70 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
   /** 平移：中鍵、或按住空白鍵拖曳 */
   const panCapture = (e: React.PointerEvent) => {
     if (e.button !== 1 && !(e.button === 0 && space.current)) return;
+    if (cursorRef.current) cursorRef.current.style.display = 'none';
     const v0 = getView();
-    dragPan(e, (dx, dy) => setView({ ...v0, px: v0.px + dx, py: v0.py + dy }));
+    dragPan(e, (dx, dy) => setView({ ...getView(), px: v0.px + dx, py: v0.py + dy }));
   };
   const overlay = useRef<HTMLCanvasElement>(null);
   const fixRef = useRef(fix);
   fixRef.current = fix;
   const aspect = (media.width || 1) / (media.height || 1);
-  useMatte((s) => s.ver); // AI 遮罩算好時重畫
+  useMatte((s) => (matteAt(media, time) ? 1 : 0)); // 只在這一格遮罩從無變有時重畫
   const ai = matteAt(media, time);
   useEffect(() => { if (!ai) void ensureMatte(media, [media.kind === 'image' ? 0 : time]); }, [media, time, !ai]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    cutOpenCount++;
+    document.body.classList.add('cut-open');
+    return () => {
+      if (--cutOpenCount <= 0) {
+        cutOpenCount = 0;
+        document.body.classList.remove('cut-open');
+      }
+    };
+  }, []);
 
   const setFix = (next: CutoutFix[]) => { fixRef.current = next; setFixState(next); };
   const remember = () => { setUndo((u) => [...u.slice(-49), fixRef.current]); setRedo([]); };
 
-  // 去背掉的地方蓋紅色
-  useEffect(() => {
+  const drawOverlay = useCallback((list: CutoutFix[]) => {
     const c = overlay.current;
     if (!c) return;
     const g = c.getContext('2d')!;
-    if (!ai) return g.clearRect(0, 0, S, S);
-    const data = editedMatte({ data: ai.data, size: MATTE_SIZE }, fix, aspect);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, S, S);
+    if (!ai) return;
+    if (!list.length) {
+      // 尚未手動塗改：直接把 320×320 AI 遮罩縮放畫上去，省去 OffscreenCanvas getImageData 回讀停頓
+      const rawCanvas = new OffscreenCanvas(MATTE_SIZE, MATTE_SIZE);
+      const rg = rawCanvas.getContext('2d')!;
+      const img = rg.createImageData(MATTE_SIZE, MATTE_SIZE);
+      for (let i = 0; i < ai.data.length; i++) {
+        img.data[i * 4] = 255; img.data[i * 4 + 1] = 40; img.data[i * 4 + 2] = 70;
+        img.data[i * 4 + 3] = 255 - ai.data[i];
+      }
+      rg.putImageData(img, 0, 0);
+      g.drawImage(rawCanvas, 0, 0, S, S);
+      return;
+    }
+    const data = editedMatte({ data: ai.data, size: MATTE_SIZE }, list, aspect, `cut:${media.id}:${time}`);
     const img = g.createImageData(S, S);
     for (let i = 0; i < data.length; i++) {
       img.data[i * 4] = 255; img.data[i * 4 + 1] = 40; img.data[i * 4 + 2] = 70;
-      img.data[i * 4 + 3] = (255 - data[i]) * 0.6;
+      img.data[i * 4 + 3] = 255 - data[i];
     }
     g.putImageData(img, 0, 0);
-  }, [ai, fix, aspect]);
+  }, [ai, aspect, media.id, time]);
+
+  // 去背掉的地方蓋紅色（透明度交由 CSS opacity: 0.6 控制，拖曳筆刷可直接畫在同一個 canvas 上）
+  useEffect(() => { drawOverlay(fix); }, [drawOverlay, fix]);
 
   // 「符合視窗」時畫面的大小：放得進右邊的區塊、比例跟素材一樣（跟預覽一樣）
   const [box, setBox] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
     const el = wrap.current;
     if (!el) return;
-    const upd = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    const upd = () => setBox((prev) => prev.w === el.clientWidth && prev.h === el.clientHeight ? prev : { w: el.clientWidth, h: el.clientHeight });
     upd();
     const ro = new ResizeObserver(upd);
     ro.observe(el);
@@ -152,35 +248,54 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
     return false;
   };
 
-  /** 在畫面上畫：筆刷 = 邊拖邊塗；套索 = 圍起來的區域，放開時套用。Alt = 反過來（補上 ↔ 擦掉） */
+  /** 在畫面上畫：筆刷 = 邊拖邊直接畫在 overlay 上（放開時才寫入）；套索 = 圍起來的區域，放開時套用。Alt = 反過來（補上 ↔ 擦掉） */
   const draw = (e: React.PointerEvent) => {
-    if (e.button !== 0 || !ai) return;
+    if ((e.button !== 0 && e.button !== 2) || !ai || before) return;
     e.preventDefault();
-    const o: CutoutFix['op'] = e.altKey ? (op === 'add' ? 'erase' : 'add') : op;
+    const o: CutoutFix['op'] = e.button === 2 || e.altKey ? (op === 'add' ? 'erase' : 'add') : op;
     const pts: Pt[] = [norm(e)];
-    const before = fixRef.current;
-    const push =() => (tool === 'brush' ? setFix([...before, { op: o, pts: [...pts], brush }]) : setLasso({ op: o, pts: [...pts] }));
-    push();
+    const prev = fixRef.current;
+    const paintSeg = (a: Pt, b: Pt) => {
+      const g = overlay.current?.getContext('2d');
+      if (!g) return;
+      g.save();
+      g.setTransform(S / aspect, 0, 0, S, 0, 0);
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.lineWidth = brush;
+      g.globalCompositeOperation = o === 'add' ? 'destination-out' : 'source-over';
+      g.strokeStyle = o === 'add' ? '#000' : '#ff2846';
+      g.beginPath();
+      g.moveTo(a[0] * aspect, a[1]);
+      g.lineTo(b[0] * aspect, b[1] + (a[0] === b[0] && a[1] === b[1] ? 1e-4 : 0));
+      g.stroke();
+      g.restore();
+    };
+    if (tool === 'brush') paintSeg(pts[0], pts[0]);
+    else setLasso({ op: o, pts: [...pts] });
     const move = (ev: PointerEvent) => {
       const p = norm(ev);
       const last = pts[pts.length - 1];
       if (Math.hypot((p[0] - last[0]) * aspect, p[1] - last[1]) < 0.003) return;
       pts.push(p);
-      push();
+      if (tool === 'brush') paintSeg(last, p);
+      else setLasso({ op: o, pts: [...pts] });
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      const after: CutoutFix[] = tool === 'brush' ? [...before, { op: o, pts, brush }] : pts.length > 2 ? [...before, { op: o, pts }] : before;
+      window.removeEventListener('pointercancel', up);
+      const after: CutoutFix[] = tool === 'brush' ? [...prev, { op: o, pts, brush }] : pts.length > 2 ? [...prev, { op: o, pts }] : prev;
       setLasso(null);
       // 紅色區域完全沒變（例如在已經去掉的地方擦）：這一筆不要，也不算一步復原
-      if (!maskChanged(before, after)) return setFix(before);
-      setUndo((u) => [...u.slice(-49), before]);
+      if (!maskChanged(prev, after)) { drawOverlay(prev); return; }
+      setUndo((u) => [...u.slice(-49), prev]);
       setRedo([]);
       setFix(after);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const step = (from: CutoutFix[][], setFrom: typeof setUndo, setTo: typeof setUndo) => {
@@ -195,8 +310,8 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
   const clearAll = () => { remember(); setFix([]); };
   /** 跟打開時比有沒有改（畫了又復原回去 = 沒改） */
   const changed = () => JSON.stringify(fixRef.current) !== JSON.stringify(init);
-  /** 完成：沒改就直接關掉（不留一步復原紀錄） */
-  const ok = () => { if (changed()) onCommit(fixRef.current); onClose(); };
+  /** 完成：沒改就直接關掉（不留一步復原紀錄）；新挑素材時照樣寫入選擇 */
+  const ok = () => { if (changed() || commitOnClean) onCommit(fixRef.current); onClose(); };
   /** 取消：有變更時先確認 */
   const cancel = async () => {
     if (changed()
@@ -237,12 +352,31 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
   );
   const section = (title: string) => <div className="ec-row ec-section"><div className="ec-left"><span className="ec-sec-title">{title}</span></div></div>;
   return (
-    <div className="overlay cut-overlay">
-      <div className="editor-window cut-window modal-window" role="dialog" aria-label={$t('修正去背')}>
+    <div
+      className="overlay cut-overlay"
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <div className="editor-window cut-window modal-window" role="dialog" aria-label={$t('修正遮罩')}>
         <div className="editor-head">
-          <span className="editor-title">{$t('修正去背')}</span>
+          <span className="editor-title">{$t('修正遮罩')}</span>
           <span className="editor-name" title={media.name}>{media.name}</span>
           <span className="spacer" />
+          <button
+            type="button"
+            className={`btn small-h sd-compare ${before ? 'on-accent' : ''}`}
+            title={$t('按住顯示套用前的畫面')}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              setBefore(true);
+              listenPointerDrag({ onMove: () => {}, onEnd: () => setBefore(false) });
+            }}
+          >
+            <Eye size={12} /> {$t('前後對照')}
+          </button>
           <span className="editor-history">
             <button className="title-icon" disabled={!undo.length} title={$t('復原 (Ctrl+Z)')} onClick={doUndo}><Undo2 size={15} /></button>
             <button className="title-icon" disabled={!redo.length} title={$t('重做 (Ctrl+Shift+Z)')} onClick={doRedo}><Redo2 size={15} /></button>
@@ -255,6 +389,7 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
             <div className="ec plain cut-props">
               {section($t('筆刷'))}
               {row($t('模式'), <Seg value={op} on={setOp} opts={[{ v: 'add', label: $t('補上') }, { v: 'erase', label: $t('擦掉') }]} />)}
+              <p className="cut-mode-hint">{$t('左鍵：{0}　右鍵：{1}', $t(op === 'add' ? '補上' : '擦掉'), $t(op === 'add' ? '擦掉' : '補上'))}</p>
               {row($t('工具'), <Seg value={tool} on={setTool} opts={[
                 { v: 'brush', label: <Brush size={13} />, title: $t('筆刷') },
                 { v: 'lasso', label: <Lasso size={13} />, title: $t('套索') },
@@ -267,21 +402,29 @@ function CutoutEditor({ media, time, init, onCommit, onClose }: { media: Media; 
           </div>
           <div ref={wrap} className={`editor-preview cut-view ${tool}`}
             onPointerDownCapture={panCapture}
-            onPointerMove={(e) => { const r = wrap.current!.getBoundingClientRect(); setCursor({ x: e.clientX - r.left, y: e.clientY - r.top }); }}
-            onPointerLeave={() => setCursor(null)}
+            onMouseDownCapture={(e) => { if (e.button === 1) e.preventDefault(); }}
+            onAuxClickCapture={(e) => { if (e.button === 1) e.preventDefault(); }}
+            onPointerMove={(e) => {
+              const el = cursorRef.current;
+              if (!el || !wrap.current) return;
+              const r = wrap.current.getBoundingClientRect();
+              el.style.transform = `translate3d(${e.clientX - r.left}px, ${e.clientY - r.top}px, 0) translate(-50%, -50%)`;
+              el.style.display = '';
+            }}
+            onPointerLeave={() => { if (cursorRef.current) cursorRef.current.style.display = 'none'; }}
             onDoubleClick={(e) => e.target === e.currentTarget && resetView()}>
-            <div ref={stage} className="cut-stage" onPointerDown={draw} style={{
+            <div ref={stage} className={`cut-stage ${before ? 'before' : ''}`} onPointerDown={draw} style={{
               width: px(W * view.z), height: px(H * view.z),
               left: px((box.w - W * view.z) / 2 + view.px), top: px((box.h - H * view.z) / 2 + view.py) }}>
               <Frame media={media} time={time} />
-              <canvas ref={overlay} width={S} height={S} />
+              <canvas ref={overlay} width={S} height={S} style={{ opacity: 0.6 }} />
               {lasso && (
                 <svg viewBox="0 0 1 1" preserveAspectRatio="none">
                   <polyline className={`lasso ${lasso.op}`} points={lasso.pts.map((p) => p.join(',')).join(' ')} />
                 </svg>
               )}
             </div>
-            {cursor && tool === 'brush' && ai && <i className="cut-cursor" style={{ left: cursor.x, top: cursor.y, width: brush * H * view.z, height: brush * H * view.z }} />}
+            {tool === 'brush' && ai && !before && <i ref={cursorRef} className="cut-cursor" style={{ display: 'none', width: brush * H * view.z, height: brush * H * view.z }} />}
             {!ai && <div className="cut-wait">{$t('去背計算中')}</div>}
             <ZoomBadge z={view.z} fit onReset={resetView} title={$t('檢視縮放（滾輪縮放、中鍵或空白鍵拖曳平移；點一下回到符合視窗）')} />
           </div>

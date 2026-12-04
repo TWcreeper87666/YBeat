@@ -309,7 +309,7 @@ function SlotRow({ a, slot, name }: { a: AnimItem; slot: AnimSlot; name: string 
       )}
       {cropping && ok && createPortal(<CropDialog m={m} time={slot.sourceTime} init={slot.crop} onCommit={(crop) => set({ crop })} onClose={() => setCropping(false)} />, document.body)}
       {ok && slot.cutout?.mode === 'auto' && (m.kind === 'video' || m.kind === 'image') && (
-        <button className={`ec-icon ${slotEdit(slot) ? 'on' : ''}`} title={$t('修正去背')} onClick={() => setFixing(true)}><Scissors size={13} /></button>
+        <button className={`ec-icon ${slotEdit(slot) ? 'on' : ''}`} title={$t('修正遮罩')} onClick={() => setFixing(true)}><Scissors size={13} /></button>
       )}
       {fixing && createPortal(<SlotCutoutEditor animId={a.id} slotId={slot.id} onClose={() => setFixing(false)} />, document.body)}
       {slot.cutout && <span className="anim-slot-cut" title={$t('去背')}><Switch v={slot.cutout.mode === 'auto'} on={(v) => set({ cutout: { ...slot.cutout, mode: v ? 'auto' : 'off' } })} /></span>}

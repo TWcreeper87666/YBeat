@@ -5,12 +5,13 @@ import { setTrackFixture } from './trackFixtures';
 import { useStore, type Media } from '../src/store';
 import { usePrefs } from '../src/prefs';
 import { DEFAULT_OPTIONS, RECIPES } from '../src/engine/autoEdit';
-import { planBoard, songSource, zoneOptions, type MusicSource, type Prep } from '../src/engine/autoEditApply';
-import { allAeFootage, linkTemplateEntrances, saveMyStyle, songFromTemplate, useAutoEdit, type MyStyle } from '../src/engine/autoEditSettings';
-import { applyTemplate, blockLocked, deleteZone, mergeZone, rerollZone, splitZone, zoneTemplate } from '../src/engine/aeBlocks';
+import { footageSignature, planBoard, songSource, songZones, zoneOptions, type MusicSource, type Prep } from '../src/engine/autoEditApply';
+import { STYLES } from '../src/engine/autoEditStyles';
+import { allAeFootage, linkTemplateEntrances, saveMyStyle, songFromTemplate, styleSettings, useAutoEdit, type MyStyle } from '../src/engine/autoEditSettings';
+import { applyTemplate, blockLocked, deleteZone, mergeZone, rerollJointCard, rerollZone, splitZone, zoneTemplate } from '../src/engine/aeBlocks';
 import { beatSeconds, secondsBeat } from '../src/ui/aeboard/beatView';
 import { pinBoardShot } from '../src/ui/aeboard/trackLayout';
-import { setBoardShotPinned, splicePlanSegments, useAeBoardEdit } from '../src/engine/aeBoardEdit';
+import { keepPlanMedia, replaceJointMaskPlan, rerollSongJoints, setBoardShotPinned, splicePlanSegments, useAeBoardEdit } from '../src/engine/aeBoardEdit';
 import { buildTake } from '../src/engine/takes';
 import { seedPeaks } from './mediaCacheFixture';
 
@@ -28,6 +29,20 @@ useAutoEdit.setState({ song, pick: 'all', popOn: false, speedOn: false });
 const source = songSource(useStore.getState(), song)!;
 const n = source.beats.length;
 const music = { energy: Array(n).fill(.4), level: Array(n).fill(1), sections: [{ b0: 0, b1: n, energy: .4, kind: 'body' as const }], drops: [], accents: [] };
+const priorStyle = useAutoEdit.getState();
+assert(styleSettings('calm').speedOn === false && styleSettings('rhythm').speedOn === true &&
+  styleSettings('rhythm').speedVariants?.[0] === 'beatPulse' && styleSettings('velocity').speedsPer32 === 4,
+  'switching built-in styles resets speed type and speed controls');
+useAutoEdit.setState({ recipe: 'burst', params: RECIPES.burst, peak: STYLES.burst.peak, speedVariants: ['beatPulse'] });
+const half = Math.floor(n / 2);
+const rising = { ...music, sections: [
+  { b0: 0, b1: half, energy: .4, kind: 'body' as const },
+  { b0: half, b1: n, energy: .9, kind: 'body' as const },
+] };
+const inferredBurst = songZones(song, source.beats, rising, RECIPES.burst).list;
+assert(inferredBurst[0].speed.w.beatPulse === 1 && inferredBurst[1].speed.w.rewindToCut === 1,
+  'burst style uses rewind to cut in an energy rise even without a drop label');
+useAutoEdit.setState({ recipe: priorStyle.recipe, params: priorStyle.params, peak: priorStyle.peak, speedVariants: priorStyle.speedVariants });
 const prep = { key: 'test', signature: 'test', song, music, raw: music, pops: false, media: [image('a'), image('b')], frames: [], extra: new Map(),
   opts: { ...DEFAULT_OPTIONS, transitions: [], accents: [], dropHit: null, kenBurns: false, rules: [], pops: undefined, speed: undefined },
   popWhy: {}, recipe: RECIPES.rhythm, n } as Prep;
@@ -36,6 +51,50 @@ assert(Object.keys(first.board).sort().join(',') === 'n,shots', 'new board store
 const pinned = pinBoardShot(first.board, first.plan.shots[0].b0, 'b', 0);
 const second = planBoard(prep, pinned);
 assert(second.board.shots[0].mediaId === 'b' && second.plan.shots[0].mediaId === 'b', 'shot pin picks dropped media');
+const oldMasks = { ...first.plan, pops: [
+  { b0: 2, b1: 4, variant: 'step' as const, mediaId: 'a', extraMediaIds: ['b'], cx: 0, cy: 0 },
+  { b0: 8, b1: 10, variant: 'step' as const, mediaId: 'b', cx: 0, cy: 0 },
+] };
+const replannedMasks = { ...first.plan, pops: [
+  { b0: 2, b1: 4, variant: 'step' as const, mediaId: 'c', extraMediaIds: ['d'], cx: 0, cy: 0 },
+  { b0: 8, b1: 10, variant: 'step' as const, mediaId: 'c', cx: 0, cy: 0 },
+] };
+const maskPrep = { ...prep, media: [image('a'), image('b'), image('c'), image('d')] };
+const changedFirst = replaceJointMaskPlan(oldMasks, replannedMasks, maskPrep, 4, 0);
+assert(changedFirst.pops[0].mediaId === 'c' && changedFirst.pops[0].extraMediaIds?.[0] === 'b' &&
+  changedFirst.pops[1] === oldMasks.pops[1] && changedFirst.shots === oldMasks.shots,
+  'changing the first joint mask preserves other masks, entrances and shots');
+const changedSecond = replaceJointMaskPlan(oldMasks, replannedMasks, maskPrep, 4, 1);
+assert(changedSecond.pops[0].mediaId === 'a' && changedSecond.pops[0].extraMediaIds?.[0] === 'd',
+  'changing a later joint mask preserves the first mask');
+const jointCard = { id: 'joint', zoneId: 'z', pop: { step: 1 }, speed: {}, seed: 1,
+  cutouts: [{ mediaId: 'a' }, { mediaId: 'b' }] };
+const signatureWith = (card: typeof jointCard) => footageSignature(useStore.getState(),
+  { ...useAutoEdit.getState(), song: { ...song, jointCards: [card] } });
+assert(signatureWith(jointCard) !== signatureWith({ ...jointCard, cutouts: [{ mediaId: 'a' }, { mediaId: 'd' }] }),
+  'changing a later joint mask invalidates prepared media');
+const frame = { ...image('video@frame'), srcId: 'video', from: 1 };
+const oldFramePrep = { ...prep, media: [...prep.media, frame], frames: [frame], extra: new Map([['video@frame', { popOnly: true }]]) } as Prep;
+const framePlan = { ...oldMasks, pops: [{ ...oldMasks.pops[0], extraMediaIds: ['video@frame'] }] };
+const carried = keepPlanMedia(maskPrep, oldFramePrep, framePlan);
+assert(carried.media.some((m) => m.id === frame.id) && carried.frames.some((m) => m.id === frame.id) &&
+  carried.extra.get(frame.id)?.popOnly === true,
+  'changing a mask keeps other entrances video frames available for playback');
+const jointsBefore = { ...song, zones: [{ id: 'free', t0: 0, t1: 4 }, { id: 'held', t0: 4, t1: 8, locks: ['joints'] }],
+  jointCards: [
+    { id: 'free-card', zoneId: 'free', pop: { step: 1 }, speed: { beatPulse: 1 }, seed: 1 },
+    { id: 'held-card', zoneId: 'held', pop: { step: 1 }, speed: {}, seed: 2 },
+    { id: 'locked-card', pop: { step: 1 }, speed: {}, seed: 3, locked: true as const },
+  ] };
+const jointsAfter = rerollSongJoints(jointsBefore, [], ['step', 'shake'], ['beatPulse', 'hitRamp'], () => .25);
+assert(rerollJointCard({ id: 'empty-speed', pop: { step: 1 }, speed: {}, seed: 1 }, ['step', 'shake'], ['beatPulse', 'hitRamp'], () => .25).speed.beatPulse === 1,
+  'entrance die fills an empty speed slot');
+assert(jointsAfter.jointCards?.[0].pop.shake === 1 && jointsAfter.jointCards[0].speed.hitRamp === 1 && jointsAfter.jointCards[0].seed !== 1,
+  'reroll all changes the entrance animation, speed and seed');
+assert(jointsAfter.jointCards?.[1] === jointsBefore.jointCards[1] && jointsAfter.jointCards?.[2] === jointsBefore.jointCards[2],
+  'reroll all respects section and card locks');
+assert(rerollSongJoints(jointsBefore, ['joints'], ['step', 'shake'], [], () => .25) === jointsBefore,
+  'reroll all respects the entrance row lock');
 
 const take = buildTake('pin-test', 'pin-test', { clips: [], effects: [], audios: [], anims: [] }, 0);
 useAutoEdit.setState({ song: { ...song, board: first.board, plan: first.plan }, takes: [take], lastTake: { id: take.id, sig: '' } });
@@ -58,6 +117,12 @@ const rolled = rerollZone(zone, 'all');
 assert(rolled.seeds.tr === zone.seeds.tr && rolled.seeds.cuts !== zone.seeds.cuts, 'reroll changes only unlocked seeds');
 const opts = zoneOptions([zone], source.beats, useAutoEdit.getState(), useStore.getState(), 0, song.b);
 assert(opts.zones[0].cuts?.mode === zone.cuts.mode && opts.zones[0].transitionRate === zone.tr.rate, 'planner reads zone blocks');
+const randomZone = { ...zone, tr: { ...zone.tr, w: { '*': 1 } }, speed: { ...zone.speed, w: { '*': 1 } },
+  fx: [{ moduleId: '*', when: 'cut' as const, chance: 1 }] };
+const randomOpts = zoneOptions([randomZone], source.beats, useAutoEdit.getState(), useStore.getState(), 0, song.b);
+assert(randomOpts.zones[0].transitions?.length > 1 && randomOpts.zones[0].speedBlock?.w.beatPulse === 1 &&
+  randomOpts.zones[0].speedBlock?.w.rewindToCut === 1 && randomOpts.rules.length === 1 &&
+  randomOpts.rules[0].moduleId !== '*', 'random block resolves to usable transitions, speeds and effects');
 const split = splitZone([{ ...zone, t1: 8 }, { ...zone, id: 'next', t0: 8, t1: 12 }], 'z', 4, 'part');
 assert(split.length === 3 && split[0].t1 === 4 && split[1].t0 === 4 && split[1].t1 === 8 && split[1].seeds.cuts !== zone.seeds.cuts,
   'split makes an independent zone at the playhead');

@@ -488,6 +488,30 @@ ok(rotated.shots.every((s, i) => i === 0 || s.mediaId !== rotated.shots[i - 1].m
   const noPop = planEdit({ ...input, media: popMedia, options: options({ pops: { variants: ['step'], per32: 4 }, joints: [joint] }) });
   const yesPop = planEdit({ ...input, media: popMedia, options: options({ pops: { variants: ['step'], per32: 4 }, joints: [{ ...joint, on: true }] }) });
   ok(noPop.pops.length === 0 && yesPop.pops.some((p) => p.b1 === 64), 'joint switch owns the boundary pop');
+
+  const tooClose = planEdit({ ...input, media: popMedia, options: options({
+    pops: { variants: ['step'], per32: 4 },
+    joints: [
+      { ...joint, b: 32, on: true },
+      { ...joint, b: 40, on: true },
+    ],
+  }) });
+  ok(tooClose.pops.some((p) => p.b1 === 32) && !tooClose.pops.some((p) => p.b1 === 40) &&
+    !!tooClose.jointIssues?.find((x) => x.b === 40)?.issues.includes('popSpacing'),
+  'joint closer than 16 beats records popSpacing issue');
+
+  const customMedia = [
+    ...popMedia,
+    { id: 'img-custom', kind: 'image' as const, duration: Infinity, pop: { ok: true, centered: false, cx: 0.2, cy: -0.1, path: 'M0 0L1 0L1 1Z' } },
+  ];
+  const cutoutEdit = { mediaId: 'img-custom', fix: [{ op: 'add' as const, pts: [[0.5, 0.5] as [number, number]], brush: 0.05 }] };
+  const customPop = planEdit({ ...input, media: customMedia, options: options({
+    pops: { variants: ['step'], per32: 4 },
+    joints: [{ ...joint, b: 64, on: true, cutoutMediaId: 'img-custom', cutoutEdit }],
+  }) });
+  const landed = customPop.pops.find((p) => p.b1 === 64);
+  ok(landed?.mediaId === 'img-custom' && landed.cutoutEdit?.fix.length === 1,
+    'joint cutoutMediaId and cutoutEdit propagate to planned pop');
 }
 console.log(fails ? `\n${fails} 項測試失敗` : '\n全部通過');
 if (fails) process.exit(1);

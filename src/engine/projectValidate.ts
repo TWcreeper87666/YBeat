@@ -1,4 +1,5 @@
 import { BUILTIN_MODULES } from '../modules/builtin';
+import { BUILTIN_COMBOS } from '../modules/combos';
 import type { Module } from '../modules/builtin';
 import type { AeDoc } from './projectDoc';
 import { TIMELINE_KEYS, type ProjectDoc, type Timeline } from './projectDoc';
@@ -82,7 +83,8 @@ export function validateProject(input: unknown): ValidProject {
         if (num(speed.rate, `${at}.speed.rate`) > 1) fail(`${at}.speed.rate`);
         if (num(speed.intensity, `${at}.speed.intensity`) > 1) fail(`${at}.speed.intensity`);
         arr(z.fx, `${at}.fx`).forEach((raw, j) => { const fx = obj(raw, `${at}.fx[${j}]`);
-          ref(fx.moduleId, moduleIds, `${at}.fx[${j}].moduleId`);
+          const fxId = id(fx.moduleId, `${at}.fx[${j}].moduleId`);
+          if (!moduleIds.has(fxId) && !BUILTIN_COMBOS.some((c) => c.id === fxId) && !fxId.startsWith('combo:')) fail(`${at}.fx[${j}].moduleId`);
           if (!['beat', 'cut', 'accent', 'drop', 'section'].includes(String(fx.when)) ||
             num(fx.chance, `${at}.fx[${j}].chance`) > 1) fail(`${at}.fx[${j}]`);
         });
@@ -104,6 +106,27 @@ export function validateProject(input: unknown): ValidProject {
       for (const kind of ['pop', 'speed']) Object.entries(obj(joint[kind], `${at}.${kind}`))
         .forEach(([name, weight]) => num(weight, `${at}.${kind}.${name}`));
     }
+    const checkCutout = (value: unknown, at: string) => {
+      if (value === null) return;
+      const cutout = obj(value, at);
+      ref(cutout.mediaId, mediaIds, `${at}.mediaId`);
+      if (cutout.time !== undefined) num(cutout.time, `${at}.time`);
+      if (cutout.fix !== undefined) arr(cutout.fix, `${at}.fix`).forEach((raw, i) => {
+        const fix = obj(raw, `${at}.fix[${i}]`);
+        if (fix.op !== 'add' && fix.op !== 'erase') fail(`${at}.fix[${i}].op`);
+        arr(fix.pts, `${at}.fix[${i}].pts`).forEach((point, j) => {
+          const pair = arr(point, `${at}.fix[${i}].pts[${j}]`);
+          if (pair.length !== 2) fail(`${at}.fix[${i}].pts[${j}]`);
+          pair.forEach((n, k) => num(n, `${at}.fix[${i}].pts[${j}][${k}]`));
+        });
+      });
+    };
+    if (song.jointCards !== undefined) arr(song.jointCards, `${path}.jointCards`).forEach((raw, i) => {
+      const at = `${path}.jointCards[${i}]`, card = obj(raw, at);
+      id(card.id, `${at}.id`);
+      if (card.cutout !== undefined) checkCutout(card.cutout, `${at}.cutout`);
+      if (card.cutouts !== undefined) arr(card.cutouts, `${at}.cutouts`).forEach((cutout, j) => checkCutout(cutout, `${at}.cutouts[${j}]`));
+    });
     for (const key of ['board', 'plan']) if (song[key] !== undefined) {
       const part = obj(song[key], `${path}.${key}`);
       if (key === 'board' && part.locks !== undefined) {
@@ -148,6 +171,13 @@ export function validateProject(input: unknown): ValidProject {
         const pop = obj(x, `${path}.${key}.pops[${i}]`);
         footageRef(pop.mediaId, `${path}.${key}.pops[${i}].mediaId`);
         if (pop.revealMediaId !== undefined) footageRef(pop.revealMediaId, `${path}.${key}.pops[${i}].revealMediaId`);
+        if (pop.extraMediaIds !== undefined) arr(pop.extraMediaIds, `${path}.${key}.pops[${i}].extraMediaIds`).forEach((mId, j) =>
+          footageRef(mId, `${path}.${key}.pops[${i}].extraMediaIds[${j}]`));
+        const checkEdit = (value: unknown, at: string) => { if (value === null) return; const edit = obj(value, at);
+          ref(edit.mediaId, mediaIds, `${at}.mediaId`); };
+        if (pop.cutoutEdit !== undefined) checkEdit(pop.cutoutEdit, `${path}.${key}.pops[${i}].cutoutEdit`);
+        if (pop.cutoutEdits !== undefined) arr(pop.cutoutEdits, `${path}.${key}.pops[${i}].cutoutEdits`).forEach((edit, j) =>
+          checkEdit(edit, `${path}.${key}.pops[${i}].cutoutEdits[${j}]`));
       });
     }
   };

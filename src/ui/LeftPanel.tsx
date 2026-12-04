@@ -98,8 +98,8 @@ export function MediaPanel() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [anchorId, setAnchorId] = useState<string | null>(null);
 
-  // 色板素材不顯示在這裡（在「色板」分頁）
-  const library = useMemo(() => media.filter((m) => !m.color), [media]);
+  // 色板與背景截取圖不顯示在這裡
+  const library = useMemo(() => media.filter((m) => !m.color && !m.hidden), [media]);
   const anims = useStore((s) => s.anims);
   const uses = (id: string) => mediaUseCount({ clips, audios, anims }, id)
     + allTakes().reduce((n, t) => n + mediaUseCount(t, id), 0);
@@ -495,7 +495,7 @@ export function ModulePanel({ kind }: { kind: ModuleKind }) {
  * 模組庫（轉場 / 特效 / 變速）。分頁與屬性面板的挑選視窗共用：
  * 有 onPick = 挑選模式（點一下就選、不試看、不能拖）
  */
-export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onPick?: (id: string) => void; current?: string }) {
+export function ModuleLibrary({ kind, onPick, current, allowCombos = false, excludeIds }: { kind: ModuleKind; onPick?: (id: string) => void; current?: string; allowCombos?: boolean; excludeIds?: string[] }) {
   const all = useStore((s) => s.modules);
   const previewing = usePreviewFx((s) => s.fx?.moduleId);
   const view = useLayout((s) => s.libView[kind] ?? 'grid');
@@ -504,14 +504,15 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
   const [q, setQ] = useState('');
 
   const favSet = new Set(favorites);
-  const ofKind = all.filter((m) => m.kind === kind && m.id !== 'remap-beat');
+  const excluded = new Set(['remap-beat', ...(excludeIds ?? [])]);
+  const ofKind = all.filter((m) => m.kind === kind && !excluded.has(m.id));
   const inCat = (m: Module, c: string) =>
     c === 'all' || (c === 'project' ? !!m.embedded : c === 'custom' ? !m.embedded && !m.builtin : c === 'fav' ? favSet.has(m.id) : c === 'hit' ? isHitFx(m) : c === 'hold' ? !isHitFx(m) : c === 'face' ? canFollow(m) : categoryOf(m) === c);
   const filtered = ofKind.filter((m) => match(m.name, q) && inCat(m, cat));
   const modules = cat === 'fav' ? byFavOrder(filtered, (m) => m.id, favorites) : filtered;
   // 組合：我的組合 + 內建（只有特效分頁；挑選視窗不顯示）
   const myCombos = usePrefs((s) => s.fxCombos);
-  const combos = kind === 'effect' && !onPick ? [...myCombos, ...BUILTIN_COMBOS] : [];
+  const combos = kind === 'effect' && (!onPick || allowCombos) ? [...myCombos, ...BUILTIN_COMBOS] : [];
   const comboMain = (c: FxCombo) => all.find((x) => x.id === c.fx.moduleId);
   const comboInCat = (c: FxCombo, k: string) => {
     if (k === 'all' || k === 'combo') return true;
@@ -528,8 +529,8 @@ export function ModuleLibrary({ kind, onPick, current }: { kind: ModuleKind; onP
         key={c.id}
         className={`lib-item mod mk-effect combo ${previewing === c.id ? 'previewing' : ''}`}
         onPointerDown={(e) => startLibraryDrag(e, { kind: 'module', id: c.id, moduleKind: 'effect' }, name)}
-        onClick={(e) => togglePreview(c.id, e.altKey)}
-        onContextMenu={(e) => comboMenu(e, c)}
+        onClick={(e) => (onPick ? onPick(c.id) : togglePreview(c.id, e.altKey))}
+        onContextMenu={(e) => (onPick ? e.preventDefault() : comboMenu(e, c))}
       >
         {m ? <ModuleThumb m={m} /> : <div className="lib-thumb mod" />}
         {!!c.fx.stack?.length && <span className="combo-count" title={$t('另外疊加 {0} 個特效', c.fx.stack.length)}>+{c.fx.stack.length}</span>}
@@ -958,7 +959,7 @@ function MatteFixButton({ clip }: { clip: Clip }) {
   const on = !!clipEdit(clip);
   return (
     <>
-      <button className={`btn small-h ${on ? 'on-accent' : ''}`} onClick={() => setOpen(true)}><Scissors size={12} /> {$t('修正去背')}</button>
+      <button className={`btn small-h ${on ? 'on-accent' : ''}`} onClick={() => setOpen(true)}><Scissors size={12} /> {$t('修正遮罩')}</button>
       {open && createPortal(<ClipCutoutEditor clipId={clip.id} onClose={() => setOpen(false)} />, document.body)}
     </>
   );

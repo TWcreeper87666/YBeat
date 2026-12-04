@@ -170,6 +170,7 @@ export type DropTarget =
   | { kind: 'aeZoneMedia'; zoneId: string }
   | { kind: 'aeRow'; row: string }
   | { kind: 'aeJoint'; zoneId: string }
+  | { kind: 'aeJointMask'; cardId: string; slotIdx: number; mediaId: string }
     | { kind: 'aeLead'; mediaId: string; setId?: string }
   /** 素材拖到屬性面板裡動畫的某個圖片位置：換那一張 */
   | { kind: 'animSlot'; animId: string; slotId: string }
