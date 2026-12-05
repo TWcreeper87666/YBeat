@@ -17,7 +17,7 @@ import { CodePanel } from './ui/CodePanel';
 import { AiPanel } from './ui/AiPanel';
 import { PickerHost } from './ui/Library';
 import { parseRowKey, useTrackSel } from './ui/trackSel';
-import { Timeline, deleteTracks, duplicateTimeline, mergeOrHint, pasteTimeline } from './ui/Timeline';
+import { Timeline, copySelectedTracks, deleteTracks, duplicateSelectedTracks, duplicateTimeline, mergeOrHint, pasteSelectedTracks, pasteTimeline } from './ui/Timeline';
 import { closeSource, sourceHotkey } from './ui/SourcePanel';
 import { FloatingWindow, PreviewPanel, Slot } from './ui/PreviewPanel';
 import { DockRoot, PANELS, layoutMenuItems, panelMenuItems, useDock, type PanelId } from './ui/Dock';
@@ -813,6 +813,13 @@ function onKey(e: KeyboardEvent) {
   if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && useTrackSel.getState().focus && useTrackSel.getState().keys.length) {
     e.preventDefault();
     return void deleteTracks(useTrackSel.getState().keys.map(parseRowKey));
+  }
+  if (mod && useTrackSel.getState().focus && useTrackSel.getState().keys.length && !e.shiftKey && (k === 'c' || k === 'v' || k === 'd')) {
+    e.preventDefault();
+    if (k === 'c') copySelectedTracks();
+    else if (k === 'v') pasteSelectedTracks();
+    else duplicateSelectedTracks();
+    return;
   }
   // 最後點的是屬性面板的「作用」列：快捷鍵作用在 Hit 上
   if (hitsFocused()) {

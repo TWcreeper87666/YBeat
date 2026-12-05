@@ -35,7 +35,6 @@ export interface RenderCtx {
   modules: Map<string, Module>;
   media: Map<string, Media>;
   /** 有連結音訊的連結 id（這些影片片段本身不出聲） */
-  linked: Set<string>;
 }
 
 
@@ -1893,7 +1892,6 @@ function buildCtx(s: CtxInput, modules = new Map(s.modules.map((m) => [m.id, m])
     tracks: s.tracks,
     modules,
     media,
-    linked: new Set((s.audios ?? []).map((a) => a.link).filter((x): x is string => !!x)),
   };
 }
 

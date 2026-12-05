@@ -1,5 +1,5 @@
 import { $t } from '../../i18n';
-import React from 'react';
+import React, { useContext, useLayoutEffect } from 'react';
 
 import { ArrowLeftRight, Camera, Clapperboard, Gauge, Scissors, Sparkles } from 'lucide-react';
 
@@ -13,7 +13,7 @@ import { animDisplayName } from '../PopPicker';
 
 import { fxCombo } from '../../prefs';
 
-export const JOINT = 420, BETWEEN = 120, PX_PER_SEC = 16;
+export const JOINT = 530, BETWEEN = 120, PX_PER_SEC = 16;
 export const JOINT_TOP = 0, TRACK_TOP = 400, ZONE_TOP = 870, TRACK_H = 310;
 export const defaultWidthFor = (zone: AeZone) => Math.max(640, Math.min(760, 600 + (zone.t1 - zone.t0) * 6));
 export const bezierV = (x0: number, y0: number, x1: number, y1: number, dir0: 1 | -1 = 1) => {
@@ -33,15 +33,14 @@ export type CanvasSizeKind = 'footage' | 'pool' | 'zone' | 'joint' | 'track' | '
 // Heights account for the 36px header plus at least one usable row or empty slot.
 export const CANVAS_SIZE_LIMITS: Record<CanvasSizeKind, { minW: number; maxW: number; minH?: number; maxH?: number }> = {
   // Footage body contains the media chooser; 350 leaves room for its controls below the title.
-  footage: { minW: 350, maxW: 760, minH: 100, maxH: 1400 },
+  footage: { minW: 350, maxW: 760, minH: 220, maxH: 1400 },
   // Card borders (2) + header (36) + body padding (6 + 8) + one 35px piece slot.
-  pool: { minW: 310, maxW: 640, minH: 60, maxH: 1400 },
-  // Zone and joint stack fields in one column below 540px.
-  zone: { minW: 290, maxW: 920, minH: 90, maxH: 1400 },
-  // The joint mask follows the other fields in the narrow layout.
-  joint: { minW: 290, maxW: 640, minH: 90, maxH: 1400 },
+  pool: { minW: 310, maxW: 640, minH: 87, maxH: 1400 },
+  // Zone / joint: header + one 110px field row; fields that don't fit scroll inside the card.
+  zone: { minW: 270, maxW: 920, minH: 165, maxH: 1400 },
+  joint: { minW: 270, maxW: 640, minH: 165, maxH: 1400 },
   // Track stacks title, energy, music and shot lanes; 350 leaves room across the lanes.
-  track: { minW: 350, maxW: 4000, minH: 120, maxH: 1400 },
+  track: { minW: 350, maxW: 4000, minH: 250, maxH: 1400 },
   // Loose pieces have only width: label, slider/select, number and delete control.
   loose: { minW: 250, maxW: 920 },
 };
@@ -65,10 +64,14 @@ export const kindIcon = (kind: BlockKind | 'cuts' | 'shots', size = 11) => {
   if (kind === 'cuts') return <Scissors size={size} className="aeb-kind-icon" />;
   return <Camera size={size} className="aeb-kind-icon" />;
 };
+/** 畫布物件（data-node）的 z-index；沒點過的回 undefined，照 CSS 預設 */
+export const NodeZ = React.createContext<(node: string) => number | undefined>(() => undefined);
+/** Shift / Ctrl / Cmd：加入或移出多選 */
+export const multiKey = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => e.shiftKey || e.ctrlKey || e.metaKey;
 export type StartResize = (id: string, dir: ResizeDir, startWidth: number, e: React.PointerEvent<HTMLElement>) => void;
 export function CanvasBlock({
   className, style, dataAttrs, cardRef, selected, dragging, locked,
-  onSelect, onContextMenu, onFocusCanvas, children, ports, resize,
+  onSelect, onMove, onContextMenu, onFocusCanvas, children, ports, resize,
 }: {
   className: string;
   style: React.CSSProperties;
@@ -78,22 +81,33 @@ export function CanvasBlock({
   dragging?: boolean;
   locked?: boolean;
   onSelect?: (additive: boolean) => void;
+  /** 鎖住時整塊當成一個整體：按在哪裡都拖曳整塊 */
+  onMove?: (e: React.PointerEvent<HTMLElement>) => void;
   onContextMenu?: (e: React.MouseEvent<HTMLElement>) => void;
   onFocusCanvas?: () => void;
   children: React.ReactNode;
   ports?: React.ReactNode;
   resize?: React.ReactNode;
 }) {
+  const zFor = useContext(NodeZ);
+  const node = dataAttrs?.['data-node'];
+  const z = node ? zFor(node) : undefined;
   return <article ref={cardRef}
     className={`${className} ${selected ? 'selected' : ''} ${locked ? 'locked' : ''} ${dragging ? 'dragging-node' : ''}`}
-    style={style}
+    style={z == null ? style : { ...style, zIndex: z }}
     {...dataAttrs}
     onPointerDown={(e) => {
       e.stopPropagation();
       const target = e.target as HTMLElement;
+      if (locked && onMove && !e.currentTarget.querySelector(':scope > header')?.contains(target) && !target.closest('.aeb-link-port, .aeb-resize-handle')) {
+        if (!(selected && !multiKey(e))) onSelect?.(multiKey(e));
+        onFocusCanvas?.();
+        onMove(e);
+        return;
+      }
       if (target.closest('input, textarea, select, [contenteditable]')) return;
       if (target.closest('.aeb-link-port, .aeb-shot-block, header button, .aeb-card-icon, .aeb-piece button, .aeb-field-toggle')) return;
-      if (!(selected && !e.shiftKey)) onSelect?.(e.shiftKey);
+      if (!(selected && !multiKey(e))) onSelect?.(multiKey(e));
       onFocusCanvas?.();
     }}
     onClick={(e) => {
@@ -103,7 +117,7 @@ export function CanvasBlock({
     onContextMenu={(e) => {
       if (!onContextMenu) return;
       const title = e.currentTarget.querySelector(':scope > header');
-      if (!title?.contains(e.target as Node)) {
+      if (!locked && !title?.contains(e.target as Node)) {
         // 內容區只有自己提供複製等操作的 section / piece 才開選單。
         e.preventDefault();
         e.stopPropagation();
@@ -135,4 +149,22 @@ export function pieceLabel(kind: BlockKind, id: string): string {
   if (kind === 'speed' && SPEED_NAMES[id as SpeedVariant]) return $t(SPEED_NAMES[id as SpeedVariant]);
   const modules = useStore.getState().modules;
   return displayName(modules.find((m) => m.id === id)?.name ?? fxCombo(id)?.name ?? id);
+}
+
+/** 拉過高度的方塊裡，清單最少保留的高度（約 3 個方塊） */
+const MIN_LIST_H = 86;
+/**
+ * 拉過高度的分段 / 段落進場：每個欄位的最小高度 = 清單以外的內容 + 清單（最多 MIN_LIST_H），
+ * grid 依這個最小值分配高度，比內容高度小的清單才會自己捲；收合的欄位只剩標題列。
+ */
+export function useFieldMins(cardRef: React.RefObject<HTMLElement>, sized: boolean) {
+  useLayoutEffect(() => {
+    const fields = cardRef.current?.querySelectorAll<HTMLElement>(':scope > .aeb-card-fields > *');
+    fields?.forEach((field) => {
+      if (!sized) { field.style.minHeight = ''; return; }
+      const list = field.querySelector<HTMLElement>(':scope > .aeb-block-slot');
+      const rest = field.scrollHeight - (list?.offsetHeight ?? 0);
+      field.style.minHeight = `${rest + Math.min(list?.scrollHeight ?? 0, MIN_LIST_H)}px`;
+    });
+  });
 }

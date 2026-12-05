@@ -247,7 +247,8 @@ export function keepPlanMedia(prep: Prep, oldPrep: Prep | null, plan: EditPlan):
 
 export function rerollSongJoints(song: AeSong, locks: readonly string[], popChoices: readonly string[], speedChoices: readonly string[], rng = Math.random): AeSong {
   if (locks.includes('all') || locks.includes('joints')) return song;
-  const zoneLocked = (id: string | undefined) => !!id && !!song.zones?.find((z) => z.id === id && blockLocked(z, 'joints', [], locks));
+  const zoneLocked = (id: string | undefined) => !!id && !!song.zones?.find((z, index) => z.id === id &&
+    (song.lockedEntrances?.includes(index) || blockLocked(z, 'joints', [], locks)));
   if (song.jointCards) return { ...song, jointCards: song.jointCards.map((card) => card.locked || zoneLocked(card.zoneId)
     ? card : rerollJointCard(card, popChoices, speedChoices, rng)) };
   if (!song.joints) return song;

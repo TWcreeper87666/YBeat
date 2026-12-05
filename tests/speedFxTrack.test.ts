@@ -11,7 +11,7 @@ import { setTrackFixture } from './trackFixtures';
 const media = { id: 'v', name: 'v', kind: 'video' as const, url: 'v', width: 20, height: 20, duration: 30, hasAudio: true };
 const modules = new Map(BUILTIN_MODULES.map((m) => [m.id, m]));
 const tracks = { video: [{ id: 'v0' }, { id: 'v1' }], fx: [{ id: 'f0', level: 1 }], audio: [{ id: 'a0' }] };
-const clip = makeClip({ id: 'c', mediaId: 'v', trackId: 'v0', start: 0, duration: 6, in: 1 });
+const clip = makeClip({ id: 'c', mediaId: 'v', trackId: 'v0', start: 0, duration: 6, in: 1, audio: { volume: 1, fadeIn: 0, fadeOut: 0 } });
 const block: FxItem = { id: 'b', kind: 'remap', moduleId: 'remap-speed', params: {}, remap: { moduleId: 'remap-speed', params: { speed: 2 } }, trackId: 'f0', start: 1, duration: 2 };
 const ctx = { effects: [block], tracks, modules };
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-5, `${a} != ${b}`);

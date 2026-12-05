@@ -3,11 +3,14 @@
  * 片段的 in / duration = 播放那一版的哪一段，就像把那一版輸出成影片再拖進來。
  * 時間換算：那一版的時間 u 在主時間軸上 = block.start + (u - block.in)。
  */
-import type { AnimItem, AudioClip, Clip, FxItem } from '../store';
+import { clipAudioInput, type AnimItem, type AudioClip, type Clip, type FxItem } from '../store';
 import type { AeTake } from './autoEditSettings';
 import { audioShiftIn } from './audioFx';
 import { newTrack, type Tracks } from './tracks';
 import type { Timeline } from './projectDoc';
+
+/** A nested clip keeps its source timeline mapping after being trimmed into a block. */
+export type NestedAudio = AudioClip & { remapOrigin?: { clip: Clip; localOffset: number } };
 
 // 這個檔案被混音 / 渲染這些底層模組用到：不直接 import useAutoEdit（會造成循環載入），由 autoEditSettings 註冊
 // 放在 globalThis：開發時熱更新會產生新的模組實體，註冊要讓新舊兩邊都看得到同一份
@@ -56,23 +59,25 @@ export function patchTake(id: string, fn: (t: AeTake) => AeTake) {
 }
 
 /** 這一塊播放範圍裡的聲音（換成主時間軸時間，範圍外的切掉，套上片段的音量 / 軌道靜音） */
-export function nestedAudios(block: Clip, take: AeTake, mutedTrack = false): AudioClip[] {
-  if (mutedTrack || block.muted || (block.volume ?? 1) <= 0) return [];
+export function nestedAudios(block: Clip, take: AeTake, mutedTrack = false): NestedAudio[] {
+  if (mutedTrack) return [];
   const w0 = block.in, w1 = block.in + block.duration, off = block.start - block.in;
-  const out: AudioClip[] = [];
-  for (const a of take.audios) {
+  const out: NestedAudio[] = [];
+  const inputs: NestedAudio[] = [...take.audios, ...take.clips.flatMap((c) => { const input = clipAudioInput(c); return input ? [{ ...input, remapOrigin: { clip: c, localOffset: 0 } }] : []; })];
+  for (const a of inputs) {
     const a0 = Math.max(a.start, w0), a1 = Math.min(a.start + a.duration, w1);
     if (a1 - a0 < 1e-4) continue;
     const cut = a0 - a.start;
     out.push({ ...a, id: `${block.id}:${a.id}`, start: a0 + off, duration: a1 - a0, in: cut > 0 ? audioShiftIn(a, cut) : a.in,
-      volume: a.volume * (block.volume ?? 1), fadeIn: cut > 0 ? 0 : a.fadeIn, fadeOut: a.start + a.duration > w1 + 1e-4 ? 0 : a.fadeOut,
+      remapOrigin: a.remapOrigin && { ...a.remapOrigin, localOffset: cut },
+      volume: a.volume, fadeIn: cut > 0 ? 0 : a.fadeIn, fadeOut: a.start + a.duration > w1 + 1e-4 ? 0 : a.fadeOut,
       keys: undefined, link: undefined, take: undefined });
   }
   return out;
 }
 
 /** 主時間軸的音訊 + 每一塊自動剪輯裡的聲音（混音、節拍、音訊反應用） */
-export function withNestedAudios(s: { clips: Clip[]; audios: AudioClip[]; tracks?: Tracks }): AudioClip[] {
+export function withNestedAudios(s: { clips: Clip[]; audios: AudioClip[]; tracks?: Tracks }): NestedAudio[] {
   const blocks = s.clips.filter((c) => c.nest);
   if (!blocks.length) return s.audios;
   const out = [...s.audios];

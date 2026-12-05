@@ -7,7 +7,7 @@ import { stopLibraryPreview } from './SourcePanel';
 import { openLeadDialog } from './LeadDialog';
 import { $t, displayName } from '../i18n';
 import type React from 'react';
-import { TR_BLOCK_DUR, attachedAudioIds, comboClipFx, keyOf, trackAt, uid, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
+import { TR_BLOCK_DUR, comboClipFx, keyOf, trackAt, uid, useStore, mediaUsable, parseKey, spansOf, type Clip, type FxItem, type PlacementGhost, type TimelineDropMode, type TrackKind } from '../store';
 import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
 import { showPendingPlacement } from './Timeline';
 import { parseDuration } from '../engine/params';
@@ -313,9 +313,8 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   let time = Math.max(0, snapFrame((x - laneEl.getBoundingClientRect().left) / pps));
   let snapped: number | null = null;
   if (snapActive()) {
-    const attached = attachedAudioIds(s);
     const pts = [0, useSession.getState().time, ...beatSnapPoints(), ...s.markers.map((m) => m.t)];
-    for (const it of [...s.clips, ...s.effects, ...s.anims, ...s.audios.filter((a) => !attached.has(a.id))]) pts.push(it.start, it.start + it.duration);
+    for (const it of [...s.clips, ...s.effects, ...s.anims, ...s.audios]) pts.push(it.start, it.start + it.duration);
     const r = snapSpan(time, info.dur, pts, SNAP_PX / pps);
     time = r.start;
     snapped = r.line;

@@ -64,7 +64,6 @@ export function animTrialCtx(base: RenderCtx, trial: AnimTrial, t: number, now: 
       videoTracks: [[under], []],
       tracks: { video: [{ id: under.trackId }, { id: 'trial-top' }], fx: [], audio: [] },
       media: new Map([...base.media, ...[scene, ...people, reveal].map((m) => [m.id, m] as const)]),
-      linked: new Set(),
     },
     t: local,
   };

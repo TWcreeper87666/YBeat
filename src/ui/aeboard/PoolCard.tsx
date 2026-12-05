@@ -62,7 +62,7 @@ export function PoolCards({ stPools, poolBox, defaultPoolIdFor, pieceDrag, selec
           };
           const count = Object.keys(pool.w).length;
           return <CanvasBlock key={pool.id} className={`aeb-settings-card aeb-pool-card ${pool.kind} ${isDefault ? 'is-default' : ''} ${box.height ? 'is-sized' : ''}`}
-            dataAttrs={{ 'data-pool-id': pool.id }}
+            dataAttrs={{ 'data-pool-id': pool.id, 'data-node': `pool:${pool.id}` }}
             style={{ left: box.left, top: box.top, width: box.width, minHeight: CANVAS_SIZE_LIMITS.pool.minH, ...(box.height ? { height: box.height } : {}) }}
             selected={selectedNodes.includes(`pool:${pool.id}`)}
             onSelect={(add) => selectNode(`pool:${pool.id}`, add)}

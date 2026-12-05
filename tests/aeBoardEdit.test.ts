@@ -8,7 +8,7 @@ import { DEFAULT_OPTIONS, RECIPES } from '../src/engine/autoEdit';
 import { footageSignature, planBoard, songSource, songZones, zoneOptions, type MusicSource, type Prep } from '../src/engine/autoEditApply';
 import { STYLES } from '../src/engine/autoEditStyles';
 import { allAeFootage, linkTemplateEntrances, saveMyStyle, songFromTemplate, styleSettings, useAutoEdit, type MyStyle } from '../src/engine/autoEditSettings';
-import { applyTemplate, blockLocked, deleteZone, mergeZone, rerollJointCard, rerollZone, splitZone, zoneTemplate } from '../src/engine/aeBlocks';
+import { applyTemplate, blockLocked, deleteZone, mergeZone, moveZoneBoundary, evenCuts, clearFixedRange, rerollJointCard, rerollZone, splitZone, zoneBoundaryBeat, zoneTemplate } from '../src/engine/aeBlocks';
 import { beatSeconds, secondsBeat } from '../src/ui/aeboard/beatView';
 import { pinBoardShot } from '../src/ui/aeboard/trackLayout';
 import { keepPlanMedia, replaceJointMaskPlan, rerollSongJoints, setBoardShotPinned, splicePlanSegments, useAeBoardEdit } from '../src/engine/aeBoardEdit';
@@ -118,6 +118,13 @@ assert(setBoardShotPinned(first.plan.shots[0].b0, false) && useAutoEdit.getState
   useAutoEdit.getState().song?.plan === first.plan, 'unpin keeps the current plan');
 
 const base = zoneTemplate(useAutoEdit.getState());
+assert(base.cuts.mode === 'energy', 'new zones use energy cut density');
+const boundaryBeats = Array.from({ length: 16 }, (_, i) => ({ down: i % 4 === 0 }));
+assert(zoneBoundaryBeat(6.8, 5, 11, boundaryBeats) === 8, 'boundary snaps to a downbeat within neighbors');
+assert(zoneBoundaryBeat(10.9, 5, 11, boundaryBeats) === 8, 'boundary cannot snap beyond adjacent boundary');
+assert(zoneBoundaryBeat(6.8, 5, 11, boundaryBeats, true) === 6.8125, 'Alt uses fine unsnapped movement');
+const movedBoundary = moveZoneBoundary([{ ...base, id: 'a', t0: 0, t1: 8 }, { ...base, id: 'b', t0: 8, t1: 12, groupId: 'a' }, { ...base, id: 'c', t0: 12, t1: 16 }], 'b', 6);
+assert(movedBoundary[0].t1 === 6 && movedBoundary[1].t0 === 6 && movedBoundary[1].groupId === 'a' && movedBoundary[2].t0 === 12, 'boundary moves both edges without changing group links');
 const zone = { id: 'z', t0: 0, t1: 8, ...base, locks: ['tr'] };
 assert(blockLocked(zone, 'tr') && !blockLocked(zone, 'cuts'), 'field lock is local');
 const styled = applyTemplate(zone, { ...base, cuts: { mode: 'drum' as const, jitter: 0 }, tr: { w: {}, rate: 0 } });
@@ -170,8 +177,9 @@ const linkedTemplate = { ...template, arrangement: { ...template.arrangement!, j
   { id: 'entrance', zoneId: distant[1].id, pop: { step: 1 }, speed: {}, seed: 7 },
 ] } } as MyStyle;
 const linkedFit = songFromTemplate(linkedTemplate, { ...song, a: 2, b: 14 });
-assert(linkedFit.jointCards?.length === 1 && linkedFit.jointCards[0].zoneId === linkedFit.zones?.[1].id,
-  'saved entrance link follows the remapped segment');
+assert(linkedFit.jointCards?.length === 2 && linkedFit.jointCards[0].zoneId === linkedFit.zones?.[1].id &&
+  linkedFit.jointCards[1].zoneId === linkedFit.zones?.[2].id,
+  'saved entrance link follows the remapped segment and missing entrances are filled');
 const disconnected = linkTemplateEntrances({ ...song, jointCards: [] }, distant, ['step']);
 assert(disconnected.jointCards?.length === 0, 'explicitly disconnected entrances stay disconnected');
 const builtinApplied = linkTemplateEntrances({ ...song, jointCards: [] }, distant, ['step'], true);
@@ -179,8 +187,21 @@ assert(builtinApplied.jointCards?.length === 2 && builtinApplied.jointCards.ever
   'built-in template connects entrances even after an empty card arrangement');
 const looseEntrance = { id: 'existing-entrance', pop: { step: 1 }, speed: {}, seed: 7 };
 const reusedEntrance = linkTemplateEntrances({ ...song, jointCards: [looseEntrance] }, distant, ['step'], true);
-assert(reusedEntrance.jointCards?.find((card) => card.id === looseEntrance.id)?.zoneId === distant[1].id,
-  'built-in template reconnects an existing loose entrance card');
+assert(reusedEntrance.jointCards?.length === 3 && reusedEntrance.jointCards[0].id === looseEntrance.id &&
+  reusedEntrance.jointCards[0].zoneId === undefined && reusedEntrance.jointCards.slice(1).every((card) => card.id !== looseEntrance.id && !!card.zoneId),
+  'built-in template preserves a loose entrance and creates new cards for empty positions');
+const switchedEntrance = songFromTemplate(linkedTemplate, { ...song, jointCards: [looseEntrance] });
+assert(switchedEntrance.jointCards?.length === 3 && switchedEntrance.jointCards[0].id === looseEntrance.id &&
+  switchedEntrance.jointCards[0].zoneId === undefined && switchedEntrance.jointCards.slice(1).every((card) => !!card.zoneId),
+  'saved template preserves the loose entrance and fills both positions');
+const lockedSong = { ...song, jointCards: [looseEntrance], lockedEntrances: [1] };
+const lockedBuiltin = linkTemplateEntrances(lockedSong, distant, ['step'], true);
+assert(lockedBuiltin.jointCards?.length === 2 && lockedBuiltin.jointCards[0].zoneId === undefined &&
+  lockedBuiltin.jointCards[1].zoneId === distant[2].id, 'locked node prevents built-in template entrance');
+const lockedSaved = songFromTemplate(linkedTemplate, lockedSong);
+assert(lockedSaved.lockedEntrances?.includes(1) && lockedSaved.jointCards?.filter((card) => !!card.zoneId).length === 1 &&
+  lockedSaved.jointCards.find((card) => !!card.zoneId)?.zoneId === lockedSaved.zones?.[2].id,
+  'locked node survives remapped zone IDs and prevents saved template entrance');
 useAutoEdit.setState({ song: { ...song, zones: distant } });
 saveMyStyle('full arrangement');
 assert(useAutoEdit.getState().myStyles.find((style) => style.name === 'full arrangement')?.arrangement?.zones.length === 3,
@@ -198,3 +219,11 @@ assert(focusedFootage?.focuses?.length === 2, 'media segment retains multiple re
 const focusedPlan = planBoard({ ...prep, media: [focusedFootage!], extra: new Map() }).plan;
 assert(focusedPlan.shots.length > 0 && focusedPlan.shots.every((shot) => shot.focus && savedFocuses.some((point) => point.x === shot.focus?.x)),
   'reused media segment applies a saved focus point to each shot');
+
+const even = evenCuts({ cuts: [1, 5, 9], fixedRanges: [[12, 14]] }, 4, 8, 4, 16);
+assert(JSON.stringify(even.cuts) === JSON.stringify([1, 4, 5, 6, 7, 8, 9]), 'even split replaces cuts inside the range with equal parts');
+assert(JSON.stringify(even.fixedRanges) === JSON.stringify([[4, 8], [12, 14]]), 'even split records a fixed range');
+const evenMerged = evenCuts(even, 7, 13, 2, 16);
+assert(JSON.stringify(evenMerged.fixedRanges) === JSON.stringify([[4, 14]]), 'overlapping fixed ranges merge');
+const cleared = clearFixedRange(even, 5);
+assert(JSON.stringify(cleared.cuts) === JSON.stringify([1, 4, 8, 9]) && cleared.fixedRanges.length === 1, 'restore auto cuts keeps range ends only');

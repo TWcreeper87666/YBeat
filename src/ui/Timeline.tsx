@@ -13,7 +13,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { create } from 'zustand';
 import {
   trSelId, type TrScope, type TrSide,
-  attachedAudioIds, linkedAudioOf,
+  clipAudioInput,
   KIND_OF, LIST, TRACK_H, fxLevel, itemSpeed, keyOf, laneOf, mediaUsable, parseKey, projectDuration, spansOf, stretchPatch, trackAt, trackIndex, trackLocked, useStore, displayRows,
   type AnyItem, type AnimItem, type AudioClip, type Clip, type DropFit, type FxItem, type ItemType, type Media, type PasteResult, type PlacementGhost, type TrackKind, type Tracks, type TimelineDropMode,
 } from '../store';
@@ -34,7 +34,7 @@ import { revealMedia, useDock } from './Dock';
 import { panScroll } from './middlePan';
 import { alignSelectedAnims } from '../engine/animPlace';
 import { animBeatsAligned } from '../engine/animation';
-import { beatRemapAligned } from '../engine/beatRemap';
+import { alignBeatRemap, beatModuleId, beatRemapAligned } from '../engine/beatRemap';
 import { takeById } from '../engine/takes';
 import { expandBlock } from '../engine/takeExpand';
 import { LabelSplit } from './tl/TimelineFrame';
@@ -125,9 +125,8 @@ export function duplicateTimeline() {
 function trackItemKeys(kind: TrackKind, idx: number, from?: number): string[] {
   const s = useStore.getState();
   const type: ItemType = kind === 'video' ? 'clip' : kind === 'fx' ? 'effect' : 'audio';
-  const attached = type === 'audio' ? attachedAudioIds(s) : null;
   return (s[LIST[type]] as AnyItem[])
-    .filter((x) => x.trackId === trackAt(s.tracks, kind, idx) && !attached?.has(x.id) && (from === undefined || x.start + x.duration > from + 1e-6))
+    .filter((x) => x.trackId === trackAt(s.tracks, kind, idx) && (from === undefined || x.start + x.duration > from + 1e-6))
     .sort((a, b) => a.start - b.start)
     .map((x) => keyOf(type, x.id));
 }
@@ -378,7 +377,7 @@ function clipMaxDur(c: Clip): number {
   const s = useStore.getState();
   const m = s.media.find((x) => x.id === c.mediaId);
   if (!m || m.kind !== 'video' || m.missing) return Infinity;
-  const la = c.audioWarp ? linkedAudioOf(s, c) : undefined;
+  const la = clipAudioInput(c);
   if (la) return c.in + audioLocalTime(la, m.duration);
   const sp = plainSpeed(c, makeCtx(s).modules);
   return sp ? c.in + (m.duration - c.in) / sp : Infinity;
@@ -390,6 +389,15 @@ function openItemEditor(type: 'clip' | 'effect' | 'anim' | 'audio', id: string) 
   const s = useStore.getState();
   if (useSession.getState().selection?.type !== type || useSession.getState().selection!.id !== id) s.select({ type, id });
   openEditorWindow();
+}
+
+/** 播放中拖曳方塊：真的開始拖才暫停，放開（有放置選單 = 選完之後）再繼續播 */
+function dragPause() {
+  let paused = false;
+  return {
+    pause() { if (!paused && useSession.getState().playing) { paused = true; useSession.getState().setPlaying(false); } },
+    resume() { if (paused) { paused = false; useSession.getState().setPlaying(true); } },
+  };
 }
 
 function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
@@ -433,11 +441,13 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
   const x0 = e.clientX, y0 = e.clientY;
   const g0 = timeAtX(e.clientX);
   let moved = false;
+  const play = dragPause();
 
   listen(
     (ev) => {
       if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
       moved = true;
+      play.pause();
       let dt = qf(it.start + timeAtX(ev.clientX) - g0) - it.start;
       const a = nearest(it.start + dt, pts);
       const b = nearest(it.start + it.duration + dt, pts);
@@ -462,13 +472,10 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
         patches[keyOf(g.type, g.it.id)] = p;
       }
       useStore.getState().patchItems(patches);
-      if (dTrack) useStore.getState().setActiveTrack({ kind, id: trackAt(st.tracks, kind, ti(it.trackId) + dTrack) });
       if (inside) useSession.getState().setTime(head + fdt);
       const current = useStore.getState();
-      const attached = attachedAudioIds(current);
       const visualLane = (t: ItemType, x: AnyItem) => {
-        const parent = t === 'audio' && attached.has(x.id) ? current.clips.find((c) => c.link && c.link === x.link) : undefined;
-        return parent ? laneOf('clip', parent.trackId) : laneOf(t, x.trackId);
+        return laneOf(t, x.trackId);
       };
       const movedSpans = (['clip', 'effect', 'audio', 'anim'] as ItemType[]).flatMap((t) =>
         (current[LIST[t]] as AnyItem[]).filter((x) => movingKeys.has(keyOf(t, x.id)))
@@ -502,7 +509,8 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
           unsub();
           if (mode) useStore.getState().resolveTimelineDrop([...movingKeys], mode);
           endHistoryTransaction(!!mode);
-              clearMovePreview();
+          clearMovePreview();
+          play.resume();
         };
         const unsub = useMenu.subscribe((s) => {
           if (s.menu?.owner !== owner) queueMicrotask(() => { if (useMenu.getState().menu?.owner !== owner) finish(); });
@@ -511,6 +519,7 @@ function itemPointerDown(e: React.PointerEvent, type: ItemType, it: AnyItem) {
       } else if (moved) {
         endHistoryTransaction(true);
         clearMovePreview();
+        play.resume();
       }
       if (!moved && already && useSession.getState().selected.length > 1 && !it.link && !it.group) S.select({ type, id: it.id });
     },
@@ -584,29 +593,14 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
     const inPoint = itemType === 'effect' ? 0 : (item as Clip | AudioClip).in ?? 0;
     return { min: item.start + 0.05, max: item.start + sourceMax - inPoint };
   };
-  const addLinkedAudioPatch = (patches: Record<string, Partial<AnyItem>>, clip: Clip, edge: number, reset = false) => {
-    const audio = linkedAudioOf(S, clip);
-    if (!audio) return;
-    let patch: Partial<AudioClip>;
-    if (side === 'r') {
-      patch = { duration: Math.max(0.05, edge - audio.start) };
-    } else {
-      const delta = edge - clip.start;
-      patch = {
-        start: audio.start + delta,
-        duration: Math.max(0.05, audio.duration - delta),
-        in: audioShiftIn(audio, delta),
-      };
-    }
-    patches[keyOf('audio', audio.id)] = reset ? { ...audio, ...patch } : patch;
-  };
   let moved = false;
+  const play = dragPause();
   let speedMode = false;
   let lastClientX = x0;
   const move = (ev: { clientX: number; ctrlKey: boolean; metaKey: boolean }) => {
     lastClientX = ev.clientX;
     if (!moved && Math.abs(ev.clientX - x0) < 3) return;
-    if (!moved) beginHistoryTransaction();
+    if (!moved) { beginHistoryTransaction(); play.pause(); }
     moved = true;
     const edgeBase = side === 'r' ? end : it.start;
     const d = qf(edgeBase + timeAtX(ev.clientX) - g0) - edgeBase;
@@ -627,16 +621,10 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           const itemPatch = stretchPatch(itemType, item, anchor, sc);
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
           resizedSpans.push({ lane: laneOf(itemType, item.trackId), start: itemPatch.start!, duration: itemPatch.duration! });
-          if (itemType === 'clip') {
-            const audio = linkedAudioOf(S, item as Clip);
-            if (!audio) continue;
-            const audioPatch = stretchPatch('audio', audio, anchor, sc) as Partial<AudioClip>;
-            patches[keyOf('audio', audio.id)] = speedMode !== speeding ? { ...audio, ...audioPatch } : audioPatch;
-          }
         }
         patch = patches[key] as Partial<Clip>;
       } else {
-        patches[key] = speedMode !== speeding ? { ...it, ...patch } : patch;
+        patches[key] = (speedMode !== speeding ? { ...it, ...patch } : patch) as Partial<AnyItem>;
         resizedSpans.push({ lane, start: patch.start!, duration: patch.duration! });
       }
       useOp.setState({ op: { key, kind: 'stretch', text: `${((itemSpeed(type, it) ?? 1) / sc).toFixed(2)}×`, keys: [key] } });
@@ -656,7 +644,6 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           const itemPatch = { duration };
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
           resizedSpans.push({ lane: laneOf(itemType, item.trackId), start: item.start, duration });
-          if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, edge, speedMode !== speeding);
         } else {
           const minStart = itemStartBounds(itemType, item).min;
           const start = Math.min(itemEnd - 0.05, Math.max(minStart, edge));
@@ -668,7 +655,6 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
           };
           patches[keyOf(itemType, item.id)] = (speedMode !== speeding ? { ...item, ...itemPatch } : itemPatch) as Partial<AnyItem>;
           resizedSpans.push({ lane: laneOf(itemType, item.trackId), start, duration: itemPatch.duration! });
-          if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, start, speedMode !== speeding);
         }
       }
       patch = patches[key] as Partial<Clip>;
@@ -678,7 +664,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
       patch = { duration: Math.min(maxEnd - inT, Math.max(0.05, sn.v - it.start)) };
       showEffectiveSnap(sn, it.start + patch.duration!);
       trimView('r', it.start, patch.duration!);
-      patches[key] = speedMode !== speeding ? { ...it, ...patch } : patch;
+      patches[key] = (speedMode !== speeding ? { ...it, ...patch } : patch) as Partial<AnyItem>;
       resizedSpans.push({ lane, start: it.start, duration: patch.duration! });
     } else {
       const sn = nearest(it.start + d, pts, pps);
@@ -690,7 +676,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
       // 素材起點跟著移動（考慮速度：2× 時拉 1 秒 = 素材 2 秒）
       if (hasIn) patch.in = type === 'audio' ? audioShiftIn(it as AudioClip, s - it.start) : Math.max(0, inT + (s - it.start) * (itemSpeed(type, it) ?? 1));
       trimView('l', s, 0);
-      patches[key] = speedMode !== speeding ? { ...it, ...patch } : patch;
+      patches[key] = (speedMode !== speeding ? { ...it, ...patch } : patch) as Partial<AnyItem>;
       resizedSpans.push({ lane, start: patch.start!, duration: patch.duration! });
     }
     if (!speeding) {
@@ -731,6 +717,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
     if (!Object.keys(useMovePreview.getState().affected).length) {
       endHistoryTransaction(true);
       clearMovePreview();
+      play.resume();
       return;
     }
     const owner = `timeline-resize-${Date.now()}`;
@@ -750,7 +737,6 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
             if (side === 'r') {
               const duration = Math.max(0.05, Math.min(itemEndBounds(itemType, item).max - item.start, edge - item.start));
               patches[keyOf(itemType, item.id)] = { ...item, duration };
-              if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, item.start + duration, true);
             } else {
               const speed = itemSpeed(itemType, item) ?? 1;
               const start = Math.max(edge, itemStartBounds(itemType, item).min);
@@ -760,7 +746,6 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
                 duration: itemEnd - start,
                 ...(itemHasIn(itemType, item) ? { in: itemType === 'audio' ? audioShiftIn(item as AudioClip, start - item.start) : Math.max(0, ((item as Clip | AudioClip).in ?? 0) + (start - item.start) * speed) } : {}),
               };
-              if (itemType === 'clip') addLinkedAudioPatch(patches, item as Clip, start, true);
             }
           }
           useStore.getState().patchItems(patches);
@@ -779,6 +764,7 @@ function resizeItem(e: React.PointerEvent, type: ItemType, it: AnyItem, side: 'l
       }
       endHistoryTransaction(!!mode);
       clearMovePreview();
+      play.resume();
     };
     const unsub = useMenu.subscribe((s) => {
       if (s.menu?.owner !== owner) queueMicrotask(() => { if (useMenu.getState().menu?.owner !== owner) finish(); });
@@ -905,7 +891,8 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
   const grouped = sel.some(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)?.group);
   if (linked) items.push({ label: $t('取消影音連結'), action: () => S.unlinkSelected() });
   else if (sel.some((x) => x.type === 'clip') && sel.some((x) => x.type === 'audio')) items.push({ label: $t('連結影片與音訊'), action: () => S.linkSelected() });
-  if (type === 'clip' && media?.kind === 'video' && media.hasAudio && !(it as Clip).audioSplit) {
+  if (type === 'clip' && (it as Clip).audio) {
+    items.push({ label: $t('分離音訊'), action: () => { if (!S.detachClipAudio(it.id)) toast($t('鎖定軌道無法分離音訊'), 'error'); } });
     items.push({
       label: $t('移除聲音'),
       action: () => {
@@ -927,13 +914,12 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     if (t !== 'clip') return [];
     const c = st.clips.find((x) => x.id === id);
     const m = c && st.media.find((x) => x.id === c.mediaId);
-    if (!c || !m?.hasAudio) return [];
-    const linked = linkedAudioOf(st, c);
-    return linked ? [{ type: 'audio' as const, id: linked.id, muted: linked.muted }] : !c.audioSplit ? [{ type: 'clip' as const, id, muted: c.muted }] : [];
+    if (!c?.audio || !m?.hasAudio) return [];
+    return [{ type: 'clip' as const, id, muted: c.audio.muted }];
   });
   if (sound.length) items.push({ label: $t(sound.every((x) => x.muted) ? '取消靜音' : '靜音'), action: () => {
     const muted = sound.every((x) => x.muted) ? undefined : true;
-    useStore.getState().patchItems(Object.fromEntries(sound.map((x) => [`${x.type}:${x.id}`, { muted }])));
+    for (const x of sound) x.type === 'clip' ? useStore.getState().updateClipAudio(x.id, { muted }) : useStore.getState().updateAudio(x.id, { muted });
   } });
   // 動畫：複製 / 貼上圖片列表（多選 = 貼到所有選取的動畫）
   if (type === 'anim') {
@@ -1127,8 +1113,10 @@ function useOpCls(k: string) {
 
 interface ClipViewProps {
   c: Clip;
+  /** 跟拍變速沒對齊節拍（在外面算，移動音樂時才會更新） */
+  offBeat: boolean;
   m: Media | undefined;
-  /** 連結的音訊（畫在片段下半部，跟影片一體） */
+  /** Sound carried by the video clip. */
   la?: AudioClip;
   name: string;
   pps: number;
@@ -1140,25 +1128,31 @@ interface ClipViewProps {
 }
 
 /** 片段有追蹤：時間軸上的小標記（進度看底部的進度條） */
-function JumpBadge({ type, item, section, title, children, className = '' }: {
-  type: ItemType; item: AnyItem; section?: string; title: string; children: React.ReactNode; className?: string;
+type BadgeQuick = { label: string; action: () => void };
+const badgeTitle = (title: string, quick?: BadgeQuick) => quick ? `${title} · ${$t('Alt+點：{0}', quick.label)}` : title;
+
+function JumpBadge({ type, item, section, title, children, className = '', quick }: {
+  type: ItemType; item: AnyItem; section?: string; title: string; children: React.ReactNode; className?: string; quick?: BadgeQuick;
 }) {
-  return <button type="button" className={`badge click ${className}`} title={title}
+  return <button type="button" className={`badge click ${className}`} title={badgeTitle(title, quick)}
     onPointerDown={(e) => e.stopPropagation()}
     onDoubleClick={(e) => e.stopPropagation()}
     onClick={(e) => {
       e.stopPropagation();
+      if (e.altKey && quick) { quick.action(); return; }
       useStore.getState().select({ type, id: item.id });
       if (section) focusSection(section);
     }}>{children}</button>;
 }
 
-function LockBadge({ type, item }: { type: ItemType; item: AnyItem }) {
-  return <button type="button" className="lock-ico" title={$t('解鎖')}
+function LockBadge({ type, item, quick }: { type: ItemType; item: AnyItem; quick?: BadgeQuick }) {
+  const quickAction = quick ?? { label: $t('解鎖'), action: () => useStore.getState().toggleLockSelected([keyOf(type, item.id)], true) };
+  return <button type="button" className="lock-ico" title={badgeTitle($t('解鎖'), quickAction)}
     onPointerDown={(e) => e.stopPropagation()}
     onDoubleClick={(e) => e.stopPropagation()}
     onClick={(e) => {
       e.stopPropagation();
+      if (e.altKey) { quickAction.action(); return; }
       const s = useStore.getState();
       if (trackLocked(s, type, item.trackId)) return;
       // 選取它（連結、群組的一起）再解鎖：主體跳出那一組不會只解開一層
@@ -1215,7 +1209,7 @@ const NestView = React.memo(function NestView({ c, pps, sel }: { c: Clip; pps: n
   );
 });
 
-const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel, remapName, drop, dropThumb }: ClipViewProps) {
+const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel, remapName, drop, dropThumb, offBeat }: ClipViewProps) {
   useMediaCache((s) => s.urls);
   const cacheLoaded = useMediaCache((s) => s.loaded);
   const key = keyOf('clip', c.id);
@@ -1248,23 +1242,23 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       {m?.kind === 'video' && !cacheLoaded[m.id] && <span className="cache-loading">{$t('讀取中…')}</span>}
       {!ok && <JumpBadge type="clip" item={c} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
       {ok && !isText && m && <ClipBars clip={c} media={m} width={c.duration * pps} />}
-      {c.link && <JumpBadge type="clip" item={c} section="info" title={$t('連結')} className="icon"><Link2 size={11} /></JumpBadge>}
-      {c.group && <JumpBadge type="clip" item={c} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
+      {c.link && <JumpBadge type="clip" item={c} section="info" title={$t('連結')} className="icon" quick={{ label: $t('取消影音連結'), action: () => useStore.getState().unlinkSelected([key]) }}><Link2 size={11} /></JumpBadge>}
+      {c.group && <JumpBadge type="clip" item={c} section="info" title={$t('群組')} className="icon" quick={{ label: $t('解除群組'), action: () => useStore.getState().ungroupSelected([key]) }}><Group size={11} /></JumpBadge>}
       {c.locked && <LockBadge type="clip" item={c} />}
       <span className="clip-name" title={`${name} · ${c.duration.toFixed(2)}s`}>{name}</span>
       {(remapName || +sp.toFixed(2) !== 1) && <JumpBadge type="clip" item={c} section="speed" title={`${remapName ?? $t('變速')} · ${+sp.toFixed(2)}×`}><Gauge size={10} /></JumpBadge>}
-      {c.remap.moduleId === 'remap-beat' && !beatRemapAligned(c) && <JumpBadge type="clip" item={c} section="speed" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
+      {offBeat && <JumpBadge type="clip" item={c} section="speed" title={$t('未對齊節拍')} quick={{ label: $t('對齊節拍'), action: () => useStore.getState().updateClip(c.id, { remap: alignBeatRemap(c) }) }}><Music size={10} />!</JumpBadge>}
       {!!c.effects?.some((f) => !f.base) && <JumpBadge type="clip" item={c} section={`cfx.${c.effects!.find((f) => !f.base)!.id}`} title={$t('片段特效')}><Sparkles size={10} /> {c.effects!.filter((f) => !f.base).length}</JumpBadge>}
       {tracking(c) && ok && !isText && m && <SubjectBadge clip={c} media={m} />}
       {drop === 'replace' && <span className="badge replace-tag"><Replace size={10} /> {$t('取代')}</span>}
       {drop === 'effect' && <span className="badge replace-tag"><Plus size={10} /> {$t('片段特效')}</span>}
       {drop === 'mask' && <span className="badge replace-tag"><Plus size={10} /> {$t('片段遮罩')}</span>}
       <OpBadge k={key} />
-      {ok && !isText && m!.hasAudio && m!.kind === 'video' && (la ? la.muted : c.muted && !c.audioSplit) && (
-        <JumpBadge type="clip" item={c} section="sound" title={$t('靜音')}><VolumeX size={10} /></JumpBadge>
+      {ok && !!c.audio?.muted && (
+        <JumpBadge type="clip" item={c} section="sound" title={$t('靜音')} quick={{ label: $t('取消靜音'), action: () => useStore.getState().updateClipAudio(c.id, { muted: undefined }) }}><VolumeX size={10} /></JumpBadge>
       )}
       {la && (
-        <div className="av-strip" title={$t('連結的音訊（右鍵「取消影音連結」可以分開成獨立的音訊片段）')}>
+        <div className="av-strip" title={$t('原音')}>
           {ok && <Waveform media={m!} inT={la.in} dur={audioSourceEnd(la) - la.in} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} muted={!!la.muted} />}
           {la.fadeIn > 0 && <div className="fade in" style={{ width: la.fadeIn * pps }} />}
           {la.fadeOut > 0 && <div className="fade out" style={{ width: la.fadeOut * pps }} />}
@@ -1320,7 +1314,7 @@ function fxTriggerMarks(f: FxItem, trBlock: boolean): string {
   return marks.slice(0, 400).map((p) => (p - f.start).toFixed(4)).join(',');
 }
 
-const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, marks, tr }: { f: FxItem; pps: number; sel: boolean; name: string; drop: boolean; masked: boolean; marks: string; tr: boolean }) {
+const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, marks, tr, offBeat }: { f: FxItem; pps: number; sel: boolean; name: string; drop: boolean; masked: boolean; marks: string; tr: boolean; offBeat: boolean }) {
   const key = keyOf('effect', f.id);
   const preview = movePreview(key);
   const opCls = useOpCls(key);
@@ -1336,8 +1330,8 @@ const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, mar
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'effect', f, 'l', false)} />
       {marks && marks.split(',').map((m) => <i key={m} className="fx-trig" style={{ left: Number(m) * pps }} />)}
       {f.trigger && <JumpBadge type="effect" item={f} section="trigger" title={$t('觸發')} className="icon">{tr ? <ArrowRightLeft size={10} /> : <Repeat size={10} />}</JumpBadge>}
-      {f.kind === 'remap' && f.remap?.moduleId === 'remap-beat' && !beatRemapAligned({ start: f.start, duration: f.duration, remap: f.remap }) && <JumpBadge type="effect" item={f} section="speed" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
-      {f.group && <JumpBadge type="effect" item={f} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
+      {offBeat && <JumpBadge type="effect" item={f} section="speed" title={$t('未對齊節拍')} quick={{ label: $t('對齊節拍'), action: () => { const remap = alignBeatRemap({ start: f.start, duration: f.duration, remap: f.remap! }); useStore.getState().updateEffect(f.id, { moduleId: remap.moduleId === 'remap-beat' ? beatModuleId(remap.beat!.variant) : remap.moduleId, remap, params: remap.params }); } }}><Music size={10} />!</JumpBadge>}
+      {f.group && <JumpBadge type="effect" item={f} section="info" title={$t('群組')} className="icon" quick={{ label: $t('解除群組'), action: () => useStore.getState().ungroupSelected([key]) }}><Group size={11} /></JumpBadge>}
       {f.locked && <LockBadge type="effect" item={f} />}
       <span className="clip-name" title={`${name} · ${f.duration.toFixed(2)}s`}>{name}</span>
       {!!f.stack?.length && <JumpBadge type="effect" item={f} section={`sfx.${f.stack![0].id}`} title={$t('另外疊加 {0} 個特效', f.stack.length)}><Layers size={10} /> {f.stack.length}</JumpBadge>}
@@ -1352,12 +1346,11 @@ const FxView = React.memo(function FxView({ f, pps, sel, name, drop, masked, mar
 /** 動畫方塊的名稱：自己取的 → 範本的名稱 → 「動畫」 */
 const animLabel = (a: AnimItem) => a.name ?? templateName(a.presetId) ?? $t('動畫');
 
-const AnimView = React.memo(function AnimView({ a, pps, sel, missing }: { a: AnimItem; pps: number; sel: boolean; missing: boolean }) {
+const AnimView = React.memo(function AnimView({ a, pps, sel, missing, offBeat }: { a: AnimItem; pps: number; sel: boolean; missing: boolean; offBeat: boolean }) {
   const key = keyOf('anim', a.id);
   const preview = movePreview(key);
   const dropAffected = animDropAffected(a, pps);
   const opCls = useOpCls(key);
-  const grid = triggerBeats(1);
   return <div data-key={key}
     className={`fxitem animblock ${a.locked ? 'locked' : ''} ${sel ? 'sel' : ''} ${missing ? 'missing' : ''} ${preview.moving ? 'move-ghost' : ''} ${preview.affected || dropAffected ? 'move-affected' : ''} ${opCls}`}
     style={{ left: a.start * pps, width: Math.max(1, a.duration * pps), '--x': `${a.start * pps}px`, '--w': `${Math.max(1, a.duration * pps)}px`, '--overlap-left': `${(preview.affected ?? dropAffected)?.left ?? 0}px`, '--overlap-width': `${(preview.affected ?? dropAffected)?.width ?? 0}px` } as React.CSSProperties}
@@ -1366,7 +1359,7 @@ const AnimView = React.memo(function AnimView({ a, pps, sel, missing }: { a: Ani
     {a.locked && <LockBadge type="anim" item={a} />}
     <span className="clip-name" title={animLabel(a)}>{animLabel(a)}</span>
     {missing && <JumpBadge type="anim" item={a} section="slots" title={$t('缺少素材')}><TriangleAlert size={10} /></JumpBadge>}
-    {!!grid.length && !animBeatsAligned(a, grid) && <JumpBadge type="anim" item={a} section="beat-align" title={$t('未對齊節拍')}><Music size={10} />!</JumpBadge>}
+    {offBeat && <JumpBadge type="anim" item={a} section="beat-align" title={$t('未對齊節拍')} quick={{ label: $t('對齊節拍'), action: () => alignSelectedAnims([a.id]) }}><Music size={10} />!</JumpBadge>}
     <OpBadge k={key} />
     <div className="handle r" onPointerDown={(e) => resizeItem(e, 'anim', a, 'r', false)} />
   </div>;
@@ -1396,7 +1389,7 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       onContextMenu={(e) => itemMenu(e, 'audio', a, m)}
     >
       {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} muted={!!a.muted} />}
-      {a.muted && <JumpBadge type="audio" item={a} section="sound" title={$t('靜音')}><VolumeX size={10} /></JumpBadge>}
+      {a.muted && <JumpBadge type="audio" item={a} section="sound" title={$t('靜音')} quick={{ label: $t('取消靜音'), action: () => useStore.getState().updateAudio(a.id, { muted: undefined }) }}><VolumeX size={10} /></JumpBadge>}
       {ok && <AudioBeats a={a} pps={pps} />}
       {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} section="sound" title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
       <OpBadge k={key} />
@@ -1404,8 +1397,8 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       {a.fadeOut > 0 && <div className="fade out" style={{ width: a.fadeOut * pps }} />}
       <div className="handle l" onPointerDown={(e) => resizeItem(e, 'audio', a, 'l', true)} />
       {!ok && <JumpBadge type="audio" item={a} section="info" title={$t('素材遺失')} className="icon"><TriangleAlert size={12} /></JumpBadge>}
-      {a.link && <JumpBadge type="audio" item={a} section="info" title={$t('連結')} className="icon"><Link2 size={11} /></JumpBadge>}
-      {a.group && <JumpBadge type="audio" item={a} section="info" title={$t('群組')} className="icon"><Group size={11} /></JumpBadge>}
+      {a.link && <JumpBadge type="audio" item={a} section="info" title={$t('連結')} className="icon" quick={{ label: $t('取消影音連結'), action: () => useStore.getState().unlinkSelected([key]) }}><Link2 size={11} /></JumpBadge>}
+      {a.group && <JumpBadge type="audio" item={a} section="info" title={$t('群組')} className="icon" quick={{ label: $t('解除群組'), action: () => useStore.getState().ungroupSelected([key]) }}><Group size={11} /></JumpBadge>}
       {a.locked && <LockBadge type="audio" item={a} />}
       <span className="clip-name" title={`${label} · ${a.duration.toFixed(2)}s`}>{ok ? label : $t('遺失：{0}', label)}</span>
       <div className="handle r" onPointerDown={(e) => resizeItem(e, 'audio', a, 'r', true, audioMaxEnd(a, ok ? m : undefined))} />
@@ -1443,6 +1436,30 @@ type TrackDrag = { moving: string[]; over: { kind: TrackKind; idx: number; edge:
 
 /** 畫面上的軌道位置 → 軌道 id */
 const rowTrack = (r: Row): { kind: TrackKind; id: string } => ({ kind: r.kind, id: trackAt(useStore.getState().tracks, r.kind, r.idx) });
+
+export function copySelectedTracks(rows = useTrackSel.getState().keys.map(parseRowKey)) {
+  useStore.getState().copyTracks(rows);
+}
+
+function selectNewTracks(ids: string[]) {
+  if (!ids.length) return;
+  const s = useStore.getState();
+  const rows = displayRows(s.tracks, useSession.getState().upperAt);
+  const keys = rows.filter((r) => ids.includes(s.tracks[r.kind][r.idx].id)).map(rowKey);
+  useTrackSel.setState({ keys, anchor: keys[keys.length - 1] ?? null, focus: true });
+  const last = rows.find((r) => rowKey(r) === keys[keys.length - 1]);
+  if (last) s.setActiveTrack(rowTrack(last));
+}
+
+export function pasteSelectedTracks(anchor?: Row) {
+  const s = useStore.getState();
+  const selected = anchor ? [anchor] : useTrackSel.getState().keys.map(parseRowKey);
+  selectNewTracks(s.pasteTracks(selected.map(rowTrack)));
+}
+
+export function duplicateSelectedTracks(rows = useTrackSel.getState().keys.map(parseRowKey)) {
+  selectNewTracks(useStore.getState().duplicateTracks(rows));
+}
 
 /** 點軌道選取；Ctrl 點已選的軌道 = 取消選取，作用中的軌道改成還選著的最後一條 */
 function pickTrack(rows: Row[], r: Row, mode: 'single' | 'toggle' | 'range') {
@@ -1521,7 +1538,12 @@ export function Timeline() {
   const trackSel = useTrackSel((s) => s.keys);
   // 軌道增減 → 編號會變，清掉軌道多選
   const trackCount = tracks.video.length + tracks.fx.length + tracks.audio.length;
-  useEffect(() => useTrackSel.setState({ keys: [], anchor: null, focus: false }), [trackCount]);
+  useEffect(() => {
+    const current = useTrackSel.getState();
+    const valid = new Set(displayRows(useStore.getState().tracks, useSession.getState().upperAt).map(rowKey));
+    const keys = current.keys.filter((key) => valid.has(key));
+    if (keys.length !== current.keys.length) useTrackSel.setState({ keys, anchor: keys.includes(current.anchor ?? '') ? current.anchor : keys.at(-1) ?? null, focus: current.focus && !!keys.length });
+  }, [trackCount]);
   // 最後點的是不是軌道標籤：決定 Delete 刪軌道還是刪片段
   useEffect(() => {
     const down = (e: PointerEvent) => {
@@ -1879,7 +1901,13 @@ export function Timeline() {
   const labelMenu = (e: React.MouseEvent, kind: TrackKind, idx: number) => {
     e.preventDefault();
     const st = tracks[kind][idx];
+    const selectedRows = useTrackSel.getState().keys.includes(rowKey({ kind, idx }))
+      ? useTrackSel.getState().keys.map(parseRowKey) : [{ kind, idx }];
     const items: MenuItem[] = [
+      { label: $t('複製'), shortcut: 'Ctrl+C', action: () => copySelectedTracks(selectedRows) },
+      { label: $t('貼上'), shortcut: 'Ctrl+V', action: () => pasteSelectedTracks({ kind, idx }) },
+      { label: $t('再製'), shortcut: 'Ctrl+D', action: () => duplicateSelectedTracks(selectedRows) },
+      { separator: true },
       { label: $t('選取軌道上所有片段'), action: !st.locked && trackItemKeys(kind, idx).length ? () => selectTrackItems(kind, idx) : undefined },
       { label: $t('重新命名…'), action: () => void renameTrack(kind, idx) },
       { separator: true },
@@ -1946,10 +1974,11 @@ export function Timeline() {
   })();
 
   // 影片 / 特效軌的上下順序：預設上層顯示在下方（可在設定切換）
-  const attached = attachedAudioIds({ clips, audios });
   // 所有軌道的顯示順序：音訊軌可以排在任何位置（新增的軌道放在最下面）
   const rows = displayRows(tracks, upperAt);
 
+  // 節拍對齊標記在這裡算：方塊是 memo 的，移動音樂時它們自己不會重畫
+  const beatGrid = triggerBeats(1);
   const renderLane = (kind: TrackKind, idx: number) => {
     const tid = tracks[kind][idx]?.id;
     if (kind === 'video') {
@@ -1961,13 +1990,14 @@ export function Timeline() {
             {c.nest ? <NestView c={c} pps={pps} sel={isSel('clip', c.id)} /> : <ClipView
               c={c}
               m={c.text ? undefined : mediaOf(c.mediaId)}
-              la={linkedAudioOf({ audios }, c)}
+              la={clipAudioInput(c)}
               name={itemName('clip', c, media, modules)}
               pps={pps}
               sel={isSel('clip', c.id)}
               remapName={c.remap.moduleId === 'remap-none' || (c.remap.moduleId === 'remap-speed' && Number(c.remap.params.speed ?? 1) === 1) ? null : modName(c.remap.moduleId)}
               drop={isDrop}
               dropThumb={isDrop === 'relink' || isDrop === 'replace' ? dropThumb : undefined}
+              offBeat={c.remap.moduleId === 'remap-beat' && !beatRemapAligned(c, beatGrid)}
             />}
             {c.transitionIn && (
               <TransitionView c={c} prev={sorted[i - 1]} next={sorted[i + 1]} side="in" pps={pps} sel={trIds.includes(c.id)} name={modName(c.transitionIn.moduleId)} />
@@ -1979,16 +2009,16 @@ export function Timeline() {
             {isDrop === 'transitionOut' && <div className="transition ghost" style={{ left: (c.start + c.duration - 0.4) * pps, width: 0.4 * pps }}><ArrowRightToLine size={11} /></div>}
           </React.Fragment>
         );
-      }), ...anims.filter((a) => a.trackId === tid).map((a) => <AnimView key={a.id} a={a} pps={pps} sel={isSel('anim', a.id)} missing={a.slots.some((slot) => a.layers.some((l) => l.slotId === slot.id && !l.text) && (!slot.mediaId || !mediaUsable(mediaOf(slot.mediaId))))} />)];
+      }), ...anims.filter((a) => a.trackId === tid).map((a) => <AnimView key={a.id} a={a} pps={pps} sel={isSel('anim', a.id)} missing={a.slots.some((slot) => a.layers.some((l) => l.slotId === slot.id && !l.text) && (!slot.mediaId || !mediaUsable(mediaOf(slot.mediaId))))} offBeat={!!beatGrid.length && !animBeatsAligned(a, beatGrid)} />)];
     }
     if (kind === 'fx') {
       return effects
         .filter((f) => f.trackId === tid)
         .map((f) => (
-          <FxView key={f.id} f={f} pps={pps} sel={isSel('effect', f.id)} name={(f.name ?? modName(f.moduleId)) + (f.stack?.length ? ` +${f.stack.length}` : '')} drop={dropFx === f.id} masked={!!f.mask && f.mask.shape !== 'none'} marks={fxTriggerMarks(f, isTrBlock(f))} tr={isTrBlock(f)} />
+          <FxView key={f.id} f={f} pps={pps} sel={isSel('effect', f.id)} name={(f.name ?? modName(f.moduleId)) + (f.stack?.length ? ` +${f.stack.length}` : '')} drop={dropFx === f.id} masked={!!f.mask && f.mask.shape !== 'none'} marks={fxTriggerMarks(f, isTrBlock(f))} tr={isTrBlock(f)} offBeat={f.kind === 'remap' && f.remap?.moduleId === 'remap-beat' && !beatRemapAligned({ start: f.start, duration: f.duration, remap: f.remap }, beatGrid)} />
         ));
     }
-    return audios.filter((a) => a.trackId === tid && !attached.has(a.id)).map((a) => <AudioView key={a.id} a={a} m={mediaOf(a.mediaId)} pps={pps} sel={isSel('audio', a.id)} />);
+    return audios.filter((a) => a.trackId === tid).map((a) => <AudioView key={a.id} a={a} m={mediaOf(a.mediaId)} pps={pps} sel={isSel('audio', a.id)} />);
   };
 
   /** 拖曳中：在目標位置顯示淡淡的「放開後的樣子」 */
@@ -2122,7 +2152,7 @@ export function Timeline() {
                   {pendingFor(kind, idx)}
                   {!drag && kind === 'video' && idx === 0 && clips.length === 0 && <div className="track-hint">{$t('把素材拖到這裡')}</div>}
                   {!drag && kind === 'fx' && idx === 0 && effects.length === 0 && <div className="track-hint">{$t('把特效拖到這裡')}</div>}
-                  {!drag && kind === 'audio' && idx === 0 && audios.every((a) => attached.has(a.id)) && <div className="track-hint">{$t('把音樂拖到這裡')}</div>}
+                  {!drag && kind === 'audio' && idx === 0 && audios.length === 0 && <div className="track-hint">{$t('把音樂拖到這裡')}</div>}
                 </div>
               </div>
             );
@@ -2354,7 +2384,7 @@ const BEAT_MIN_PX = 6;
 /** 音訊片段上的節拍刻度（只畫提供節拍的片段、片段範圍內的拍；重拍比較長）。跟吸附用的是同一份節拍 */
 function AudioBeats({ a, pps }: { a: AudioClip; pps: number }) {
   const beats = useBeats();
-  if (!beats.length || !beatSource(a, attachedAudioIds(useStore.getState()))) return null;
+  if (!beats.length || !beatSource(a)) return null;
   const lead = beatLead();
   const a0 = a.start - lead - 1e-6, a1 = a.start + a.duration - lead;
   const mine = beats.filter((b) => b.t >= a0 && b.t < a1);

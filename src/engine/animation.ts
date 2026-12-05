@@ -157,7 +157,9 @@ const nearestGridBeat = (grid: number[], t: number) => grid.reduce((a, b) => Mat
 
 export function snapAnimBeats(item: AnimItem, grid: number[]): AnimItem {
   if (!item.beatTimes?.length || !grid.length) return item;
-  return { ...item, beatTimes: item.beatTimes.map((b) => Math.max(0, nearestGridBeat(grid, item.start + b) - item.start)) };
+  const beatTimes = item.beatTimes.map((b) => Math.max(0, nearestGridBeat(grid, item.start + b) - item.start));
+  // 兩拍吸到同一個音樂拍 = 動作被擠扁：保持原樣（顯示未對齊，讓使用者自己按對齊）
+  return beatTimes.every((b, i) => !i || b > beatTimes[i - 1] + 1e-6) ? { ...item, beatTimes } : item;
 }
 
 /** 音樂格線是否涵蓋動畫每一拍。沒有格線時不提示。 */

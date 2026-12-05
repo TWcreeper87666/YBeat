@@ -1,6 +1,7 @@
 import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useEffect, useRef } from 'react';
+import { create } from 'zustand';
 import { Columns2, Redo2, Rows2, Sparkles, Undo2, X } from 'lucide-react';
 import { parseTrSel, useStore } from '../store';
 import { sortClips, transitionWindow } from '../engine/renderer';
@@ -23,6 +24,7 @@ import { AudioWave } from './AudioWave';
  * - 橫式輸出時預覽在上、屬性在下（關鍵影格時間軸可以很寬）；直式輸出時屬性在左、預覽在右。
  */
 export { useEditorWindow };
+export const useClipAudioEdit = create<{ id: string | null }>(() => ({ id: null }));
 
 /** 分隔線粗細（px，跟停駐區一樣） */
 const SASH = 4;
@@ -31,6 +33,7 @@ const MIN = { side: { first: 360, second: 200 }, stacked: { first: 160, second: 
 
 /** 打開編輯視窗；maskKey：同時進入某個遮罩的「在預覽中編輯」 */
 export function openEditorWindow(maskKey?: string) {
+  useClipAudioEdit.setState({ id: null });
   if (maskKey) useMaskEdit.setState({ key: maskKey });
   if (useEditorWindow.getState().open) return;
   const s = useStore.getState();
@@ -49,6 +52,7 @@ export function closeEditorWindow(commit = true) {
   if (!useEditorWindow.getState().open) return;
   endHistoryScope(commit);
   useEditorWindow.setState({ open: false });
+  useClipAudioEdit.setState({ id: null });
   useSession.setState({ loop: saved?.loop ?? null });
   saved = null;
 }
@@ -107,6 +111,7 @@ useStore.subscribe((s) => {
 
 export function EditorWindow({ hosts }: { hosts: Record<PanelId, HTMLElement> }) {
   const open = useEditorWindow((s) => s.open);
+  const clipAudioId = useClipAudioEdit((s) => s.id);
   const sel = useSession((s) => s.selection);
   const name = useStore((s) => {
     if (sel?.type === 'transition') {
@@ -133,7 +138,9 @@ export function EditorWindow({ hosts }: { hosts: Record<PanelId, HTMLElement> })
   // 直式（9:16 等）預覽很瘦高 → 放右邊用滿高度、屬性在左
   const landscape = useStore((s) => s.format.w >= s.format.h);
   const preferredMode = useEditorMode(landscape) ?? 'side';
-  const mode = sel?.type === 'audio' ? 'stacked' : preferredMode;
+  // 編輯音訊（音訊片段，或影片片段自己的聲音）：固定波形在上、聲音屬性在下，不切換排版
+  const audioEdit = sel?.type === 'audio' || (sel?.type === 'clip' && sel.id === clipAudioId);
+  const mode = audioEdit ? 'stacked' : preferredMode;
 
   useEffect(() => {
     if (!open) return;
@@ -190,7 +197,7 @@ export function EditorWindow({ hosts }: { hosts: Record<PanelId, HTMLElement> })
   // DOM 順序固定（屬性、分隔線、預覽），上下排用 CSS order 換位置：搬動預覽的 DOM 會讓畫面和框閃一下舊位置
   const st = mode === 'stacked';
   const props = <div className="editor-props" key="props" style={{ order: st ? 2 : 0 }}><Slot host={hosts.inspector} /></div>;
-  const preview = <div className="editor-preview" key="preview" style={{ order: st ? 0 : 2 }}>{sel?.type === 'audio' ? <AudioWave id={sel.id} /> : <Slot host={hosts.preview} />}</div>;
+  const preview = <div className="editor-preview" key="preview" style={{ order: st ? 0 : 2 }}>{audioEdit && sel ? <AudioWave id={sel.id} /> : <Slot host={hosts.preview} />}</div>;
   const sash = <div key="sash" className={`editor-sash ${mode}`} style={{ order: 1 }} onPointerDown={drag} onDoubleClick={() => useLayout.getState().set({ editorSplit: { ...split, [mode]: mode === 'stacked' ? 0.6 : 0.42 } })} />;
 
   // 排版切換：三個固定位置的圖示按鈕（文字會變長變短的單一按鈕，連點時位置會跑掉）
@@ -204,14 +211,14 @@ export function EditorWindow({ hosts }: { hosts: Record<PanelId, HTMLElement> })
     <div className="overlay editor-overlay">
       <div className={`editor-window ${mode}`} role="dialog" aria-label={$t('編輯視窗')}>
         <div className="editor-head">
-          <span className="editor-title">{$t('編輯視窗')}</span>
+          <span className="editor-title">{audioEdit ? $t('編輯音訊') : $t('編輯視窗')}</span>
           {name && <span className="editor-name">{name}</span>}
           <span className="spacer" />
           <span className="editor-history">
           <button className="title-icon" disabled={!canUndo} title={$t('復原 (Ctrl+Z)')} onClick={undo}><Undo2 size={15} /></button>
           <button className="title-icon" disabled={!canRedo} title={$t('重做 (Ctrl+Shift+Z)')} onClick={redo}><Redo2 size={15} /></button>
           </span>
-          {sel?.type !== 'audio' && <Seg className="editor-layouts" value={pref} on={(v) => useLayout.getState().set({ editorLayout: v })} opts={layouts.map((l) => ({ v: l.id, label: l.icon, title: l.label }))} />}
+          {!audioEdit && <Seg className="editor-layouts" value={pref} on={(v) => useLayout.getState().set({ editorLayout: v })} opts={layouts.map((l) => ({ v: l.id, label: l.icon, title: l.label }))} />}
           <button className="btn primary small-h" title={$t('完成 (Ctrl+Enter)')} onClick={() => closeEditorWindow()}>{$t('完成')}</button>
           <button className="title-icon" title={$t('取消 (Esc)')} onClick={() => void cancelEditorWindow()}><X size={16} /></button>
         </div>

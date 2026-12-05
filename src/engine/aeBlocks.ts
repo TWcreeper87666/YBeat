@@ -23,7 +23,7 @@ export function zoneTemplate(st: Pick<AutoEditSettings, 'params' | 'rules' | 'tr
   const variants = peak?.speed?.variants ?? st.speedVariants;
   const rate = peak?.speed?.every ?? st.speedEvery ? 1 : Math.min(1, st.speedsPer32 / Math.max(1, 32 / p.beatsPerShot[level]));
   return {
-    cuts: { mode: 'beats', beats: p.beatsPerShot[level], jitter: p.jitter },
+    cuts: { mode: 'energy', beats: p.beatsPerShot[level], jitter: p.jitter },
     tr: { w: { ...tr }, rate: peak?.trRate ?? (level === 2 ? p.sectionTransitionRate : p.transitionRate), beats: p.transitionBeats },
     speed: { w: Object.fromEntries(variants.map((v) => [v, 1])) as Partial<Record<SpeedVariant, number>>, rate, intensity: peak?.speed?.intensity ?? st.speedIntensity },
     fx: st.rules.filter((r) => r.on && r.levels.includes(level)).map((r) => ({ moduleId: r.moduleId, when: r.when, every: r.every, chance: r.chance })),
@@ -83,6 +83,22 @@ export function applyTemplate(zone: AeZone, template: AeZoneBlocks, rowLocks: re
 export function splitZone(list: AeZone[], id: string, at: number, nextId: string): AeZone[] {
   return list.flatMap((zone) => zone.id === id && at > zone.t0 && at < zone.t1
     ? [{ ...zone, t1: at }, { ...zone, id: nextId, t0: at, seeds: zoneSeeds() }] : [zone]);
+}
+
+/** Keep both neighboring segments at least one beat long. */
+export function zoneBoundaryBeat(raw: number, min: number, max: number, beats: readonly { down?: boolean }[], noSnap = false): number {
+  if (min > max) return min;
+  const clamped = Math.max(min, Math.min(max, raw));
+  if (noSnap) return Math.max(min, Math.min(max, Math.round(clamped * 16) / 16));
+  const downbeats = beats.flatMap((beat, i) => beat.down && i >= min && i <= max ? [i] : []);
+  if (downbeats.length) return downbeats.reduce((best, beat) => Math.abs(beat - clamped) < Math.abs(best - clamped) ? beat : best);
+  return Math.max(min, Math.min(max, Math.round(clamped)));
+}
+
+export function moveZoneBoundary(list: AeZone[], nextId: string, at: number): AeZone[] {
+  const index = list.findIndex((zone) => zone.id === nextId);
+  if (index < 1 || at <= list[index - 1].t0 || at >= list[index].t1) return list;
+  return list.map((zone, i) => i === index - 1 ? { ...zone, t1: at } : i === index ? { ...zone, t0: at } : zone);
 }
 
 export function mergeZone(list: AeZone[], id: string, targetId?: string): AeZone[] {
@@ -178,4 +194,31 @@ export function jointLinkStatus(opts: {
   }
   const anyOk = (wantPop && popOk) || (wantSpeed && speedOk);
   return { status: anyOk ? 'warn' : 'error', reason: reasons.join('；') };
+}
+
+type BoardCuts = { cuts?: number[]; fixedRanges?: [number, number][] };
+const cutGrid = (b: number) => Math.round(b * 16) / 16;
+
+/** 把 b0..b1 平均切成 parts 段：範圍內原本的手動切點換成等分點，範圍記成固定（編排器不再自動細分） */
+export function evenCuts(board: BoardCuts, b0: number, b1: number, parts: number, n: number): Required<BoardCuts> {
+  const a = Math.max(0, Math.min(b0, b1)), b = Math.min(n, Math.max(b0, b1));
+  const count = Math.max(1, Math.round(parts));
+  const points = Array.from({ length: count + 1 }, (_, k) => cutGrid(a + (b - a) * k / count)).filter((x) => x > 0 && x < n);
+  const kept = (board.cuts ?? []).filter((x) => x <= a - .08 || x >= b + .08);
+  const cuts = [...kept, ...points.filter((x) => !kept.some((y) => Math.abs(x - y) <= .08))].sort((x, y) => x - y);
+  let range: [number, number] = [a, b];
+  const others: [number, number][] = [];
+  for (const r of board.fixedRanges ?? []) {
+    if (r[0] <= range[1] && range[0] <= r[1]) range = [Math.min(range[0], r[0]), Math.max(range[1], r[1])];
+    else others.push(r);
+  }
+  return { cuts, fixedRanges: [...others, range].sort((x, y) => x[0] - y[0]) };
+}
+
+/** 播放頭所在的固定範圍改回自動：拿掉範圍和其中的切點（兩端保留） */
+export function clearFixedRange(board: BoardCuts, beat: number): Required<BoardCuts> {
+  const range = board.fixedRanges?.find(([a, b]) => a <= beat && beat < b);
+  if (!range) return { cuts: board.cuts ?? [], fixedRanges: board.fixedRanges ?? [] };
+  return { cuts: (board.cuts ?? []).filter((x) => x <= range[0] + .08 || x >= range[1] - .08),
+    fixedRanges: (board.fixedRanges ?? []).filter((r) => r !== range) };
 }

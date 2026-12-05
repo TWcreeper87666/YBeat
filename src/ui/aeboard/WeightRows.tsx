@@ -14,8 +14,8 @@ import { CommitNumber } from '../DragNumber';
 
 import { type BlockToken } from './canvasShared';
 import { Piece } from './Piece';
-export const num = (value: number, commit: (v: number) => void, max = 100) =>
-  <CommitNumber variant="text" value={Math.round(value)} min={0} max={max} step={1} decimals={0} suffix="%" onCommit={commit} />;
+export const num = (value: number, commit: (v: number) => void, max = 100, disabled = false) =>
+  <CommitNumber variant="text" value={Math.round(value)} min={0} max={max} step={1} decimals={0} suffix="%" disabled={disabled} onCommit={commit} />;
 
 export function CommitRange({ value, commit, label }: { value: number; commit: (v: number) => void; label: string }) {
   const [draft, setDraft] = useState<{ base: number; preview: number } | null>(null);
@@ -51,7 +51,7 @@ export function weightsAtPercent(values: Record<string, number>, id: string, per
   return withWildcardAuto(next, ensureWildcard);
 }
 
-export function WeightRows({ values, wildcard = false, names, change, remove, onPieceDown, dragId, dropIndex, kind, selectedPieceId, onSelectPiece, onCopyPiece, onDuplicatePiece, canAddToAll = true }: {
+export function WeightRows({ values, wildcard = false, names, change, remove, onPieceDown, dragId, dropIndex, kind, selectedPieceId, onSelectPiece, onCopyPiece, onDuplicatePiece, canAddToAll = true, disabled = false }: {
   values: Record<string, number>; wildcard?: boolean; names: (id: string) => string;
   change: (next: Record<string, number>) => void; remove: (id: string) => void;
   onPieceDown: (id: string, value: number, percent: number, e: React.PointerEvent<HTMLElement>) => void;
@@ -62,6 +62,7 @@ export function WeightRows({ values, wildcard = false, names, change, remove, on
   onCopyPiece?: (token: BlockToken) => void;
   onDuplicatePiece?: (token: BlockToken) => void;
   canAddToAll?: boolean;
+  disabled?: boolean;
 }) {
   const [draft, setDraft] = useState<{ base: Record<string, number>; w: Record<string, number> } | null>(null);
   const draftRef = useRef<{ base: Record<string, number>; w: Record<string, number> } | null>(null);
@@ -107,11 +108,11 @@ export function WeightRows({ values, wildcard = false, names, change, remove, on
               { separator: true as const }, { label: $t('刪除'), shortcut: 'Del', danger: true, action: () => remove(id) },
             ]);
           }} onRemove={() => remove(id)} controls={<>
-          <input className="aeb-piece-range" style={{ '--pct': `${pct}%` } as React.CSSProperties} aria-label={names(id)} type="range" min="0" max="100" step={1} value={pct}
+          <input className="aeb-piece-range" style={{ '--pct': `${pct}%` } as React.CSSProperties} aria-label={names(id)} type="range" min="0" max="100" step={1} value={pct} disabled={disabled}
             onPointerDown={() => { gestureBase.current = shown; }}
             onFocus={() => { gestureBase.current = shown; }}
             onChange={(e) => preview(id, +e.target.value)} onPointerUp={finish} onKeyUp={finish} onBlur={finish} />
-          <CommitNumber variant="text" value={Math.round(pct)} min={0} max={100} step={1} decimals={0} suffix="%"
+          <CommitNumber variant="text" value={Math.round(pct)} min={0} max={100} step={1} decimals={0} suffix="%" disabled={disabled}
             onCommit={(n) => { const next = weightsAtPercent(shown, id, n, wildcard); change(next); draftRef.current = null; setDraft(null); }} />
         </>} />
       </React.Fragment>;

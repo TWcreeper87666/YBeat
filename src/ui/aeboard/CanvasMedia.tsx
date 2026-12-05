@@ -7,7 +7,8 @@ import type { Footage } from '../../engine/autoEditSettings';
 import type { MusicInfo } from '../../engine/musicAnalysis';
 import { peaksOf, peaksPerSecOf, thumbOf, useMediaCache } from '../../engine/mediaCache';
 import { sampleMedia, sampledNow } from '../../engine/mediaSampler';
-import { beatRulerSteps } from './beatView';
+import { beatRulerSteps, beatSeconds } from './beatView';
+import { $t } from '../../i18n';
 import { shapeMusic, shapeValue, type EnergyShape } from '../../engine/energyShape';
 
 /** Draw the selected song range from cached peaks, falling back to decoded samples. */
@@ -89,8 +90,8 @@ export function ShotFrame({ media, time }: { media: Footage | undefined; time: n
 }
 
 /** Beat ruler and analyzed energy live above the waveform in a unified lane. */
-export function EnergyRuler({ source, music, a, b, width, shape, onShape, onScrub }: { source: MusicSource; music: MusicInfo | null;
-  a: number; b: number; width: number; shape: EnergyShape; onShape: (next: EnergyShape) => void;
+export function EnergyRuler({ source, music, a, b, width, zoom = 1, shape, onShape, onScrub }: { source: MusicSource; music: MusicInfo | null;
+  a: number; b: number; width: number; zoom?: number; shape: EnergyShape; onShape: (next: EnergyShape) => void;
   onScrub?: (e: ReactPointerEvent<HTMLDivElement>) => void }) {
   const [draft, setDraft] = useState(shape);
   const draftRef = useRef(shape);
@@ -98,13 +99,17 @@ export function EnergyRuler({ source, music, a, b, width, shape, onShape, onScru
   const curveRef = useRef<HTMLDivElement>(null);
   const suppressContextRef = useRef(false);
   const duration = Math.max(.25, b - a);
-  const step = beatRulerSteps(width / Math.max(1, source.beats.length));
-  const minor = Math.max(1, Math.round(step.minor)), majorStep = Math.max(1, Math.round(step.major));
-  const ticks = source.beats.flatMap((beat, i) => {
-    const editedTime = source.audio.in + source.time(i);
-    if (editedTime < a || editedTime > b || i % minor !== 0) return [];
-    return [{ beat, i, left: (editedTime - a) / duration * 100, major: beat.down || i % majorStep === 0 }];
-  });
+  // 畫布放大時刻度跟著變細（螢幕上的像素 = 寬度 × 縮放），放大夠多會出現半拍、四分之一拍
+  const step = beatRulerSteps(width * zoom / Math.max(1, source.beats.length));
+  const majorStep = Math.max(1, Math.round(step.major));
+  const ticks: { key: number; i: number; beat?: (typeof source.beats)[number]; left: number; major: boolean; sub: boolean }[] = [];
+  for (let k = 0; k * step.minor < source.beats.length; k++) {
+    const pos = k * step.minor, i = Math.floor(pos), sub = pos !== i;
+    const editedTime = source.audio.in + beatSeconds(source, pos);
+    if (editedTime < a || editedTime > b) continue;
+    const beat = source.beats[i];
+    ticks.push({ key: k, i, beat, left: (editedTime - a) / duration * 100, sub, major: !sub && (!!beat?.down || i % majorStep === 0) });
+  }
   const energy = music?.energy ?? [];
   const adjusted = music ? shapeMusic(music, draft).energy : [];
   const pointString = (values: number[]) => values.map((value, i) => {
@@ -161,22 +166,22 @@ export function EnergyRuler({ source, music, a, b, width, shape, onShape, onScru
   };
   return <>
     <div ref={curveRef} className="aeb-energy-curve" onPointerDown={addAndDragPoint} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-      <span className="aeb-energy-label">能量</span>
-      {energy.length > 0 && <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="能量曲線">
+      <span className="aeb-energy-label">{$t('能量')}</span>
+      {energy.length > 0 && <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label={$t('能量曲線')}>
         <polyline className="raw" points={pointString(energy)} />
         <polyline className="shaped" points={pointString(adjusted)} />
       </svg>}
       {draft.points.map((point, i) => <button key={i} className="aeb-energy-point"
         style={{ left: `${point.x * 100}%`, top: `${92 - shapeValue(at(point.x), point.x, draft) * 78}%` }}
-        title={`能量控制點 ${i + 1}`} onPointerDown={(e) => dragPoint(i, e)}
+        title={`${$t('能量控制點')} ${i + 1}`} onPointerDown={(e) => dragPoint(i, e)}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation();
           if (suppressContextRef.current) { suppressContextRef.current = false; return; }
           if (i > 0 && i < draft.points.length - 1) commit({ ...draft, points: draft.points.filter((_, n) => n !== i) }); }}
         onDoubleClick={(e) => { e.stopPropagation(); if (i > 0 && i < draft.points.length - 1)
           commit({ ...draft, points: draft.points.filter((_, n) => n !== i) }); }} />)}
     </div>
-    <div className="aeb-beat-ruler" aria-label="節拍標尺" onPointerDown={onScrub}>{ticks.map(({ beat, i, left, major }) =>
-      <i key={i} className={major ? 'major' : ''} style={{ left: `${left}%` }} title={`Beat ${i + 1} · ${beat.t.toFixed(2)}s`}>
+    <div className="aeb-beat-ruler" aria-label={$t('節拍標尺')} onPointerDown={onScrub}>{ticks.map(({ key, beat, i, left, major, sub }) =>
+      <i key={key} className={major ? 'major' : sub ? 'sub' : ''} style={{ left: `${left}%` }} title={sub || !beat ? undefined : `Beat ${i + 1} · ${beat.t.toFixed(2)}s`}>
         {major && <span>{i + 1}</span>}
       </i>)}</div>
   </>;

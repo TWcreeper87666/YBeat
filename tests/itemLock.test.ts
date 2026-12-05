@@ -8,7 +8,7 @@ import { strict as assert } from 'node:assert';
 // 鎖住的片段：位置、長度固定；屬性照改；不能分割、刪除；漣漪刪除不會推到它上面
 const base = () => {
   const a = makeClip({ id: 'a', mediaId: '', track: 0, start: 0, duration: 2 });
-  const b = makeClip({ id: 'b', mediaId: '', track: 0, start: 2, duration: 2 });
+  const b = makeClip({ id: 'b', mediaId: '', track: 0, start: 2, duration: 2, audio: { volume: 1, fadeIn: 0, fadeOut: 0 } });
   const c = makeClip({ id: 'c', mediaId: '', track: 0, start: 6, duration: 2 });
   (useStore.setState({ clips: [a, b, c], effects: [], audios: [], tracks: { video: [{}], fx: [], audio: [] } }), useSession.setState({ selected: ['clip:b'], selection: { type: 'clip', id: 'b' }, clipboard: null }));
   useSession.setState({ time: 3 });
@@ -18,9 +18,10 @@ const clip = (id: string) => useStore.getState().clips.find((x) => x.id === id);
 base();
 useStore.getState().toggleLockSelected();
 assert.equal(clip('b')!.locked, true);
-useStore.getState().patchItems({ 'clip:b': { start: 5, volume: 0.5 } });
+useStore.getState().patchItems({ 'clip:b': { start: 5 } });
+useStore.getState().updateClipAudio('b', { volume: 0.5 });
 assert.equal(clip('b')!.start, 2);
-assert.equal(clip('b')!.volume, 0.5);
+assert.equal(clip('b')!.audio?.volume, 0.5);
 console.log('PASS 鎖住：位置不變、屬性照改');
 
 useStore.getState().split();

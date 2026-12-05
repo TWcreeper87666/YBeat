@@ -7,7 +7,6 @@ import { strict as assert } from 'node:assert';
 import { makeClip, useStore } from '../src/store';
 import { removeMediaEverywhere } from '../src/engine/media';
 import { resetHistory, undo } from '../src/engine/history';
-import { attachedAudioIds } from '../src/store';
 import { buildTake } from '../src/engine/takes';
 import { useAutoEdit } from '../src/engine/autoEditSettings';
 
@@ -39,36 +38,30 @@ undo();
 assert.deepEqual(useStore.getState().media.map((m) => m.id), ['missing', 'b']);
 {
   const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, hasAudio: true };
-  const clip = { ...makeClip({ id: 'sound-clip', mediaId: video.id, start: 0, duration: 2 }), link: 'pair' };
-  const audio = { id: 'sound-track', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
-  setTrackFixture({
-    media: [video], clips: [clip], audios: [audio], effects: [],
-    tracks: { video: [{}], fx: [], audio: [{}] },
-    selection: { type: 'audio', id: audio.id }, selected: [`audio:${audio.id}`],
-  });
+  setTrackFixture({ media: [video], clips: [], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [] } });
+  useStore.getState().addClip(video.id, 0);
+  let state = useStore.getState();
+  assert.equal(state.clips.length, 1);
+  assert.equal(state.clips[0].audio?.volume, 1);
+  assert.equal(state.audios.length, 0);
+  assert.equal(state.tracks.audio.length, 0);
+  state.updateClipAudio(state.clips[0].id, { volume: .6, fadeIn: .2, pitch: 3 });
   resetHistory();
-  assert.equal(useStore.getState().removeClipAudio(clip.id), true);
-  assert.equal(useStore.getState().clips[0].volume, 0);
-  assert.equal(useStore.getState().clips[0].audioSplit, true);
-  assert.equal(useStore.getState().audios.length, 0);
-  assert.equal(useSession.getState().selection?.id, clip.id);
+  assert.equal(state.detachClipAudio(state.clips[0].id), true);
+  state = useStore.getState();
+  assert.equal(state.clips[0].audio, undefined);
+  assert.equal(state.audios.length, 1);
+  assert.equal(state.audios[0].link, undefined);
+  assert.equal(state.audios[0].volume, .6);
+  assert.equal(state.audios[0].fadeIn, .2);
+  assert.equal(state.audios[0].pitch, 3);
+  assert.equal(state.tracks.audio.length, 1);
   undo();
-  assert.equal(useStore.getState().audios.length, 1);
-  assert.equal(useStore.getState().clips[0].volume, 1);
-  setTrackFixture({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
-  assert.equal(useStore.getState().removeClipAudio(clip.id), false);
-  assert.equal(useStore.getState().audios.length, 1);
-  setTrackFixture({
-    clips: [{ ...clip, id: 'other-clip', link: 'shared' }, { ...clip, link: 'shared' }],
-    audios: [{ ...audio, link: 'shared' }],
-    tracks: { video: [{}, {}], fx: [], audio: [{}] },
-  });
-  assert.equal(useStore.getState().removeClipAudio(clip.id), true);
-  assert.equal(useStore.getState().audios.length, 1);
-  assert.equal(useStore.getState().clips.find((c) => c.id === 'other-clip')?.link, 'shared');
-  assert.equal(attachedAudioIds(useStore.getState()).has(audio.id), true);
-}
-console.log('PASS media follows timeline references and restores on undo');
+  assert.equal(useStore.getState().clips[0].audio?.volume, .6);
+  assert.equal(useStore.getState().audios.length, 0);
+  assert.equal(useStore.getState().removeClipAudio(useStore.getState().clips[0].id), true);
+  assert.equal(useStore.getState().clips[0].audio, undefined);
+}console.log('PASS media follows timeline references and restores on undo');
 
 {
   const take = buildTake('media-take', '版本', { clips: [makeClip({ id: 'take-a', mediaId: 'a', start: 0, duration: 2 })], effects: [], audios: [], anims: [] }, 0);

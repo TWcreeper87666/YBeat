@@ -98,7 +98,8 @@ export interface AutoEditSettings {
 export type StyleKey = RecipeId | 'custom' | `my:${string}`;
 export type AeLooseBlock = { kind: 'tr' | 'fx' | 'speed' | 'pop'; value: string; label: string; detachedId?: string; fromZone?: string; fromJoint?: string; fromPool?: string;
   weight?: number; percent?: number; fx?: AeZone['fx'][number]; id: string; x: number; y: number; width?: number };
-export type AeCanvasLayout = { pos?: Record<string, { x: number; y: number }>; size?: Record<string, { w?: number; h?: number }>; loose?: Record<string, AeLooseBlock[]> };
+/** order = 疊放順序（1 = 最下面），點過的物件才有；key 跟 pos 一樣是 `版本:物件` */
+export type AeCanvasLayout = { pos?: Record<string, { x: number; y: number }>; size?: Record<string, { w?: number; h?: number }>; loose?: Record<string, AeLooseBlock[]>; order?: Record<string, number> };
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
 export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak']; zone?: Omit<AeZoneBlocks, 'seeds'>; peakZone?: Omit<AeZoneBlocks, 'seeds'>; joint?: Omit<AeJoint, 'seed'>;
   pools?: AeBlockPool[]; defaultPools?: Partial<Record<AePoolKind, string>>;
@@ -152,7 +153,7 @@ export function setJointCutout(card: AeJointCard, index: number, value: AeJointC
   return { ...card, cutout: cutouts[0] ?? undefined, cutouts: cutouts.length ? cutouts : undefined };
 }
 
-export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; jointCards?: AeJointCard[]; board?: AeBoard; plan?: EditPlan }
+export interface AeSong { mediaId: string; a: number; b: number; blockVersion?: 1; zones?: AeZone[]; joints?: Record<string, AeJoint>; jointCards?: AeJointCard[]; lockedEntrances?: number[]; board?: AeBoard; plan?: EditPlan }
 
 export interface AeJoint {
   on: boolean;
@@ -176,6 +177,8 @@ export interface AeBoard {
   shots: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[];
   /** Additional user-placed cuts in beat coordinates. */
   cuts?: number[];
+  /** 平均切開過的範圍（拍）：範圍內只用手動切點，不再自動加切點 */
+  fixedRanges?: [number, number][];
   locks?: string[];
 }
 
@@ -356,19 +359,17 @@ export function linkTemplateEntrances(song: AeSong, zones: AeZone[], popVariants
       pop: structuredClone(joint.pop), speed: structuredClone(joint.speed), seed: joint.seed };
   };
   if (force) {
-    const cards = song.jointCards ?? [];
-    const loose = cards.filter((card) => !card.zoneId);
-    const assignments = new Map<string, string>();
+    const cards = (song.jointCards ?? []).map((card) => {
+      const index = zones.findIndex((zone) => zone.id === card.zoneId);
+      return index > 0 && song.lockedEntrances?.includes(index) ? { ...card, zoneId: undefined } : card;
+    });
     const added: AeJointCard[] = [];
-    for (const zone of zones.slice(1).filter((item) => !cards.some((card) => card.zoneId === item.id))) {
-      const card = loose.shift();
-      if (card) assignments.set(card.id, zone.id);
-      else added.push(makeCard(zone));
-    }
-    return { ...song, jointCards: [...cards.map((card) => assignments.has(card.id)
-      ? { ...card, zoneId: assignments.get(card.id) } : card), ...added] };
+    zones.slice(1).forEach((zone, index) => {
+      if (!song.lockedEntrances?.includes(index + 1) && !cards.some((card) => card.zoneId === zone.id)) added.push(makeCard(zone));
+    });
+    return { ...song, jointCards: [...cards, ...added] };
   }
-  return { ...song, jointCards: zones.slice(1).map(makeCard) };
+  return { ...song, jointCards: zones.slice(1).filter((_, index) => !song.lockedEntrances?.includes(index + 1)).map(makeCard) };
 }
 
 export function songFromTemplate(style: MyStyle, song: AeSong): AeSong {
@@ -381,15 +382,16 @@ export function songFromTemplate(style: MyStyle, song: AeSong): AeSong {
     return { ...structuredClone(rest), id: ids.get(zone.id)!, t0: scale(zone.t0), t1: scale(zone.t1),
       groupId: zone.groupId ? ids.get(zone.groupId) : undefined, seeds: zoneSeeds() };
   });
-  const jointCards = saved.jointCards?.map((card) => ({ ...structuredClone(card), id: uid(),
-    zoneId: card.zoneId ? ids.get(card.zoneId) : undefined, seed: zoneSeeds().cuts }));
+  const jointCards = [...(song.jointCards?.filter((card) => !card.zoneId) ?? []),
+    ...(saved.jointCards?.map((card) => ({ ...structuredClone(card), id: uid(),
+      zoneId: card.zoneId ? ids.get(card.zoneId) : undefined, seed: zoneSeeds().cuts })) ?? [])];
   const joints = saved.joints ? Object.fromEntries(Object.entries(saved.joints).flatMap(([id, joint]) => {
     const target = ids.get(id);
     return target ? [[target, { ...structuredClone(joint), seed: zoneSeeds().cuts }]] : [];
   })) : undefined;
   return linkTemplateEntrances({ ...song, zones, joints, jointCards,
     board: song.board ? { n: song.board.n, shots: [] } : undefined, plan: undefined },
-  zones, useAutoEdit.getState().popVariants);
+  zones, useAutoEdit.getState().popVariants, true);
 }
 
 /** Save one zone as a reusable style template. The current style supplies the

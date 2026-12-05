@@ -11,7 +11,7 @@ import type { AudioClip, Clip, Media } from '../store';
 import { beatResult, requestBeats, useBeatAnalysis } from './beatAnalysis';
 import { usePrefs } from '../prefs';
 import { audioLocalTime, audioSourceEnd } from './audioFx';
-import { useStore } from '../store';
+import { clipAudioInput, useStore } from '../store';
 
 export interface Beat {
   /** 素材內秒數（timelineBeats 回傳的是時間軸秒數） */
@@ -204,17 +204,17 @@ usePrefs.subscribe((s, prev) => { if (s.aiBeats && !prev.aiBeats) queueMusic(use
 export const useBeatVersion = () => useBeatAnalysis((s) => s.ver);
 
 /** 這個音訊片段有沒有提供節拍（連結在影片上的原音不算；屬性可以關掉） */
-export const beatSource = (a: AudioClip, attached: Set<string>) => a.beats !== false && !attached.has(a.id);
+export const beatSource = (a: AudioClip) => a.beats !== false;
 
 /**
  * 時間軸上的節拍：所有提供節拍的音訊片段，素材時間換成時間軸時間（照速率），合併、去掉太近的重複。
  * lead：整體往前移幾秒（畫面要比聲音早一點切換，看起來才會對到拍子；跟威力導演的「節拍提前」一樣）。
  */
-export function timelineBeats(s: { audios: AudioClip[]; clips: Clip[]; media: Media[] }, attached: Set<string>, lead = 0): Beat[] {
+export function timelineBeats(s: { audios: AudioClip[]; clips: Clip[]; media: Media[] }, lead = 0): Beat[] {
   const media = new Map(s.media.map((m) => [m.id, m]));
   const out: Beat[] = [];
-  for (const a of withNestedAudios(s)) {
-    if (!beatSource(a, attached)) continue;
+  for (const a of [...withNestedAudios(s), ...s.clips.flatMap((c) => { const a = clipAudioInput(c); return a ? [a] : []; })]) {
+    if (!beatSource(a)) continue;
     const info = mediaBeats(media.get(a.mediaId));
     if (!info) continue;
     const end = audioSourceEnd(a);

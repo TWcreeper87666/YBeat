@@ -1,9 +1,11 @@
-import { create } from 'zustand';import { mixToMono } from './audioSamples';
-import { withNestedAudios } from './takes';
-import type { AudioClip, Clip, Media, Tracks } from '../store';
+import { create } from 'zustand';
+import { mixToMono } from './audioSamples';
+
+import { withNestedAudios, type NestedAudio } from './takes';
+import { clipAudioInput, type AudioClip, type Clip, type Media, type Tracks } from '../store';
 import type { Module } from '../modules/builtin';
-import { plainSpeed } from './remap';
-import { timeStretch } from './stretch';
+import { clipSource, plainSpeed } from './remap';
+import { timeStretch, timeStretchMapped } from './stretch';
 import { evalKeys, type Keyframe } from './keyframes';
 import { psola, psolaPatch, type PitchMark } from './psola';
 import type { PitchResponse } from './pitchWorker';
@@ -117,27 +119,37 @@ export interface AudioPlanItem {
   pitch?: number;
   regions?: AudioClip['regions'];
   keys?: AudioClip['keys'];
+  remap?: { clip: Clip; media: Media; modules: Map<string, Module>; localOffset: number };
 }
 
 type PlanInput = { audios: AudioClip[]; clips: Clip[]; media: Media[]; tracks: Tracks };
+
+/** 影片片段的聲音照畫面的時間對應播放（倒播、速度曲線、跟拍變速）：音調、音符編輯不作用（音 MAD 拉長音符的曲線不算） */
+export function followsPictureTiming(c: Clip, modules: Map<string, Module>): boolean {
+  if (!c.audio) return false;
+  if (c.remap.moduleId === 'remap-curve' && c.audio.regions?.some((r) => r.stretch && Math.abs(r.stretch - 1) > 1e-6)) return false;
+  return plainSpeed(c, modules) === null;
+}
 
 export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlanItem[] {
   const media = new Map(s.media.map((m) => [m.id, m]));
   const out: AudioPlanItem[] = [];
   // 自動剪輯那一塊裡的聲音：換成主時間軸時間一起混
-  for (const a of withNestedAudios(s)) {
+  const embedded = s.clips.flatMap((c): NestedAudio[] => {
+    const a = clipAudioInput(c);
+    if (!a) return [];
+    if (followsPictureTiming(c, modules)) return [{ ...a, rate: 1, remapOrigin: { clip: c, localOffset: 0 } }];
+    const speed = c.remap.moduleId === 'remap-curve' ? a.rate : plainSpeed(c, modules);
+    return [{ ...a, rate: speed ?? 1 }];
+  });
+  for (const a of [...withNestedAudios(s), ...embedded]) {
     const m = media.get(a.mediaId);
     if (!m || m.missing || audioMuted(s, a) || (a.volume <= 0 && !a.keys?.volume?.length)) continue;
-    out.push({ url: m.url, start: a.start, duration: a.duration, in: a.in, rate: a.rate ?? 1, volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, keepPitch: a.keepPitch !== false, pan: a.pan, volL: a.volL, volR: a.volR, channels: a.channels, pitch: a.pitch, regions: a.regions, keys: a.keys });
-  }
-  // 影片原音：只有一般變速（非倒放 / 非自訂重映射）的片段會帶聲音
-  for (const c of s.clips) {
-    const m = media.get(c.mediaId);
-    if (!m || m.missing || m.kind !== 'video' || !m.hasAudio || c.muted || c.volume <= 0 || s.tracks.video.find((t) => t.id === c.trackId)?.muted) continue;
-    if (c.link && s.audios.some((a) => a.link === c.link)) continue; // 聲音由連結的音訊片段負責
-    const speed = plainSpeed(c, modules);
-    if (!speed) continue;
-    out.push({ url: m.url, start: c.start, duration: c.duration, in: c.in, rate: speed, volume: c.volume, fadeIn: 0, fadeOut: 0, keepPitch: c.keepPitch !== false });
+    const origin = a.remapOrigin;
+    const remap = origin && followsPictureTiming(origin.clip, modules) ? { ...origin, media: m, modules } : undefined;
+    out.push({ url: m.url, start: a.start, duration: a.duration, in: a.in, rate: remap ? 1 : a.rate ?? 1, volume: a.volume,
+      fadeIn: a.fadeIn, fadeOut: a.fadeOut, keepPitch: a.keepPitch !== false, pan: a.pan, volL: a.volL, volR: a.volR,
+      channels: a.channels, pitch: a.pitch, regions: remap ? undefined : a.regions, keys: a.keys, remap });
   }
   return out;
 }
@@ -145,11 +157,55 @@ export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlan
 // ───────────── 保持音調的變速：只處理片段用到的那段，結果快取 ─────────────
 
 const stretched = new Map<string, Promise<AudioBuffer | null>>();
-const needsStretch = (p: AudioPlanItem) => p.keepPitch && Math.abs(p.rate - 1) > 1e-3;
+const remapKey = (p: AudioPlanItem) => {
+  const r = p.remap!;
+  return JSON.stringify([p.url, r.media.duration, p.duration, r.localOffset, r.clip.in, r.clip.duration,
+    r.clip.rate, r.clip.remap, r.modules.get(r.clip.remap.moduleId)?.code]);
+};
+
+/** Tape-style resampling at the same clip-local times used to render the picture. */
+export function remapAudioSamples(channels: readonly Float32Array[], sampleRate: number, duration: number, sourceAt: (local: number) => number): Float32Array<ArrayBuffer>[] {
+  const length = Math.max(1, Math.ceil(duration * sampleRate));
+  return channels.map((input) => {
+    const output = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      const at = sourceAt(i / sampleRate) * sampleRate;
+      const lo = Math.floor(at), fraction = at - lo;
+      if (lo >= 0 && lo < input.length) output[i] = input[lo] * (1 - fraction) + (input[lo + 1] ?? 0) * fraction;
+    }
+    return output;
+  });
+}
+
+/**
+ * 倒放 / 速度曲線 / 跟拍變速：照畫面的時間對應（clipSource）做出片段內時間的一段聲音（從片段開頭算）。
+ * 保持音調 = WSOLA 跟著對應走；不保持 = 像錄音帶一樣直接重新取樣。
+ */
+function mappedBuffer(p: AudioPlanItem): Promise<AudioBuffer | null> {
+  return getAudioBuffer(p.url).then((src) => {
+    if (!src) return null;
+    const r = p.remap!, sr = src.sampleRate;
+    const sourceAt = (local: number) => clipSource(r.clip, r.localOffset + local, r.media, r.modules).src;
+    // 只拿片段用到的那段素材（長影片整段做 WSOLA 太慢）
+    const probe = Array.from({ length: 257 }, (_, i) => sourceAt((i / 256) * p.duration));
+    const a = Math.max(0, Math.floor((Math.min(...probe) - 0.1) * sr));
+    const b = Math.min(src.length, Math.ceil((Math.max(...probe) + 0.1) * sr));
+    if (b <= a) return null;
+    const chans = Array.from({ length: src.numberOfChannels }, (_, i) => src.getChannelData(i).subarray(a, b));
+    const local = (t: number) => sourceAt(t) - a / sr;
+    const out = p.keepPitch
+      ? timeStretchMapped(chans, Math.max(1, Math.ceil(p.duration * sr)), (i) => local(i / sr) * sr)
+      : remapAudioSamples(chans, sr, p.duration, local);
+    const buf = new AudioBuffer({ length: out[0].length, numberOfChannels: out.length, sampleRate: src.sampleRate });
+    out.forEach((data, i) => buf.copyToChannel(data, i));
+    return buf;
+  });
+}
+const needsStretch = (p: AudioPlanItem) => !p.remap && p.keepPitch && Math.abs(p.rate - 1) > 1e-3;
 const needsPitch = (p: AudioPlanItem) => !!p.pitch || !!p.regions?.some((r) => !!r.pitch);
 const needsRegionStretch = (p: AudioPlanItem) => !!p.regions?.some((r) => Math.abs((r.stretch ?? 1) - 1) > 1e-3);
-const needsProcess = (p: AudioPlanItem) => needsStretch(p) || needsPitch(p) || needsRegionStretch(p);
-const stretchKey = (p: AudioPlanItem) => `${p.url}|${p.in.toFixed(4)}|${audioSourceEnd(p).toFixed(4)}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}`;
+const needsProcess = (p: AudioPlanItem) => !!p.remap || needsStretch(p) || needsPitch(p) || needsRegionStretch(p);
+const stretchKey = (p: AudioPlanItem) => `${p.remap ? remapKey(p) : `${p.url}|${p.in.toFixed(4)}|${audioSourceEnd(p).toFixed(4)}`}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}`;
 export type PitchAnalysis = { f0: Float32Array; hop: number; marks: PitchMark[]; notes: Note[]; sr: number };
 const markCache = new Map<string, Promise<PitchAnalysis | null>>();
 export const usePitchAnalysis = create<{ version: number }>(() => ({ version: 0 }));
@@ -186,7 +242,8 @@ export function pitchAnalysis(url: string, a: number, b: number): Promise<PitchA
       const first = Math.max(0, Math.floor(a * src.sampleRate));
       const last = Math.min(src.length, Math.ceil(b * src.sampleRate));
       if (last <= first) return null;
-      const mono = mixToMono(src, first, last);      const result = await analyze(mono, src.sampleRate);
+      const mono = mixToMono(src, first, last);
+      const result = await analyze(mono, src.sampleRate);
       return result ? { f0: result.f0, hop: result.hop, marks: result.marks, notes: result.notes, sr: src.sampleRate } : null;
     }).catch(() => null).then((result) => {
       usePitchAnalysis.setState((s) => ({ version: s.version + 1 }));
@@ -274,7 +331,7 @@ function sourceFor(p: AudioPlanItem): Promise<{ buf: AudioBuffer; p: AudioPlanIt
   const key = stretchKey(p);
   let job = stretched.get(key);
   if (!job) {
-    job = getAudioBuffer(p.url).then(async (src) => {
+    job = p.remap ? mappedBuffer(p).then((buf) => { if (buf && stretched.has(key)) processedReady.set(key, buf); return buf; }) : getAudioBuffer(p.url).then(async (src) => {
       if (!src) return null;
       const a = Math.max(0, Math.floor(p.in * src.sampleRate));
       const b = Math.min(src.length, Math.ceil(audioSourceEnd(p) * src.sampleRate));
@@ -685,10 +742,9 @@ export async function mixdown(s: PlanInput, modules: Map<string, Module>, durati
   return any ? ctx.startRendering() : null;
 }
 
-/** 音訊片段是否靜音：連結在影片上的音訊跟著影片軌的靜音，其他看音訊軌 */
+/** Resolve mute from the track carrying this audio input. */
 export function audioMuted(s: { tracks: Tracks; clips?: Clip[] }, a: AudioClip) {
   if (a.muted) return true;
-  const c = a.link ? s.clips?.find((x) => x.link === a.link) : undefined;
-  if (c) return !!s.tracks.video.find((t) => t.id === c.trackId)?.muted;
+  if (s.clips?.some((c) => c.id === a.id && c.audio)) return !!s.tracks.video.find((t) => t.id === a.trackId)?.muted;
   return !!s.tracks.audio.find((t) => t.id === a.trackId)?.muted;
 }

@@ -56,7 +56,7 @@ const plan: EditPlan = {
 reset();
 const { clips, effects } = planItems(plan, src, S());
 ok(clips.length === 3 && clips[0].start === 0 && clips[2].start + clips[2].duration === 8, '鏡頭換成秒數，接滿整段');
-ok(clips[1].in === 1 && clips[1].volume === 0, '影片 in 不超出素材長度（3 秒素材、2 秒鏡頭 → in 1）、原音靜音');
+ok(clips[1].in === 1 && (!clips[1].audio || clips[1].audio.volume === 0), '影片 in 不超出素材長度（3 秒素材、2 秒鏡頭 → in 1）、原音靜音');
 ok(!!clips[0].keys.scaleX && clips[0].keys.scaleX![1].v === 1.12 && clips[0].keys.scaleX![1].t === 2, '圖片有推近的關鍵影格');
 ok(!clips[0].transitionIn && clips[1].transitionIn?.moduleId === 'tr-whip' && Math.abs(clips[1].transitionIn.duration - 0.25) < 1e-9, '轉場長度 = 拍數 × 拍長');
 ok(effects.length === 2, '不存在的模組略過');

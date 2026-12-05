@@ -35,7 +35,7 @@ import { speedOptionIds } from '../../engine/beatRemap';
 import { openBlockPicker } from './blockPicker';
 import { Piece } from './Piece';
 
-import { CanvasBlock, ResizeHandles, kindIcon, JOINT_TOP, CANVAS_SIZE_LIMITS, type BlockToken, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
+import { CanvasBlock, ResizeHandles, useFieldMins, kindIcon, JOINT_TOP, CANVAS_SIZE_LIMITS, type BlockToken, type DropHint, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
 
 const EMPTY_FIX: CutoutFix[] = [];
 const jointFrames = new Map<string, HTMLCanvasElement>();
@@ -180,6 +180,11 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
   const cardRef = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
   const [maskTab, setMaskTab] = useState(0);
+  const externalKind = useDrag((state) => {
+    const target = state.drag?.target;
+    if (target?.kind !== 'aeJoint' || (target.zoneId !== card.id && target.zoneId !== card.zoneId)) return null;
+    return state.drag!.payload.kind === 'anim' ? 'pop' : 'speed';
+  });
   const maskDropSlot = useDrag((state) => state.drag?.target?.kind === 'aeJointMask' && state.drag.target.cardId === card.id
     ? state.drag.target.slotIdx : -1);
   useLayoutEffect(() => {
@@ -241,8 +246,9 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
     if (media) void openAsImage(slotIdx, media, time, fix, false);
     else pickMaskMedia(slotIdx, anchor);
   };
-  const hintFor = (kind: 'pop' | 'speed') =>
-    pieceDrag?.drop && pieceDrag.drop.joint && pieceDrag.drop.zoneId === card.id && pieceDrag.drop.kind === kind ? pieceDrag.drop : null;
+  const hintFor = (kind: 'pop' | 'speed'): DropHint | null => card.locked ? null
+    : pieceDrag?.drop && pieceDrag.drop.joint && pieceDrag.drop.zoneId === card.id && pieceDrag.drop.kind === kind ? pieceDrag.drop
+      : externalKind === kind ? { zoneId: card.id, kind, index: 0, locked: false, joint: true } : null;
   const pickMenu = (kind: 'pop' | 'speed', e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (card.locked) return;
@@ -306,12 +312,14 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
       </select>
     </label>;
   };
+  useFieldMins(cardRef, !!height);
   const shift = position(`joint:${card.id}`);
   const title = card.name || $t('段落進場');
   return <CanvasBlock cardRef={cardRef} className={`aeb-canvas-card aeb-canvas-joint ${height ? 'is-sized' : ''}`}
-    dataAttrs={{ 'data-ae-joint-id': card.id, 'data-ae-row': 'joints' }}
+    dataAttrs={{ 'data-ae-joint-id': card.id, 'data-ae-row': 'joints', 'data-node': `joint:${card.id}` }}
     style={{ left: left + shift.x, top: JOINT_TOP + shift.y, width, minHeight: CANVAS_SIZE_LIMITS.joint.minH, ...(height ? { height } : {}) }}
     selected={selected} locked={card.locked} dragging={draggingNode === `joint:${card.id}`}
+    onMove={(e) => moveBlock(`joint:${card.id}`, e)}
     onSelect={(additive) => onSelectNode ? onSelectNode(additive) : select({ kind: 'joint', zoneId: card.id })}
     onFocusCanvas={onFocusCanvas}
     onContextMenu={(e) => {
@@ -332,7 +340,7 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
         onBlur={(e) => { const v = e.currentTarget.value.trim(); setRenaming(false); onChange({ ...card, name: v || undefined }); }} />
         : <strong onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>{title}</strong>}
       <span className="spacer" />
-      <button title={$t(card.locked ? '解鎖' : '鎖定')} onClick={(e) => { e.stopPropagation(); lock(); }}>{card.locked ? <Lock size={14} /> : <Unlock size={14} />}</button>
+      <button className={`aeb-lock-btn ${card.locked ? 'on' : ''}`} title={$t(card.locked ? '解鎖' : '鎖定')} onClick={(e) => { e.stopPropagation(); lock(); }}>{card.locked ? <Lock size={14} /> : <Unlock size={14} />}</button>
       <button title={$t('重骰')} disabled={card.locked} onClick={(e) => { e.stopPropagation(); rerollJoint(); }}><Dices size={14} /></button>
     </header>
     <div className="aeb-card-fields aeb-joint-body">

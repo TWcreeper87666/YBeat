@@ -6,7 +6,7 @@ import { useSession } from '../sessionStore';
  * - Ctrl+Home / End：軌道上第一個 / 最後一個；加 Shift = 從目前的一路選到頭 / 尾
  * - Ctrl+↑ / ↓：換到上面 / 下面的軌道（選播放頭所在、或最接近播放頭的項目）
  */
-import { KIND_OF, LIST, attachedAudioIds, displayRows, keyOf, trackAt, trackIndex, useStore, type AnyItem, type ItemType, type TrackKind } from '../store';
+import { KIND_OF, LIST, displayRows, keyOf, trackAt, trackIndex, useStore, type AnyItem, type ItemType, type TrackKind } from '../store';
 import { revealSelection } from './uiStore';
 
 type S = ReturnType<typeof useStore.getState>;
@@ -18,9 +18,8 @@ const TYPE_OF: Record<TrackKind, ItemType> = { video: 'clip', fx: 'effect', audi
 /** 這條軌道上的項目（依開頭排序；連結在影片上的原音不算，它跟著影片） */
 function itemsOn(s: S, row: Row): Ref[] {
   const type = TYPE_OF[row.kind];
-  const attached = type === 'audio' ? attachedAudioIds(s) : null;
   return (row.kind === 'video' ? (['clip', 'anim'] as ItemType[]) : [type]).flatMap((t) =>
-    (s[LIST[t]] as AnyItem[]).filter((x) => x.trackId === trackAt(s.tracks, row.kind, row.idx) && !attached?.has(x.id))
+    (s[LIST[t]] as AnyItem[]).filter((x) => x.trackId === trackAt(s.tracks, row.kind, row.idx))
       .map((it) => ({ type: t, it })))
     .sort((a, b) => a.it.start - b.it.start);
 }

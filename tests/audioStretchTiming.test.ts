@@ -9,6 +9,7 @@ import { timelineBeats } from '../src/engine/beats';
 import { audioSignal } from '../src/engine/audioReact';
 import { evalKeys } from '../src/engine/keyframes';
 import { DEFAULT_TRACKS } from '../src/engine/tracks';
+import { seedPeaks } from './mediaCacheFixture';
 
 const near = (x: number, y: number, eps = 1e-3) => Math.abs(x - y) < eps;
 /** 素材 1~2 秒的音符拉成 2×：時間軸上 1~3 秒，之後全部晚 1 秒 */
@@ -21,8 +22,8 @@ const expected = (src: number) => (src < 1 ? src : src < 2 ? 1 + (src - 1) * 2 :
   const media: any = { id: 'm', kind: 'audio', duration: 10 };
   seedPeaks('m', peaks);
   const plain: any = { id: 'a', mediaId: 'm', start: 0, duration: 6, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, track: 0 };
-  const base = timelineBeats({ audios: [plain], clips: [], media: [media] }, new Set());
-  const warped = timelineBeats({ audios: [{ ...plain, duration: 7, regions: note }], clips: [], media: [media] }, new Set());
+  const base = timelineBeats({ audios: [plain], clips: [], media: [media] });
+  const warped = timelineBeats({ audios: [{ ...plain, duration: 7, regions: note }], clips: [], media: [media] });
   assert.ok(base.length > 4, '測試素材要偵測得到節拍');
   assert.equal(warped.length, base.length);
   warped.forEach((b, i) => assert.ok(near(b.t, expected(base[i].t)), `第 ${i} 拍：${b.t} ≠ ${expected(base[i].t)}`));
@@ -71,79 +72,22 @@ const expected = (src: number) => (src < 1 ? src : src < 2 ? 1 + (src - 1) * 2 :
 }
 
 // ── 連結影片：左邊緣、右邊緣、Ctrl 變速、分割 ──
-const setup = () => {
-  const audio = makeAudio({ id: 'la', mediaId: 'movie', link: 'pair', track: 0, start: 0, in: 0, duration: 5, rate: 1 });
-  const video = makeClip({ id: 'lv', mediaId: 'movie', link: 'pair', track: 0, start: 0, in: 0, duration: 5 });
-  useStore.setState({ audios: [audio], clips: [video], anims: [], effects: [], media: [{ id: 'movie', kind: 'video', duration: 10 } as any],
-    tracks: { video: [{}], fx: [], audio: [{}] }, linked: new Set(['pair']) } as any);
-  useStore.getState().stretchAudioNote('la', 1, 2, 2);
-};
-const pair = () => {
-  const s = useStore.getState();
-  return { v: s.clips.find((c) => c.link === 'pair')!, a: s.audios.find((c) => c.link === 'pair')! };
-};
-/** 每個時間點：影片的素材時間 = 聲音的素材時間 */
-const assertSync = (v: Clip, a: AudioClip, msg: string) => {
-  assert.ok(near(v.start, a.start) && near(v.duration, a.duration) && near(v.in, a.in), `${msg}：位置不同步 ${JSON.stringify([v.start, v.duration, v.in, a.start, a.duration, a.in])}`);
-  for (let i = 0; i <= 20; i++) {
-    const local = (v.duration * i) / 20;
-    const vs = v.in + evalKeys(v.remap.keys!, local), as = audioSourceTime(a, local);
-    assert.ok(near(vs, as, 2e-3), `${msg}：${local.toFixed(2)} 秒畫面 ${vs.toFixed(3)}、聲音 ${as.toFixed(3)}`);
-  }
-};
-{
-  setup();
-  let { v, a } = pair();
-  assert.equal(v.remap.moduleId, 'remap-curve');
-  assertSync(v, a, '拉長後');
-
-  // 時間軸拖影片左邊緣：只改影片（in 照線性算），連結的聲音要自己跟上
-  const trim = (to: number) => {
-    const c = pair().v;
-    useStore.getState().patchItems({ 'clip:lv': { start: to, duration: c.start + c.duration - to, in: Math.max(0, c.in + (to - c.start)) } });
-  };
-  trim(1.5);
-  ({ v, a } = pair());
-  assert.ok(near(a.in, 1.25), `往內修剪到音符中間：聲音從素材 ${a.in} 開始`);
-  assertSync(v, a, '左邊緣往內');
-  trim(0.5);
-  ({ v, a } = pair());
-  assert.ok(near(a.in, 0.5), `往外拉：聲音從素材 ${a.in} 開始`);
-  assertSync(v, a, '左邊緣往外');
-  trim(0);
-  ({ v, a } = pair());
-  assertSync(v, a, '拉回原位');
-
-  // 右邊緣往外拉
-  useStore.getState().patchItems({ 'clip:lv': { duration: 7 } });
-  ({ v, a } = pair());
-  assertSync(v, a, '右邊緣往外');
-  assert.ok(near(audioSourceEnd(a), 6));
-
-  // Ctrl 拖邊緣整段變速
-  useStore.getState().patchItems({ 'clip:lv': stretchPatch('clip', v, v.start, 2) });
-  ({ v, a } = pair());
-  assert.ok(near(a.rate, 0.5), `變速後聲音速率 ${a.rate}`);
-  assertSync(v, a, 'Ctrl 變速');
-  console.log('PASS 連結影片修剪 / 延長 / 變速後畫面和聲音同步');
+const clip = makeClip({ id: 'video', mediaId: 'movie', start: 0, in: 0, duration: 5,
+  audio: { volume: 1, fadeIn: 0, fadeOut: 0 } });
+useStore.setState({ clips: [clip], audios: [], anims: [], effects: [], media: [{ id: 'movie', kind: 'video', duration: 10, hasAudio: true } as any],
+  tracks: { video: [{ id: 'video-0' }], fx: [], audio: [] } });
+useStore.getState().stretchAudioNote(clip.id, 1, 2, 2);
+const stretched = useStore.getState().clips[0];
+assert.equal(stretched.remap.moduleId, 'remap-curve');
+assert.equal(stretched.duration, 6);
+for (const t of [0.5, 1.5, 2.5, 4.5]) {
+  const source = audioSourceTime({ in: stretched.in, duration: stretched.duration, rate: 1, regions: stretched.audio?.regions }, t);
+  assert.ok(near(stretched.in + evalKeys(stretched.remap.keys!, t), source, 2e-3));
 }
-{
-  setup();
-  const before = pair();
-  const srcAt = (t: number) => audioSourceTime(before.a, t - before.a.start);
-  useSession.setState({ time: 2.5, selection: { type: 'clip', id: 'lv' }, selected: ['clip:lv', 'audio:la'] });
-  useStore.getState().split();
-  const s = useStore.getState();
-  assert.equal(s.clips.length, 2);
-  assert.equal(s.audios.length, 2);
-  const byStart = <T extends { start: number }>(l: T[]) => [...l].sort((x, y) => x.start - y.start);
-  const [v1, v2] = byStart(s.clips), [a1, a2] = byStart(s.audios);
-  assertSync(v1, a1, '分割前半');
-  assertSync(v2, a2, '分割後半');
-  for (const t of [0.5, 1.5, 2.4, 2.6, 3.5, 5.5]) {
-    const a = t < a2.start ? a1 : a2;
-    assert.ok(near(audioSourceTime(a, t - a.start), srcAt(t)), `分割後 ${t} 秒的聲音位置變了`);
-  }
-  console.log('PASS 在拉長的音符後面分割：兩半接起來跟分割前一樣');
-}
-import { seedPeaks } from './mediaCacheFixture';
+useSession.setState({ time: 3, selection: { type: 'clip', id: clip.id }, selected: [`clip:${clip.id}`] });
+useStore.getState().split();
+const halves = [...useStore.getState().clips].sort((a, b) => a.start - b.start);
+assert.equal(halves.length, 2);
+assert.ok(halves.every((c) => c.audio?.regions?.length === 1));
+assert.equal(useStore.getState().audios.length, 0);
+console.log('PASS clip audio stretch and split timing');

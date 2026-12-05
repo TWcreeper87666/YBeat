@@ -3,8 +3,7 @@ import { useSession } from '../sessionStore';
  * 時間軸的節拍格線：取得目前專案的節拍、在節拍處分割、依節拍排列片段。
  */
 import { $t } from '../i18n';
-import { attachedAudioIds, keyOf, laneOf, parseKey, spansOf, useStore, type AnyItem, type Clip } from '../store';
-import { audioLocalTime } from '../engine/audioFx';
+import { keyOf, laneOf, parseKey, spansOf, useStore, type AnyItem, type Clip } from '../store';
 import { beatIndexAtOrAfter, layoutOnBeats, snapBeats, subdivideBeats, timelineBeats, useBeatVersion, type Beat } from '../engine/beats';
 import { useBeatAnalysis } from '../engine/beatAnalysis';
 import { usePrefs } from '../prefs';
@@ -32,7 +31,7 @@ export function getBeats(s: S = useStore.getState(), division = useLayout.getSta
   const memo = byDiv.get(division);
   if (memo && memo.clips === s.clips && memo.media === s.media && memo.lead === lead && memo.fps === f && memo.ver === ver && memo.ai === ai) return memo.beats;
   // 細分完再對齊：細分插的點也要落在格線上
-  const beats = snapBeats(subdivideBeats(timelineBeats(s, attachedAudioIds(s), lead), division), snapFrame);
+  const beats = snapBeats(subdivideBeats(timelineBeats(s, lead), division), snapFrame);
   byDiv.set(division, { audios: s.audios, clips: s.clips, media: s.media, lead, division, fps: f, ver, ai, beats });
   return beats;
 }
@@ -128,15 +127,6 @@ export function fitToBeats(every: number) {
       moving.add(keyOf('clip', c.id));
       spans.push({ lane: laneOf('clip', c.trackId), start, duration });
       // 連結的原音：一起移動、一起修剪（不超過素材長度）
-      if (c.link) {
-        for (const a of s.audios) {
-          if (a.link !== c.link) continue;
-          const am = s.media.find((m) => m.id === a.mediaId);
-          const amax = am ? audioLocalTime(a, am.duration) : Infinity;
-          patches[keyOf('audio', a.id)] = { start: a.start + (start - c.start), duration: Math.min(duration, amax) };
-          moving.add(keyOf('audio', a.id));
-        }
-      }
     });
   }
   const others = spansOf(s, moving);

@@ -2,14 +2,16 @@ import { useSession } from '../sessionStore';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
-import { audioBufferPeak, fadeGain, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
-import { audioLocalTime, audioSourceEnd, audioSourceTime } from '../engine/audioFx';
+import { isTextField } from './focus';
+import { audioBufferPeak, fadeGain, followsPictureTiming, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
+import { audioLocalTime, audioSourceEnd } from '../engine/audioFx';
+import { hasNoteEdit, resetAudioNotes, withoutNoteEdit, type NoteEdit } from '../engine/audioPitch';
 import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
 import { evalKeys } from '../engine/keyframes';
 import { hzToMidi, midiName, type Note } from '../engine/pitchNotes';
-import { uid, useStore, type AudioClip } from '../store';
+import { audioInputOf, clipAudioInput, uid, useStore, type AudioClip } from '../store';
 import { dragPan } from './middlePan';
-import { useLayout } from './uiStore';
+import { openMenu, useLayout } from './uiStore';
 import { ViewScrollbar, wheelViewAction } from './wheelView';
 
 /**
@@ -51,13 +53,19 @@ const fitPitch = (notes: Note[], shift: number): [number, number] => {
 };
 
 export function AudioWave({ id }: { id: string }) {
-  const a = useStore((s) => s.audios.find((x) => x.id === id));
+  const own = useStore((s) => s.clips.find((c) => c.id === id));
+  const standalone = useStore((s) => s.audios.find((x) => x.id === id));
+  const a = standalone ?? (own && clipAudioInput(own));
+  // 倒播 / 速度曲線 / 跟拍變速的影片：聲音照畫面時間播放，音調、音符改了也不會作用 → 音高區鎖住（暗掉、滑鼠沒反應）
+  const pitchLocked = useStore((s) => !standalone && !!own && followsPictureTiming(own, new Map(s.modules.map((m) => [m.id, m]))));
   const media = useStore((s) => s.media.find((m) => m.id === a?.mediaId));
   const time = useSession((s) => s.time);
   usePitchAnalysis((s) => s.version);
   const [buf, setBuf] = useState<AudioBuffer | null>(null);
   const [analysis, setAnalysis] = useState<PitchAnalysis | null>(null);
   const [ready, setReady] = useState(false);
+  // Stretching changes timeline timing, not the source samples being analyzed.
+  const stretchAnalysisRange = useRef<[number, number] | null>(null);
   /** 選取的音符（index）；primary = 最後點的那個（鍵盤 / 標籤以它為準） */
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -66,6 +74,8 @@ export function AudioWave({ id }: { id: string }) {
   const dur = a?.duration ?? 0;
   const rate = a?.rate ?? 1;
   const sourceEnd = a ? Math.round(audioSourceEnd(a) * 1e6) / 1e6 : 0;
+  const analysisIn = stretchAnalysisRange.current?.[0] ?? a?.in;
+  const analysisEnd = stretchAnalysisRange.current?.[1] ?? sourceEnd;
   // 輸出的聲道：立體聲 / 對調 = 兩條（各自是哪個素材聲道），其他 = 一條
   const stereoSrc = (buf?.numberOfChannels ?? 2) > 1;
   const lanes: { label: string; src: number[]; side: -1 | 0 | 1 }[] = !stereoSrc ? [{ label: '', src: [0], side: 0 }]
@@ -112,6 +122,18 @@ export function AudioWave({ id }: { id: string }) {
 
   useEffect(() => { setView([0, dur]); setSelected(new Set()); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setSelected(new Set()), [notes]);
+  useEffect(() => { if (pitchLocked) setSelected(new Set()); }, [pitchLocked]);
+  // Ctrl + A = 全選音符：編輯音訊視窗開著就有效（不用先點波形），蓋過時間軸的全選
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'a' || isTextField(e.target) || pitchLocked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelected(new Set(notes.map((_, i) => i)));
+    };
+    window.addEventListener('keydown', k, true);
+    return () => window.removeEventListener('keydown', k, true);
+  }, [notes, pitchLocked]);
   useEffect(() => {
     setBuf(null);
     if (!media?.url) return;
@@ -122,11 +144,11 @@ export function AudioWave({ id }: { id: string }) {
   useEffect(() => {
     setAnalysis(null);
     setReady(false);
-    if (!media?.url || !a) return;
+    if (!media?.url || analysisIn === undefined) return;
     let alive = true;
-    void pitchAnalysis(media.url, a.in, sourceEnd).then((r) => { if (alive) { setAnalysis(r); setReady(true); } });
+    void pitchAnalysis(media.url, analysisIn, analysisEnd).then((r) => { if (alive) { setAnalysis(r); setReady(true); } });
     return () => { alive = false; };
-  }, [media?.url, a?.in, sourceEnd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [media?.url, analysisIn, analysisEnd]);
   // 分析好了（或換了片段）：縱軸自動對準音符
   useEffect(() => { setPv(fitPitch(notes, a?.pitch ?? 0)); }, [notes]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -163,7 +185,7 @@ export function AudioWave({ id }: { id: string }) {
 
   /** 一次改好幾個音符的音調（null = 還原）；整批一次寫進去 */
   const writePitches = (list: { note: Note; pitch: number | null }[]) => {
-    const clip = useStore.getState().audios.find((x) => x.id === id);
+    const clip = audioInputOf(useStore.getState(), id);
     if (!clip || !list.length) return;
     let regions = clip.regions ?? [];
     for (const { note, pitch } of list) {
@@ -171,9 +193,15 @@ export function AudioWave({ id }: { id: string }) {
       const old = regions.find((r) => r.a < last && r.b > first);
       regions = regions.filter((r) => r.b <= first || r.a >= last);
       if (pitch !== null && Math.abs(pitch) > 0.005) regions.push({ ...old, id: old?.id ?? uid(), a: first, b: last, pitch });
-      else if (old?.stretch && Math.abs(old.stretch - 1) > 1e-3) regions.push({ ...old, pitch: undefined });
+      else if (old) {
+        const cleared = withoutNoteEdit(old, 'pitch');
+        if (cleared) regions.push(cleared);
+      }
     }
-    useStore.getState().updateAudio(id, { regions: [...regions].sort((x, y) => x.a - y.a) });
+    const st = useStore.getState();
+    const patch = { regions: [...regions].sort((x, y) => x.a - y.a) };
+    if (st.clips.some((c) => c.id === id)) st.updateClipAudio(id, patch);
+    else st.updateAudio(id, patch);
   };
   const pitchOf = (note: Note) => (a ? (regionFor(a, note)?.pitch ?? 0) : 0);
   /** 音符塊在畫面上的範圍（框選用） */
@@ -229,8 +257,9 @@ export function AudioWave({ id }: { id: string }) {
     const el = canvas.current;
     if (!el || !a || !size.w || !size.h) return;
     const dpr = window.devicePixelRatio || 1;
-    el.width = Math.round(size.w * dpr);
-    el.height = Math.round(size.h * dpr);
+    const pixelWidth = Math.round(size.w * dpr), pixelHeight = Math.round(size.h * dpr);
+    if (el.width !== pixelWidth) el.width = pixelWidth;
+    if (el.height !== pixelHeight) el.height = pixelHeight;
     const ctx = el.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -282,7 +311,7 @@ export function AudioWave({ id }: { id: string }) {
       notes.forEach((note, i) => {
         const x0 = xOf(noteTime(note.a)), x1 = xOf(noteTime(note.b));
         if (x1 < AXIS || x0 > w) return;
-        const edited = !!regionFor(a, note)?.pitch;
+        const edited = hasNoteEdit(regionFor(a, note));
         const yc = yOf(note.midi + shiftOf(note));
         const half = (k: number) => {
           const e = env ? env[Math.min(env.length - 1, Math.max(0, Math.floor(k / ENV_STEP)))] : 0.6;
@@ -329,15 +358,24 @@ export function AudioWave({ id }: { id: string }) {
       const yTop = yOf(m + 0.5), yBot = yOf(m - 0.5);
       if (isBlack(m)) { ctx.fillStyle = sunken; ctx.globalAlpha = 1; ctx.fillRect(0, yTop, AXIS * 0.6, yBot - yTop); }
       else { ctx.fillStyle = line; ctx.globalAlpha = 1; ctx.fillRect(0, Math.round(yBot) - 0.5, AXIS, 1); }
+    }
+    for (let m = Math.floor(pv[0]); m <= Math.ceil(pv[1]); m++) {
+      const yTop = yOf(m + 0.5), yBot = yOf(m - 0.5);
       const isC = ((m % 12) + 12) % 12 === 0;
       if (isC || (!isBlack(m) && rowH >= 13)) {
         ctx.globalAlpha = isC ? 1 : 0.7; ctx.fillStyle = isC ? text : muted;
-        ctx.fillText(midiName(m), AXIS - 24, (yTop + yBot) / 2);
+        ctx.fillText(midiName(m), AXIS - 16, (yTop + yBot) / 2);
       }
     }
     ctx.restore();
     ctx.globalAlpha = 1;
     ctx.fillStyle = lineStrong; ctx.fillRect(AXIS - 1, pitchTop, 1, ph);
+    if (pitchLocked) {
+      ctx.globalAlpha = 0.75; ctx.fillStyle = sunken; ctx.fillRect(0, pitchTop, w, ph); ctx.globalAlpha = 1;
+      ctx.fillStyle = text; ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText($t('變速音訊無法編輯'), w / 2, pitchTop + ph / 2);
+      ctx.textAlign = 'start';
+    }
 
     // 上面時間刻度
     ctx.fillStyle = panel2; ctx.fillRect(0, 0, w, RULER);
@@ -367,14 +405,30 @@ export function AudioWave({ id }: { id: string }) {
         gr[x] = val('volR', a.volR ?? 1, local);
       }
       ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
+      const stretched = a.regions?.some((r) => r.stretch && r.stretch !== 1);
+      const sourceTimes = stretched ? (() => {
+        // Invert the piecewise linear timing map once, then walk it in pixel order.
+        const sources = [a.in, sourceEnd, ...(a.regions ?? []).flatMap((region) => [region.a, region.b])]
+          .filter((t) => t >= a.in && t <= sourceEnd).sort((x, y) => x - y)
+          .filter((t, i, list) => i === 0 || t > list[i - 1]);
+        const locals = sources.map((t) => audioLocalTime(a, t));
+        const times = new Float64Array(pw + 1);
+        if (sources.length < 2) { times.fill(a.in); return times; }
+        let segment = 0;
+        for (let x = 0; x <= pw; x++) {
+          const local = v0 + (x / pw) * span;
+          while (segment < locals.length - 2 && local > locals[segment + 1]) segment++;
+          const length = locals[segment + 1] - locals[segment];
+          times[x] = local <= 0 ? a.in : local >= dur ? sourceEnd
+            : length > 0 ? sources[segment] + (local - locals[segment]) * (sources[segment + 1] - sources[segment]) / length : sources[segment];
+        }
+        return times;
+      })() : null;
       lanes.forEach((lane, li) => {
-        const levels = a.regions?.some((r) => r.stretch && r.stretch !== 1)
-          ? Array.from({ length: pw }, (_, x) => {
-            const srcT = audioSourceTime(a, v0 + (x / pw) * span, sourceEnd);
-            const srcEnd = audioSourceTime(a, v0 + ((x + 1) / pw) * span, sourceEnd);
-            return waveformLevels(lane.src.map((k) => chans[Math.min(k, chans.length - 1)]), buf.sampleRate, srcT, srcEnd - srcT, 1, peak)[0];
-          })
-          : waveformLevels(lane.src.map((k) => chans[Math.min(k, chans.length - 1)]), buf.sampleRate, a.in + v0 * rate, span * rate, pw, peak);
+        const laneChannels = lane.src.map((k) => chans[Math.min(k, chans.length - 1)]);
+        const levels = sourceTimes
+          ? Array.from({ length: pw }, (_, x) => waveformLevels(laneChannels, buf.sampleRate, sourceTimes[x], sourceTimes[x + 1] - sourceTimes[x], 1, peak)[0])
+          : waveformLevels(laneChannels, buf.sampleRate, a.in + v0 * rate, span * rate, pw, peak);
         const mid = wy + 3 + LANE * li + LANE / 2, amp = LANE / 2 - 2;
         if (li) { ctx.fillStyle = line; ctx.globalAlpha = 0.6; ctx.fillRect(AXIS, wy + 3 + LANE * li, w - AXIS, 1); ctx.globalAlpha = 1; }
         ctx.fillStyle = wave;
@@ -386,7 +440,7 @@ export function AudioWave({ id }: { id: string }) {
         if (lane.label) { ctx.fillStyle = muted; ctx.fillText(lane.label, AXIS - 14, mid); }
       });
     }
-  }, [a, buf, env, view, pv, size, analysis, notes, selected, WAVE]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [a, buf, env, view, pv, size, analysis, notes, selected, WAVE, pitchLocked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!a) return null;
 
@@ -424,6 +478,7 @@ export function AudioWave({ id }: { id: string }) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.focus();
+    if (pitchLocked && inPitch(y)) return;
     const el = e.currentTarget;
     // 鍵盤上拖曳 = 上下平移
     if (x < AXIS && inPitch(y)) {
@@ -441,6 +496,7 @@ export function AudioWave({ id }: { id: string }) {
         const width = Math.max(1, r.width - AXIS), seconds = v[1] - v[0];
         const startX = e.clientX;
         let stretched = false;
+        stretchAnalysisRange.current = [a.in, sourceEnd];
         setSelected(new Set([index]));
         holdAudioProcessing(true);
         return listen(el, e.pointerId, (ev) => {
@@ -448,14 +504,14 @@ export function AudioWave({ id }: { id: string }) {
           const next = Math.max(0.1, Math.min(8, initial + delta * rate / (note.b - note.a)));
           if (!stretched) { beginHistoryTransaction(); stretched = true; }
           useStore.getState().stretchAudioNote(id, first, last, next, edge);
-          const updated = useStore.getState().audios.find((c) => c.id === id);
+          const updated = audioInputOf(useStore.getState(), id);
           const applied = updated?.regions?.find((item) => Math.abs(item.a - first) < 1e-4 && Math.abs(item.b - last) < 1e-4)?.stretch ?? 1;
           setLabel({ x: ev.clientX - r.left, y: ev.clientY - r.top, text: Math.abs(applied - next) < 0.005 ? `${applied.toFixed(2)}×` : $t('無法拉長') });
           if (edge === 'left' && updated) {
             const shift = a.start - updated.start;
             setView([v[0] + shift, v[1] + shift]);
           } else if (v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, updated?.duration ?? dur]);
-        }, () => { if (stretched) endHistoryTransaction(true); setLabel(null); holdAudioProcessing(false); });
+        }, () => { stretchAnalysisRange.current = null; if (stretched) endHistoryTransaction(true); setLabel(null); holdAudioProcessing(false); });
       }
       if (notes[index].voiced === false) {
         setSelected(new Set([index]));
@@ -518,22 +574,35 @@ export function AudioWave({ id }: { id: string }) {
   const hover = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.buttons) return;
     const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (pitchLocked && inPitch(y)) { e.currentTarget.style.cursor = ''; return; }
     const index = hit(x, y);
     e.currentTarget.style.cursor = x < AXIS && inPitch(y) ? 'grab' : edgeOf(index, x) ? 'ew-resize' : index >= 0 && notes[index].voiced !== false ? 'ns-resize' : 'crosshair';
   };
   const dbl = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (pitchLocked && inPitch(y)) return;
     if (x < AXIS && inPitch(y)) return setPv(fitPitch(notes, a.pitch ?? 0)); // 鍵盤上雙擊 = 縱軸對準音符
     const i = hit(x, y);
     if (i >= 0) writePitches([{ note: notes[i], pitch: null }]);
   };
+  const contextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const index = hit(e.clientX - r.left, e.clientY - r.top);
+    e.preventDefault();
+    e.stopPropagation();
+    if (pitchLocked) return;
+    const group = index < 0 ? [] : selected.has(index) ? [...selected].filter((k) => notes[k]).map((k) => notes[k]) : [notes[index]];
+    const ids = new Set(group.map((note) => regionFor(a, note)?.id).filter((regionId): regionId is string => !!regionId));
+    const canReset = (edit: NoteEdit) => (a.regions ?? []).some((region) => (!group.length || ids.has(region.id)) && hasNoteEdit(region, edit));
+    const item = (label: string, edit: NoteEdit) => ({ label: $t(label), action: canReset(edit) ? () => resetAudioNotes(id, edit, group.length ? ids : undefined) : undefined });
+    openMenu(e.clientX, e.clientY, index >= 0 ? [
+      item('重設音調', 'pitch'), item('重設長度', 'stretch'), { separator: true }, item('全部重設', 'all'),
+    ] : [
+      item('重設所有音調', 'pitch'), item('重設所有長度', 'stretch'), item('全部重設', 'all'),
+    ]);
+  };
   const key = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') return;
-    // Ctrl + A = 全選音符
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-      e.preventDefault(); e.stopPropagation();
-      return setSelected(new Set(notes.map((_, k) => k)));
-    }
+    if (e.key === 'Escape' || pitchLocked) return;
     const group = [...selected].filter((k) => notes[k]?.voiced !== false).map((k) => notes[k]);
     if (!group.length) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -549,7 +618,7 @@ export function AudioWave({ id }: { id: string }) {
   const head = size.w ? xOf(time - a.start) : -1;
 
   return (
-    <div className="audio-wave" ref={bar} tabIndex={0} onPointerDown={down} onPointerMove={hover} onDoubleClick={dbl} onKeyDown={key}>
+    <div className="audio-wave" ref={bar} tabIndex={0} onPointerDown={down} onPointerMove={hover} onDoubleClick={dbl} onContextMenu={contextMenu} onKeyDown={key}>
       <canvas ref={canvas} className="wave" />
       {!ready && <span className="audio-wave-status">{$t('分析音高中…')}</span>}
       {ready && !notes.length && <span className="audio-wave-status">{$t('沒有偵測到人聲')}</span>}

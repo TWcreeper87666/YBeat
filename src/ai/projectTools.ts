@@ -653,6 +653,7 @@ function readTimeline(s: S, a: Record<string, unknown>) {
         id: c.id, track: trackNumber(s, 'video', c.trackId), start: r3(c.start), end: r3(c.start + c.duration),
         name: c.name ?? (c.text ? c.text.text.slice(0, 40) : m?.name),
         type: c.text ? 'text' : m?.kind ?? 'missing',
+        ...(c.audio ? { sound: c.audio.muted ? 'muted' : 'on' } : {}),
         ...(c.transitionIn ? { transitionIn: tr(c.transitionIn) } : {}),
         ...(c.transitionOut ? { transitionOut: tr(c.transitionOut) } : {}),
         ...(remap ? { remap } : {}),
@@ -953,7 +954,7 @@ function applyOp(op: Op, hooks: ApplyHooks = {}): number {
         }
       }
       useStore.setState((x) => ({
-        clips: [...x.clips, ...clips.map((item) => { const i = layerOf(item); const { track: _track, trackId: _id, ...c } = item as Clip & { track?: number }; return { ...c, trackId: trackAt(x.tracks, 'video', vts[i]) }; })],
+        clips: [...x.clips, ...clips.map((item) => { const i = layerOf(item); const { track: _track, trackId: _id, ...c } = item as Clip & { track?: number }; const m = x.media.find((media) => media.id === c.mediaId); return { ...c, audio: c.audio ?? (m?.kind === 'video' && m.hasAudio ? { volume: 1, fadeIn: 0, fadeOut: 0 } : undefined), trackId: trackAt(x.tracks, 'video', vts[i]) }; })],
         effects: [...x.effects, ...effects.map((item) => { const i = effectLayer(item); const { track: _track, trackId: _id, ...e } = item as FxItem & { track?: number }; return { ...e, trackId: trackAt(x.tracks, 'fx', fts[layerIdx.indexOf(i)]) }; })],
         ...(audios.length ? { audios: [...x.audios, ...audios.map((item) => { const { track: _track, trackId: _id, ...a } = item as AudioClip & { track?: number }; return { ...a, trackId: trackAt(x.tracks, 'audio', at) }; })] } : {}),
         ...(anims.length ? { anims: [...x.anims, ...anims.map((item) => { const i = layerOf(item); const { track: _track, trackId: _id, ...a } = item as AnimItem & { track?: number }; return { ...a, trackId: trackAt(x.tracks, 'video', vts[i]) }; })] } : {}),

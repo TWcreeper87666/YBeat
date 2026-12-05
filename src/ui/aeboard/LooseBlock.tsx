@@ -1,9 +1,9 @@
 import { $t } from '../../i18n';
-import React from 'react';
+import React, { useContext } from 'react';
 
 import { openMenu } from '../uiStore';
 import { CommitNumber } from '../DragNumber';
-import { clampCanvasWidth, type BlockToken, type LooseBlock as LooseBlockData, type PieceDrag } from './canvasShared';
+import { clampCanvasWidth, multiKey, NodeZ, type BlockToken, type LooseBlock as LooseBlockData, type PieceDrag } from './canvasShared';
 import { num } from './WeightRows';
 import { Piece } from './Piece';
 
@@ -16,10 +16,11 @@ export function LooseBlock({ b, selectedLoose, selectedNodes, pieceDrag, focusCa
   setSelectedLoose: React.Dispatch<React.SetStateAction<string | null>>;
   moveBlock: (id: string, e: React.PointerEvent<HTMLElement>) => void;
 }) {
+  const z = useContext(NodeZ)(`loose:${b.id}`);
   return <Piece key={b.id} kind={b.kind} value={b.value} label={b.value === '*' ? $t('隨機') : b.label}
-          data-loose-id={b.id}
+          data-loose-id={b.id} data-node={`loose:${b.id}`}
           className={`aeb-loose-block ${b.kind} ${selectedLoose === b.id || selectedNodes.includes(`loose:${b.id}`) ? 'selected' : ''} ${pieceDrag?.token.detachedId === b.id ? 'dragging' : ''}`}
-          style={{ left: b.x, top: b.y, width: clampCanvasWidth('loose', b.width ?? 320) }}
+          style={{ left: b.x, top: b.y, width: clampCanvasWidth('loose', b.width ?? 320), zIndex: z }}
           onClick={(e) => { e.stopPropagation();
             if (!(e.target as HTMLElement).closest('input, select, button')) focusCanvas(); }}
           onContextMenu={(e) => {
@@ -32,10 +33,10 @@ export function LooseBlock({ b, selectedLoose, selectedNodes, pieceDrag, focusCa
             ]);
           }}
           onPointerDown={(e) => {
-            if (selectedNodes.length > 1 && selectedNodes.includes(`loose:${b.id}`) && !e.shiftKey) moveBlock(`loose:${b.id}`, e);
+            if (selectedNodes.length > 1 && selectedNodes.includes(`loose:${b.id}`) && !multiKey(e)) moveBlock(`loose:${b.id}`, e);
             else startPieceDrag({ ...b, detachedId: b.id, fromZone: undefined }, e);
             if (!(e.target as HTMLElement).closest('input, select, button')) {
-              if (!(selectedNodes.length > 1 && selectedNodes.includes(`loose:${b.id}`) && !e.shiftKey)) selectNode(`loose:${b.id}`, e.shiftKey);
+              if (!(selectedNodes.length > 1 && selectedNodes.includes(`loose:${b.id}`) && !multiKey(e))) selectNode(`loose:${b.id}`, multiKey(e));
               focusCanvas();
             }
           }}

@@ -240,7 +240,7 @@ export interface PlanInput {
   seeds?: PlanSeeds;
   range?: [number, number];
   options?: PlanOptions;
-  board?: { shots?: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[]; cuts?: number[] };
+  board?: { shots?: { b0: number; mediaId: string; in?: number; focus?: { t: number; x: number; y: number; w: number; h: number }; speedShift?: number }[]; cuts?: number[]; fixedRanges?: [number, number][] };
 }
 export interface PlanSeeds { cuts: number; shots: number; tr: number; fx: number }
 
@@ -653,6 +653,17 @@ function skeleton(ctx: Context) {
       b0 = fixedShot.b1;
       continue;
     }
+    const nextStop = () => reserveReverse
+      ? Math.min(hardCuts.find((b) => b > b0) ?? end,
+        [...fixed.keys()].filter((b) => b > b0).sort((a, b) => a - b)[0] ?? end)
+      : hardCuts.find((b) => b > b0) ?? end;
+    // 平均切開過的範圍：手動切點之間就是一個鏡頭，不再細分
+    if (ctx.board?.fixedRanges?.some(([a, b]) => a <= b0 + 1e-6 && b0 < b - 1e-6)) {
+      const stop = nextStop();
+      spans.push({ b0, b1: stop });
+      b0 = stop;
+      continue;
+    }
     const level = music.level[Math.floor(b0)] ?? 1;
     const zone = zoneAt(b0);
     const cutRng = zone?.seed ? random(ruleHash(zone.seed.cuts, 'cut', Math.round(b0 * 1000))) : rng;
@@ -660,10 +671,7 @@ function skeleton(ctx: Context) {
       : zone?.cuts?.mode === 'drum' ? (beats[Math.floor(b0)]?.down ? 1 : 2)
         : zone?.cuts?.beats ?? zone?.beatsPerShot ?? recipe.beatsPerShot[level]);
     if (cutRng() < (zone?.cuts?.jitter ?? recipe.jitter)) length = cutRng() < 0.5 ? Math.max(1, Math.round(length / 2)) : length * 2;
-    const stop = reserveReverse
-      ? Math.min(hardCuts.find((b) => b > b0) ?? end,
-        [...fixed.keys()].filter((b) => b > b0).sort((a, b) => a - b)[0] ?? end)
-      : hardCuts.find((b) => b > b0) ?? end;
+    const stop = nextStop();
     let b1 = Math.min(stop, b0 + length);
     if (length >= 4 && b1 < stop && !beats[Math.floor(b1)]?.down) {
       const aligned = [b1 - 1, b1 + 1, b1 - 2, b1 + 2].find((b) => b > b0 && b < stop && beats[Math.floor(b)]?.down);

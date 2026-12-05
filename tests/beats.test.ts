@@ -66,11 +66,11 @@ ok(lay.length === 3 && lay.every(([a, b], i) => Math.abs(a - want[i][0]) < 1e-9 
   const media: any = { id: 'm', kind: 'audio', duration: 10 };
   seedPeaks('m', peaks);
   const a: any = { id: 'a', mediaId: 'm', start: 2, duration: 5, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, track: 0 };
-  const base = timelineBeats({ audios: [a], clips: [], media: [media] }, new Set());
-  const early = timelineBeats({ audios: [a], clips: [], media: [media] }, new Set(), 5 / 60);
+  const base = timelineBeats({ audios: [a], clips: [], media: [media] });
+  const early = timelineBeats({ audios: [a], clips: [], media: [media] }, 5 / 60);
   if (base.length) {
     ok(early.length === base.length && early.every((b, i) => Math.abs(base[i].t - b.t - 5 / 60) < 1e-9), '節拍提前 5/60 秒：每一拍都早 0.083 秒');
-    const atZero = timelineBeats({ audios: [{ ...a, start: 0 }], clips: [], media: [media] }, new Set(), 0.1);
+    const atZero = timelineBeats({ audios: [{ ...a, start: 0 }], clips: [], media: [media] }, 0.1);
     ok(atZero.every((b) => b.t >= 0), '提前後跑到 0 之前的拍子不要');
   } else ok(false, '節拍提前：測試素材沒有偵測到節拍');
 }

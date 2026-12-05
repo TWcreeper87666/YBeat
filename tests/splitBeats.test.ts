@@ -35,25 +35,17 @@ ok(useSession.getState().selected.length === 8, '切完全部選取');
 
 {
   const video = { id: 'video', name: 'video', kind: 'video' as const, url: 'blob:video', width: 10, height: 10, duration: 10, hasAudio: true };
-  const clip = { id: 'sound-clip', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, fit: 'cover' as const, transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 1 }, keys: {}, remap: { moduleId: 'remap-speed', params: {} }, transitionIn: null, transitionOut: null, volume: 1, link: 'pair' };
-  const audio = { id: 'sound-track', mediaId: video.id, track: 0, start: 0, duration: 2, in: 0, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
-  (useStore.setState({ media: [video], clips: [clip], audios: [audio], effects: [], tracks: { video: [{}], fx: [], audio: [{}] } }), useSession.setState({ selection: { type: 'audio', id: audio.id }, selected: [`audio:${audio.id}`] }));
+  useStore.setState({ media: [video], clips: [], audios: [], effects: [], tracks: { video: [{ id: 'v0' }], fx: [], audio: [] } });
+  useStore.getState().addClip(video.id, 0);
+  const id = useStore.getState().clips[0].id;
   resetHistory();
-  ok(useStore.getState().removeClipAudio(clip.id), '移除影片原音成功');
-  ok(useStore.getState().clips[0].volume === 0 && useStore.getState().audios.length === 0, '靜音原音並移除連結音訊');
+  ok(useStore.getState().removeClipAudio(id), 'remove clip sound');
+  ok(!useStore.getState().clips[0].audio && useStore.getState().audios.length === 0, 'clip sound removed');
   undo();
-  ok(useStore.getState().audios.length === 1 && useStore.getState().clips[0].volume === 1, '復原影片原音移除');
-  useStore.setState({ tracks: { video: [{ locked: true }], fx: [], audio: [{}] } });
-  ok(!useStore.getState().removeClipAudio(clip.id), '鎖定軌道不允許移除聲音');
-  useStore.setState({
-    clips: [{ ...clip, id: 'other-clip', link: 'shared' }, { ...clip, link: 'shared' }],
-    audios: [{ ...audio, link: 'shared' }],
-    tracks: { video: [{}, {}], fx: [], audio: [{}] },
-  });
-  ok(useStore.getState().removeClipAudio(clip.id), '共用影音連結可移除單一影片原音');
-  ok(useStore.getState().audios.length === 1 && useStore.getState().clips.find((c) => c.id === 'other-clip')?.link === 'shared', '保留其他影片共用的連結音訊');
+  ok(useStore.getState().clips[0].audio?.volume === 1, 'undo restores clip sound');
+  useStore.setState({ tracks: { video: [{ id: 'v0', locked: true }], fx: [], audio: [] } });
+  ok(!useStore.getState().removeClipAudio(id), 'locked track keeps clip sound');
 }
-
 console.warn = warn;
 console.log(fails ? `\n${fails} 項失敗` : '\n全部通過');
 if (fails) process.exit(1);

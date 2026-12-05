@@ -68,6 +68,7 @@ export function AeBoardPanel() {
           pos: st.canvas.pos && Object.fromEntries(Object.entries(st.canvas.pos).filter(([key]) => !key.startsWith(`${t.id}:`))),
           size: st.canvas.size && Object.fromEntries(Object.entries(st.canvas.size).filter(([key]) => !key.startsWith(`${t.id}:`))),
           loose: st.canvas.loose && Object.fromEntries(Object.entries(st.canvas.loose).filter(([key]) => key !== t.id)),
+          order: st.canvas.order && Object.fromEntries(Object.entries(st.canvas.order).filter(([key]) => !key.startsWith(`${t.id}:`))),
         };
         st.set({ takes: st.takes.filter((x) => x.id !== t.id), canvas,
           ...(st.lastTake?.id === t.id ? { lastTake: null } : {}) });

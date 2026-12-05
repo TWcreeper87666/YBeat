@@ -48,7 +48,16 @@ export const ITEM_TYPES: { clip: ItemDef<Clip>; effect: ItemDef<FxItem>; audio: 
       };
     },
     validate: (x, path, ctx) => { const v = ctx.obj(x, path); ctx.lane(v, path, 'video'); ctx.time(v, path, ['in']);
-      if (v.muted !== undefined && v.muted !== true) throw new Error(`${path}.muted`);
+      if (v.audio !== undefined) {
+        const audio = ctx.obj(v.audio, `${path}.audio`);
+        for (const key of ['volume', 'fadeIn', 'fadeOut']) ctx.num(audio[key], `${path}.audio.${key}`);
+        if (audio.muted !== undefined && audio.muted !== true) throw new Error(`${path}.audio.muted`);
+        if (audio.regions !== undefined) ctx.arr(audio.regions, `${path}.audio.regions`).forEach((r, i) => {
+          const region = ctx.obj(r, `${path}.audio.regions[${i}]`);
+          ctx.num(region.a, `${path}.audio.regions[${i}].a`);
+          ctx.num(region.b, `${path}.audio.regions[${i}].b`);
+        });
+      }
       if (!v.text) ctx.ref(v.mediaId, ctx.mediaIds, `${path}.mediaId`);
       const remap = ctx.obj(v.remap, `${path}.remap`);
       // An older project may contain a removed built-in remap. Evaluation uses normal playback for it.

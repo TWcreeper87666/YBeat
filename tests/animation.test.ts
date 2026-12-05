@@ -46,6 +46,9 @@ assert.equal(animLayers({ ...base, slots: base.slots.map((s) => ({ ...s, mediaId
 assert.equal(animLayers(base, 4, 1).length, 0);
 const snapped = snapAnimBeats({ ...base, start: 0.2 }, [0, 1, 2, 3, 4, 5]);
 assert.ok(Math.abs(snapped.beatTimes![1] - 0.8) < 1e-8);
+// 兩拍會吸到同一個音樂拍 → 不吸附，保持原本的拍點
+const dense = { ...base, start: 0.4, beatTimes: [0, 0.5, 1, 1.5] };
+assert.deepEqual(snapAnimBeats(dense, [0, 1, 2, 3]).beatTimes, dense.beatTimes);
 console.log('PASS missing slots and beat snap');
 
 {
@@ -85,8 +88,9 @@ const reset = () => {
 };
 reset();
 setBeatSource(() => [0, 1, 2, 3, 4, 5, 6]);
+// 單純移動不吸附：保持原本的節奏（之後顯示未對齊）
 useStore.getState().patchItems({ 'anim:anim-test': { start: 0.2 } });
-assert.ok(Math.abs(useStore.getState().anims[0].beatTimes![1] - 0.8) < 1e-8);
+assert.deepEqual(useStore.getState().anims[0].beatTimes, base.beatTimes);
 useSession.setState({ time: 2.2 });
 useStore.getState().trim('start');
 assert.equal(useStore.getState().anims[0].start, 2.2);

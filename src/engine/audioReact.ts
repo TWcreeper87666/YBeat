@@ -5,7 +5,7 @@
  * 全部是從預先算好的 peaks 查表，匯出時結果跟預覽完全一樣。
  */
 import { peaksOf, peaksPerSecOf } from './mediaCache';
-import type { AudioClip, AudioFrom, Clip, Media, Tracks } from '../store';
+import { clipAudioInput, type AudioClip, type AudioFrom, type Clip, type Media, type Tracks } from '../store';
 import { audioMuted } from './audio';
 import { audioLocalTime, audioSourceTime } from './audioFx';
 
@@ -59,31 +59,24 @@ export const fromKey = (f: AudioFrom | undefined) => (hasFrom(f) ? `a${(f.audio 
  * 這一格的音量 / 節拍。from = 只聽這些軌道（音訊軌的片段、影片軌片段本身的聲音）；沒有 = 全部。
  */
 export function audioSignal(
-  s: { audios: AudioClip[]; clips: Clip[]; media: Map<string, Media>; tracks: Tracks; linked: Set<string> },
+  s: { audios: AudioClip[]; clips: Clip[]; media: Map<string, Media>; tracks: Tracks },
   t: number,
   from?: AudioFrom,
 ): AudioSignal {
   const f = hasFrom(from) ? from : null;
   const srcs: Src[] = [];
-  for (const a of s.audios) {
+  const inputs = [
+    ...s.audios.map((a) => ({ a, kind: 'audio' as const })),
+    ...s.clips.flatMap((c) => { const a = clipAudioInput(c); return a ? [{ a, kind: 'video' as const }] : []; }),
+  ];
+  for (const { a, kind } of inputs) {
     if (t < a.start || t >= a.start + a.duration || audioMuted(s, a)) continue;
-    // 連結在影片片段上的聲音算那條影片軌的
-    const owner = f && a.link && s.linked.has(a.link) ? s.clips.find((c) => c.link === a.link) : undefined;
-    if (f && (owner ? !f.video?.includes(owner.trackId) : !f.audio?.includes(a.trackId))) continue;
+    if (f && !f[kind]?.includes(a.trackId)) continue;
     const m = s.media.get(a.mediaId);
     if (!m || !peaksOf(m) || m.missing) continue;
     const rate = a.rate ?? 1;
     srcs.push({ media: m, src: audioSourceTime(a, t - a.start), gain: a.volume, rate, local: t - a.start, clip: a });
-  }
-  for (const c of s.clips) {
-    if (t < c.start || t >= c.start + c.duration || c.muted || (c.link && s.linked.has(c.link)) || s.tracks.video.find((tr) => tr.id === c.trackId)?.muted) continue;
-    if (f && !f.video?.includes(c.trackId)) continue;
-    const m = s.media.get(c.mediaId);
-    if (!m || !peaksOf(m) || m.missing || m.kind !== 'video') continue;
-    const rate = c.rate ?? 1;
-    srcs.push({ media: m, src: c.in + (t - c.start) * rate, gain: c.volume, rate, local: t - c.start });
-  }
-  let level = 0, beat = 0;
+  }  let level = 0, beat = 0;
   for (const x of srcs) {
     const pps = peaksPerSecOf(x.media);
     const peaks = peaksOf(x.media)!;

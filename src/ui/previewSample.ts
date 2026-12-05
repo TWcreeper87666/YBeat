@@ -83,7 +83,6 @@ export function sampleCtx(base: RenderCtx, format: { w: number; h: number }): { 
       effects: [],
       tracks: { video: [{ id: a.trackId }], fx: [], audio: [] },
       media: new Map([...base.media, [ma.id, ma], [mb.id, mb]]),
-      linked: new Set(),
     },
     mid: SEG / 2,
     cut: SEG,

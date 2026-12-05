@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { AlertTriangle, Film, GripVertical, Music, X } from 'lucide-react';
+import { AlertTriangle, Film, GripVertical, Lock, Music, X } from 'lucide-react';
 import { onScopeKey } from '../keyScope';
 import { displayName } from '../../i18n';
 import { useStore, uid } from '../../store';
@@ -12,8 +12,8 @@ import { captureVideoFrameImage } from '../../engine/media';
 
 import { useAutoEdit, setJointCutout, type AeBlockPool, type AeJointCard, type AePoolKind, type AeZone } from '../../engine/autoEditSettings';
 import { jointSubjectSlots } from '../../engine/subjectPop';
-import { aeSong, currentZones, editZones, songSource, useAutoEditRun, zoneBeat } from '../../engine/autoEditApply';
-import { defaultJoint, jointLinkStatus } from '../../engine/aeBlocks';
+import { aeSong, currentZones, editZones, resetZones, songSource, useAutoEditRun, zoneBeat, zoneTime } from '../../engine/autoEditApply';
+import { blockLocked, defaultJoint, deleteZone, jointLinkStatus, moveZoneBoundary, splitZone, zoneBoundaryBeat } from '../../engine/aeBlocks';
 import { applySettings, connectBoardZones, detachBoardZone, editBoard, editZoneCells, useAeBoardEdit } from '../../engine/aeBoardEdit';
 
 import { openMenu, useLayout } from '../uiStore';
@@ -37,7 +37,7 @@ import { beatVariantOf } from '../../engine/beatRemap';
 
 const MemoFootagePanel = React.memo(AeFootagePanel);
 
-import { clock, pieceLabel, JOINT, BETWEEN, PX_PER_SEC, JOINT_TOP, TRACK_TOP, ZONE_TOP, TRACK_H, defaultWidthFor, bezierV, CanvasBlock, ResizeHandles, kindIcon, canvasSizeKind, clampCanvasWidth, clampCanvasHeight, CANVAS_SIZE_LIMITS, type BlockKind, type BlockToken, type LooseBlock, type PieceDrag, type Point, type MoveBlock, type SelectedPiece, type StartResize } from './canvasShared';
+import { clock, pieceLabel, JOINT, BETWEEN, PX_PER_SEC, JOINT_TOP, TRACK_TOP, ZONE_TOP, TRACK_H, defaultWidthFor, bezierV, CanvasBlock, ResizeHandles, kindIcon, canvasSizeKind, clampCanvasWidth, clampCanvasHeight, multiKey, NodeZ, type BlockKind, type BlockToken, type LooseBlock, type PieceDrag, type Point, type MoveBlock, type SelectedPiece, type StartResize } from './canvasShared';
 import { openBlockPicker } from './blockPicker';
 
 import { ZoneCard } from './ZoneCard';
@@ -47,9 +47,8 @@ import { PoolCards } from './PoolCard';
 import { LooseBlock as LooseBlockView } from './LooseBlock';
 import { usePieceDrag } from './usePieceDrag';
 import { createPieceOperations } from './pieceActions';
-import { createMusicGestures, editBeatAtTime } from './musicGestures';
+import { createMusicGestures, editBeatAtTime, evenSplitItems, snapToTicks } from './musicGestures';
 import { boardClipboardRef, createBoardClipboardActions } from './boardClipboard';
-import { measureCanvasMinimum, sizeFieldRows } from './canvasMeasure';
 import { packLayout, type PackItem } from './packLayout';
 export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek: (beat: number) => void; emptyMessage?: string | null }) {
   const { view, board, plan, prep, select } = useAeBoardEdit(useShallow((s) => ({ view: s.view, board: s.board, plan: s.plan, prep: s.prep, select: s.select })));
@@ -105,8 +104,11 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const onJointHeight = useCallback((id: string, height: number) => setJointHeights((heights) =>
     heights[id] === height ? heights : { ...heights, [id]: height }), []);
   const [trim, setTrim] = useState<{ edge: 'a' | 'b'; time: number } | null>(null);
+  const [boundaryPreview, setBoundaryPreview] = useState<{ id: string; time: number } | null>(null);
   const zones = currentZones().list;
   const segmentZones = zones.map((z, i) => {
+    if (boundaryPreview?.id === z.id) return { ...z, t0: boundaryPreview.time };
+    if (boundaryPreview && zones[i + 1]?.id === boundaryPreview.id) return { ...z, t1: boundaryPreview.time };
     if (!trim) return z;
     if (trim.edge === 'a' && i === 0) return { ...z, t0: trim.time };
     if (trim.edge === 'b' && i === zones.length - 1) return { ...z, t1: trim.time };
@@ -179,29 +181,34 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     const picked = selectedNodesRef.current;
     const draggedId = id === 'footage' ? 'footage:default' : id;
     const ids = picked.length > 1 && picked.includes(draggedId) ? picked : [draggedId];
-    const elements = ids.map((item) => {
-      const root = contentRef.current;
-      if (!root) return null;
-      if (item === 'track') return root.querySelector<HTMLElement>('.aeb-track-stack');
-      const [kind, value] = item.split(':');
-      const attr = kind === 'footage' ? 'data-media-set-id' : kind === 'pool' ? 'data-pool-id'
-        : kind === 'joint' ? 'data-ae-joint-id' : kind === 'zone' ? 'data-ae-zone' : 'data-loose-id';
-      return Array.from(root.querySelectorAll<HTMLElement>(`[${attr}]`)).find((el) => el.getAttribute(attr) === value &&
-        (kind !== 'zone' || el.classList.contains('aeb-canvas-card'))) ?? null;
-    });
-    const x0 = e.clientX, y0 = e.clientY;
-    let dx = 0, dy = 0, moved = false;
-    const move = (ev: PointerEvent) => {
-      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
-      if (!moved) { moved = true; elements.forEach((el) => el?.classList.add('dragging-node')); }
-      const z = cameraRef.current.zoom;
-      dx = (ev.clientX - x0) / z;
-      dy = (ev.clientY - y0) / z;
+    const root = contentRef.current;
+    const elements = ids.map((item) => root?.querySelector<HTMLElement>(`[data-node="${CSS.escape(item)}"]`) ?? null);
+    // 拖曳時用畫布座標算位移：縮放 / 平移畫布時方塊仍跟著游標
+    const toCanvas = (cx: number, cy: number) => {
+      const r = viewport.current!.getBoundingClientRect(), cam = cameraRef.current;
+      return { x: (cx - r.left - cam.x) / cam.zoom, y: (cy - r.top - cam.y) / cam.zoom };
+    };
+    const x0 = e.clientX, y0 = e.clientY, p0 = toCanvas(x0, y0);
+    let cx = x0, cy = y0, dx = 0, dy = 0, moved = false;
+    const apply = () => {
+      const p = toCanvas(cx, cy);
+      dx = p.x - p0.x; dy = p.y - p0.y;
       elements.forEach((el) => { if (el) el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`; });
       updateLinksDOM(new Set(ids), dx, dy);
     };
+    const move = (ev: PointerEvent) => {
+      cx = ev.clientX; cy = ev.clientY;
+      if (!moved && Math.hypot(cx - x0, cy - y0) < 4) return;
+      if (!moved) {
+        moved = true;
+        elements.forEach((el) => el?.classList.add('dragging-node'));
+        cameraChanged.current = apply;
+      }
+      apply();
+    };
     const end = () => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+      if (cameraChanged.current === apply) cameraChanged.current = null;
       elements.forEach((el) => {
         if (!el) return;
         if (moved) {
@@ -234,7 +241,6 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     const kind = canvasSizeKind(id);
     const nodeEl = (e.currentTarget as HTMLElement).parentElement;
     const startHeight = clampCanvasHeight(kind, sizes[key]?.h ?? nodeEl?.offsetHeight ?? 0);
-    const minWidth = nodeEl ? measureCanvasMinimum(nodeEl, kind).w : CANVAS_SIZE_LIMITS[kind].minW;
     const initialPos = positions[key] ?? { x: 0, y: 0 };
     const hasE = dir.includes('e'), hasW = dir.includes('w'), hasS = dir.includes('s'), hasN = dir.includes('n');
     let nextSizes = sizes, nextPos = positions, moved = false;
@@ -245,20 +251,18 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       let w = Math.round(clampCanvasWidth(kind, prev.w ?? startWidth));
       let h = prev.h === undefined ? undefined : Math.round(clampCanvasHeight(kind, prev.h));
       let px = initialPos.x, py = initialPos.y;
-      if (hasE) w = Math.round(clampCanvasWidth(kind, Math.max(minWidth, startWidth + dx)));
-      else if (hasW) { w = Math.round(clampCanvasWidth(kind, Math.max(minWidth, startWidth - dx))); px = initialPos.x + (startWidth - w); }
-      if (nodeEl) nodeEl.style.width = `${w}px`;
-      const minHeight = nodeEl ? measureCanvasMinimum(nodeEl, kind).h : 0;
-      if (hasS) h = Math.round(Math.max(minHeight, clampCanvasHeight(kind, startHeight + dy)));
-      else if (hasN) { h = Math.round(Math.max(minHeight, clampCanvasHeight(kind, startHeight - dy))); py = initialPos.y + (startHeight - h); }
+      if (hasE) w = Math.round(clampCanvasWidth(kind, startWidth + dx));
+      else if (hasW) { w = Math.round(clampCanvasWidth(kind, startWidth - dx)); px = initialPos.x + (startWidth - w); }
+      if (hasS) h = Math.round(clampCanvasHeight(kind, startHeight + dy));
+      else if (hasN) { h = Math.round(clampCanvasHeight(kind, startHeight - dy)); py = initialPos.y + (startHeight - h); }
       moved = true;
       nextSizes = { ...sizes, [key]: { ...(w ? { w } : {}), ...(h ? { h } : {}) } };
       if (hasW || hasN) nextPos = { ...positions, [key]: { x: px, y: py } };
       if (nodeEl) {
         if (w) nodeEl.style.width = `${w}px`;
-        if (h) nodeEl.style.height = `${h}px`;
+        // 第一次拉高度時 React 還沒加上 is-sized，先自己加，清單才會在框內捲動而不是凸出來
+        if (h) { nodeEl.style.height = `${h}px`; nodeEl.classList.add('is-sized'); }
         if (hasW || hasN) nodeEl.style.transform = `translate3d(${px - initialPos.x}px, ${py - initialPos.y}px, 0)`;
-        sizeFieldRows(nodeEl);
       }
     };
     const end = () => {
@@ -281,15 +285,6 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
   };
-
-  useLayoutEffect(() => {
-    contentRef.current?.querySelectorAll<HTMLElement>('.aeb-footage-card, .aeb-pool-card, .aeb-canvas-card, .aeb-track-stack').forEach((node) => {
-      const kind = node.classList.contains('aeb-footage-card') ? 'footage' : node.classList.contains('aeb-pool-card') ? 'pool'
-        : node.classList.contains('aeb-canvas-joint') ? 'joint' : node.classList.contains('aeb-canvas-card') ? 'zone' : 'track';
-      node.style.minHeight = `${measureCanvasMinimum(node, kind).h}px`;
-      sizeFieldRows(node);
-    });
-  });
 
   const footageSize = sizes[`${scope}:footage`];
   const footageWidth = clampCanvasWidth('footage', footageSize?.w ?? 340);
@@ -343,7 +338,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const stPopsPer32 = useAutoEdit((s) => s.popsPer32);
   const stSpeedOn = useAutoEdit((s) => s.speedOn);
   const jointCards: AeJointCard[] = view?.song.jointCards ?? (
-    view ? segmentZones.slice(1).map((z) => {
+    view ? segmentZones.slice(1).filter((_, index) => !view.song.lockedEntrances?.includes(index + 1)).map((z) => {
       const j = view.song.joints?.[z.id] ?? defaultJoint(stPopVariants);
       return { id: `j_${z.id}`, zoneId: j.on ? z.id : undefined, locked: j.locked, pop: j.pop, speed: j.speed, seed: j.seed };
     }) : []
@@ -353,10 +348,22 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     if (!s) return [];
     if (s.jointCards) return s.jointCards;
     const pops = useAutoEdit.getState().popVariants;
-    return currentZones().list.slice(1).map((z) => {
+    return currentZones().list.slice(1).filter((_, index) => !s.lockedEntrances?.includes(index + 1)).map((z) => {
       const j = s.joints?.[z.id] ?? defaultJoint(pops);
       return { id: `j_${z.id}`, zoneId: j.on ? z.id : undefined, locked: j.locked, pop: j.pop, speed: j.speed, seed: j.seed } satisfies AeJointCard;
     });
+  };
+  const entranceLocked = (index: number) => !!view?.song.lockedEntrances?.includes(index);
+  const toggleEntranceLock = (index: number) => {
+    const song = aeSong(useStore.getState(), useAutoEdit.getState());
+    if (!song) return;
+    const locked = song.lockedEntrances?.includes(index);
+    const lockedEntrances = locked ? song.lockedEntrances?.filter((entry) => entry !== index)
+      : [...(song.lockedEntrances ?? []), index];
+    const cards = getJointCards();
+    void editZoneCells(() => useAutoEdit.getState().set({ song: { ...song,
+      lockedEntrances: lockedEntrances?.length ? lockedEntrances : undefined,
+      jointCards: locked ? cards : cards.map((card) => card.zoneId === segmentZones[index].id ? { ...card, zoneId: undefined } : card) } }), 'joints');
   };
   const commitJointCards = (next: AeJointCard[], rerender = true, jointMask?: { cardId: string; slotIdx: number }) => {
     const s = aeSong(useStore.getState(), useAutoEdit.getState());
@@ -464,17 +471,19 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
         }
       } else if (from === 'joint') {
         for (let i = 1; i < segmentZones.length; i++) {
+          if (entranceLocked(i)) continue;
           const z = segmentZones[i], tx = timeX(z.t0), ty = trackY;
           if (Math.hypot(p.x - tx, p.y - ty) <= 32) return { hoverTrackJointId: z.id, x1: tx, y1: ty };
         }
         if (els.some((el) => el.classList.contains('aeb-track-stack')) && id) {
           let best: AeZone | undefined;
           let bestDist = Infinity;
+          let bestIndex = -1;
           for (let i = 1; i < segmentZones.length; i++) {
             const z = segmentZones[i], dist = Math.abs(p.x - timeX(z.t0));
-            if (dist < bestDist) { bestDist = dist; best = z; }
+            if (dist < bestDist) { bestDist = dist; best = z; bestIndex = i; }
           }
-          if (best) return { hoverTrackJointId: best.id, x1: timeX(best.t0), y1: trackY };
+          if (best && !entranceLocked(bestIndex)) return { hoverTrackJointId: best.id, x1: timeX(best.t0), y1: trackY };
         }
       } else if (from === 'track-joint') {
         for (const card of jointCards) {
@@ -672,17 +681,22 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       const sized = node.classList.contains('is-sized');
       node.classList.remove('is-sized');
       node.style.width = `${w}px`; node.style.height = 'auto'; node.style.minHeight = '0';
-      const h = Math.max(node.offsetHeight, measureCanvasMinimum(node, kind).h,
-        kind === 'footage' ? 420 : kind === 'track' ? TRACK_H : 0);
+      // 素材集合、音樂的預設高度是固定的，其他方塊照內容自然高度
+      const h = kind === 'footage' ? 420 : kind === 'track' ? TRACK_H : clampCanvasHeight(kind, node.offsetHeight);
       measured.push({ id, kind, w, h, x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0, group });
       node.style.width = oldWidth; node.style.height = oldHeight; node.style.minHeight = oldMin;
       if (sized) node.classList.add('is-sized');
     };
     mediaSets.forEach((ms, idx) => measure(`footage:${ms.id}`, 'footage', `[data-media-set-id="${ms.id}"]`, 350, emptyMessage ? 0 : -380, 400 + idx * 440));
     stPools.forEach((pool, idx) => measure(`pool:${pool.id}`, 'pool', `[data-pool-id="${pool.id}"]`, 310, emptyMessage ? 0 : -380, idx * 220, pool.kind));
-    const defaultTrackWidth = clampCanvasWidth('track', Math.max(320, canvasWidth - trackLeft));
+    // 重設後尺寸會清掉，分段位置與音樂寬度要用預設寬度重算，不能用目前（可能拉過）的
+    let defaultOffset = trackLeft;
+    const defaultLefts = segmentZones.map((zone) => { const left = defaultOffset; defaultOffset += clampCanvasWidth('zone', defaultWidthFor(zone)) + BETWEEN; return left; });
+    const defaultCanvasWidth = Math.max(200, defaultOffset - BETWEEN);
+    const defaultTrackWidth = clampCanvasWidth('track', Math.max(320, defaultCanvasWidth - trackLeft));
     if (view) measure('track', 'track', '.aeb-track-stack', defaultTrackWidth, trackLeft, TRACK_TOP);
-    displayZones.forEach((zone, idx) => measure(`zone:${zone.id}`, 'zone', `.aeb-canvas-card[data-ae-zone="${zone.id}"]`, defaultWidthFor(zone), layout[idx].left, ZONE_TOP));
+    displayZones.forEach((zone) => measure(`zone:${zone.id}`, 'zone', `.aeb-canvas-card[data-ae-zone="${zone.id}"]`, clampCanvasWidth('zone', defaultWidthFor(zone)),
+      defaultLefts[segmentZones.findIndex((segment) => segment.id === zone.id)], ZONE_TOP));
     jointCards.forEach((card) => {
       const zone = card.zoneId ? segmentZones.find((z, i) => i > 0 && z.id === card.zoneId) : undefined;
       const base = zone ? trackLeft + 21 + editFraction(zone.t0) * (defaultTrackWidth - 42) - JOINT / 2 : 0;
@@ -829,9 +843,48 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       select(null);
     }
   }, [select]);
-  const { snapBeat, changeCut, startDragCut, scrubMusic, startTrim } = createMusicGestures({
+  const { changeCut, evenSplit, startDragCut, scrubMusic, startTrim } = createMusicGestures({
     view, source, prep, board, media, zones, cameraRef, setTrim, selectNode, focusCanvas, seek,
   });
+  // ShotTrack 是 memo，傳穩定的函式
+  const evenSplitRef = useRef(evenSplit);
+  evenSplitRef.current = evenSplit;
+  const stableEvenSplit = useCallback((b0: number, b1: number, parts: number) => void evenSplitRef.current(b0, b1, parts), []);
+  const boundaryLocked = (index: number) => !!board?.locks?.includes('cuts') || index < 1 ||
+    blockLocked(zones[index - 1], 'cuts', board?.locks) || blockLocked(zones[index], 'cuts', board?.locks);
+  const boundaryBeat = (raw: number, index: number, alt: boolean) => {
+    if (!source || !view) return raw;
+    const min = zoneBeat(zones[index - 1].t0, source.beats, view.song.b) + 1;
+    const max = zoneBeat(zones[index].t1, source.beats, view.song.b) - 1;
+    return zoneBoundaryBeat(raw, min, max, source.beats, alt);
+  };
+  const startDragBoundary = (index: number, e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || !source || !view || boundaryLocked(index)) return;
+    const timeline = e.currentTarget.closest<HTMLElement>('.aeb-music-timeline');
+    if (!timeline) return;
+    e.preventDefault(); e.stopPropagation();
+    const rect = timeline.getBoundingClientRect();
+    const song = view.song, id = zones[index].id, original = zones[index].t0;
+    if (zoneBeat(zones[index - 1].t0, source.beats, song.b) + 1 > zoneBeat(zones[index].t1, source.beats, song.b) - 1) return;
+    let next = original, moved = false;
+    const move = (ev: PointerEvent) => {
+      const raw = editBeatAtTime(source, Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) * (song.b - song.a));
+      next = zoneTime(boundaryBeat(raw, index, ev.altKey), source.beats, song.b);
+      moved = true;
+      setBoundaryPreview({ id, time: next });
+    };
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      setBoundaryPreview(null);
+      if (ev.type === 'pointerup' && moved && Math.abs(next - original) > .002)
+        void editZoneCells(() => editZones((list) => moveZoneBoundary(list, id, next)), 'cuts', [zones[index - 1], zones[index]]);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
   const copyPiece = (token: BlockToken) => {
     boardClipboardRef.current = { kind: 'piece', piece: { ...token } };
   };
@@ -871,7 +924,26 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       applyCameraDOM(next);
     }, () => useLayout.getState().set({ aebCanvas: cameraRef.current }));
   };
+  // 點到的物件移到最上層，順序跟專案一起存（不進復原記錄）
+  const order = canvas?.order;
+  const zFor = useCallback((node: string) => {
+    const rank = order?.[`${scope}:${node}`];
+    return rank == null ? undefined : 10 + rank;
+  }, [order, scope]);
+  const bringToFront = (node: string) => {
+    const st = useAutoEdit.getState();
+    const all = st.canvas?.order ?? {};
+    const key = `${scope}:${node}`;
+    const live = new Set([...contentRef.current?.querySelectorAll<HTMLElement>('[data-node]') ?? []].map((el) => `${scope}:${el.dataset.node}`));
+    const mine = Object.entries(all).filter(([k]) => k.startsWith(`${scope}:`) && live.has(k)).sort((a, b) => a[1] - b[1]).map(([k]) => k);
+    if (mine[mine.length - 1] === key) return;
+    const next = Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith(`${scope}:`)));
+    [...mine.filter((k) => k !== key), key].forEach((k, i) => { next[k] = i + 1; });
+    st.set({ canvas: { ...st.canvas, order: next } });
+  };
   const onViewportPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const node = e.button === 0 && !e.altKey ? (e.target as HTMLElement).closest<HTMLElement>('[data-node]')?.dataset.node : undefined;
+    if (node) bringToFront(node);
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
       e.preventDefault();
       e.stopPropagation();
@@ -896,6 +968,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       const p0 = toCanvas(x0, y0);
       let moved = false;
       didPan.current = false;
+      const base = multiKey(e) ? selectedNodesRef.current : [];
       const hitTest = (p1: Point) => {
         const mx0 = Math.min(p0.x, p1.x), mx1 = Math.max(p0.x, p1.x);
         const my0 = Math.min(p0.y, p1.y), my1 = Math.max(p0.y, p1.y);
@@ -926,9 +999,10 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           const bw = b.width ?? 320, bh = 28;
           if (b.x < mx1 && b.x + bw > mx0 && b.y < my1 && b.y + bh > my0) hit.push(`loose:${b.id}`);
         });
-        selectedNodesRef.current = hit;
-        setSelectedNodes(hit);
-        const looseHits = hit.filter((k) => k.startsWith('loose:'));
+        const all = [...base, ...hit.filter((k) => !base.includes(k))];
+        selectedNodesRef.current = all;
+        setSelectedNodes(all);
+        const looseHits = all.filter((k) => k.startsWith('loose:'));
         setSelectedLoose(looseHits.length === 1 ? looseHits[0].slice(6) : null);
         setSelectedPiece(null);
       };
@@ -978,7 +1052,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   }, []);
 
   const drawnLinks = linkPaths();
-  return <div className="aeb-canvas-shell">
+  return <NodeZ.Provider value={zFor}><div className="aeb-canvas-shell">
     <div ref={viewport} className={`aeb-canvas-viewport ae-segs-drop ${panning ? 'panning' : ''}`} tabIndex={0}
       style={{ backgroundPosition: `${cameraRef.current.x}px ${cameraRef.current.y}px`, backgroundSize: `${gridStep(cameraRef.current.zoom)}px ${gridStep(cameraRef.current.zoom)}px` }}
       onPointerDownCapture={onViewportPointerDownCapture}
@@ -1015,13 +1089,13 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       }}
       onDoubleClick={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('aeb-canvas-content')) fit(); }}
       onClick={(e) => { if (didPan.current) { didPan.current = false; return; }
-        if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('aeb-canvas-content')) selectNode(null); }}>
+        if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('aeb-canvas-content')) { if (!multiKey(e)) selectNode(null); } }}>
       <div ref={contentRef} className="aeb-canvas-content" style={{ transform: `translate3d(${cameraRef.current.x}px, ${cameraRef.current.y}px, 0) scale(${cameraRef.current.zoom})` }}>
         {mediaSets.map((ms, idx) => {
           const box = mediaBox(ms.id, idx);
           const isDefault = ms.id === defaultMediaSetId;
           return <CanvasBlock key={ms.id} className={`aeb-settings-card aeb-footage-card ${isDefault ? 'is-default' : ''}`}
-            dataAttrs={{ 'data-media-set-id': ms.id }}
+            dataAttrs={{ 'data-media-set-id': ms.id, 'data-node': `footage:${ms.id}` }}
             style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
             selected={selectedNodes.includes(`footage:${ms.id}`)}
             onSelect={(add) => selectNode(`footage:${ms.id}`, add)}
@@ -1092,25 +1166,32 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           })}
           {mediaLink && <path className="aeb-link-draft" d={bezierV(mediaLink.x0, mediaLink.y0, mediaLink.x1, mediaLink.y1, mediaLink.dir)} />}
         </svg>
-        {view && media && <CanvasBlock className="aeb-track-stack ae-song-drop"
+        {view && media && <CanvasBlock className="aeb-track-stack ae-song-drop" dataAttrs={{ 'data-node': 'track' }}
           style={{ left: trackX, top: trackY, width: trackWidth, height: trackH }}
           selected={selectedNodes.includes('track')}
           dragging={draggingNode === 'track'}
           onSelect={(add) => selectNode('track', add)}
           onFocusCanvas={focusCanvas}
           onContextMenu={(e) => openMenu(e.clientX, e.clientY, [
+            ...(e.target instanceof Element && e.target.closest('.aeb-track-title') ? [
+              { label: $t('重新自動分段'), disabled: currentZones().auto, action: () => void editZoneCells(resetZones, 'all') },
+              { separator: true as const },
+            ] : []),
             { label: $t('重抽自動的'), disabled: !board || useAutoEditRun.getState().running, action: () => board && void editBoard(board, { cuts: true, shots: true, tr: true, fx: true }) },
             { label: $t('全部重抽'), disabled: !board || useAutoEditRun.getState().running, action: () => board && void editBoard(board, { all: true }) },
           ])}
           ports={<>
             {segmentZones.map((z, i) => <React.Fragment key={z.id}>
-              {i > 0 && <button type="button" className={`aeb-link-port top ${mediaLink?.kind === 'joint' && mediaLink.hoverTrackJointId === z.id ? 'active' : ''}`}
+              {i > 0 && <button type="button" className={`aeb-link-port top ${mediaLink?.kind === 'joint' && mediaLink.hoverTrackJointId === z.id ? 'active' : ''} ${entranceLocked(i) ? 'entrance-locked' : ''}`}
                 style={{ left: timeX(z.t0) - trackX - 7 }}
-                title={$t('拖曳連線到段落進場，或點擊中斷連線')}
-                onPointerDown={(e) => startPortLink('track-joint', z.id, timeX(z.t0), trackY, e, () => {
+                title={$t(entranceLocked(i) ? '鎖住入口' : '拖曳連線到段落進場，或點擊中斷連線')}
+                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, [
+                  { label: $t(entranceLocked(i) ? '解鎖入口' : '鎖住入口'), action: () => toggleEntranceLock(i) },
+                ]); }}
+                onPointerDown={(e) => !entranceLocked(i) && startPortLink('track-joint', z.id, timeX(z.t0), trackY, e, () => {
                   const linked = jointCards.find((c) => c.zoneId === z.id);
                   if (linked) setJointLink(linked.id, undefined);
-                })} />}
+                })}>{entranceLocked(i) && <Lock size={11} />}</button>}
               <button type="button" className={`aeb-link-port bottom ${mediaLink?.kind === 'zone' && mediaLink.hoverTrackZoneId === z.id ? 'active' : ''}`}
                 style={{ left: timeX((z.t0 + z.t1) / 2) - trackX - 7 }}
                 title={$t('拖曳連線到分段')}
@@ -1124,7 +1205,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           </header>
           <div className="aeb-media-lanes">
             {source && <EnergyRuler source={source} music={view.music} a={trim?.edge === 'a' ? trim.time : view.song.a}
-              b={trim?.edge === 'b' ? trim.time : view.song.b} width={trackWidth - 38} shape={shape}
+              b={trim?.edge === 'b' ? trim.time : view.song.b} width={trackWidth - 38} zoom={camera.zoom} shape={shape}
               onShape={(next) => { void applySettings({ shape: next }, 'fresh'); }} onScrub={scrubMusic} />}
             <article className="aeb-music-block">
               <div className="aeb-music-timeline" onPointerDown={scrubMusic}
@@ -1133,15 +1214,38 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
                   if (!source || board?.locks?.includes('cuts')) return;
                   const r = e.currentTarget.getBoundingClientRect();
                   const raw = editBeatAtTime(source, Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (view.song.b - view.song.a));
-                  void changeCut(snapBeat(raw, source.beats.length, e.altKey), false);
+                  void changeCut(snapToTicks(raw, source.beats.length, r.width, e.altKey), false);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault(); e.stopPropagation(); if (!source) return;
+                  // 作用在滑鼠位置（吸附到尺標刻度，Alt 不吸附）；移除是右鍵按到的交界 / 切點，或在那個位置上的
+                  const songEnd = view.song.b;
                   const r = e.currentTarget.getBoundingClientRect();
-                  const beat = snapBeat(editBeatAtTime(source, Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (view.song.b - view.song.a)), source.beats.length, e.altKey);
-                  const exists = (board?.cuts ?? []).some((b) => Math.abs(b - beat) <= .125);
-                  openMenu(e.clientX, e.clientY, [{ label: $t(exists ? '移除切點' : '新增切點'),
-                    disabled: !!board?.locks?.includes('cuts'), action: () => void changeCut(beat, exists) }]);
+                  const point = snapToTicks(editBeatAtTime(source, Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (songEnd - view.song.a)),
+                    source.beats.length, r.width, e.altKey);
+                  const target = e.target instanceof Element ? e.target : null;
+                  const zoneMarker = target?.closest<HTMLElement>('.aeb-wave-zones [data-zone-id]');
+                  const cutMarker = target?.closest<HTMLElement>('.aeb-wave-cuts [data-beat]');
+                  const boundaryIndex = zoneMarker ? zones.findIndex((z) => z.id === zoneMarker.dataset.zoneId)
+                    : zones.findIndex((z, i) => i > 0 && Math.abs(zoneBeat(z.t0, source.beats, songEnd) - point) <= .125);
+                  const cutBeat = cutMarker ? Number(cutMarker.dataset.beat) : (board?.cuts ?? []).find((b) => Math.abs(b - point) <= .125);
+                  const splitIndex = zones.findIndex((z) => point >= zoneBeat(z.t0, source.beats, songEnd) + 1 && point <= zoneBeat(z.t1, source.beats, songEnd) - 1);
+                  const cutsLocked = !!board?.locks?.includes('cuts');
+                  // 平均切開滑鼠所在的分段（鏡頭的在鏡頭右鍵）
+                  const headZone = zones.find((z) => zoneBeat(z.t0, source.beats, songEnd) <= point && point < zoneBeat(z.t1, source.beats, songEnd));
+                  const inFixed = board?.fixedRanges?.some(([a, b]) => a <= point && point < b);
+                  openMenu(e.clientX, e.clientY, [
+                    { label: $t('新增分段交界'), disabled: splitIndex < 0 || cutsLocked || blockLocked(zones[splitIndex], 'cuts', board?.locks),
+                      action: () => { if (splitIndex >= 0) void editZoneCells(() => editZones((list) => splitZone(list, zones[splitIndex].id, zoneTime(point, source.beats, songEnd), uid())), 'cuts', [zones[splitIndex]]); } },
+                    { label: $t('移除分段交界'), disabled: boundaryIndex < 1 || boundaryLocked(boundaryIndex),
+                      action: () => { if (boundaryIndex > 0) void editZoneCells(() => editZones((list) => deleteZone(list, zones[boundaryIndex].id)), 'cuts', [zones[boundaryIndex - 1], zones[boundaryIndex]]); } },
+                    { separator: true },
+                    { label: $t('平均切開'), disabled: cutsLocked || !headZone || blockLocked(headZone, 'cuts', board?.locks), submenu: headZone
+                      ? evenSplitItems(zoneBeat(headZone.t0, source.beats, songEnd), zoneBeat(headZone.t1, source.beats, songEnd), stableEvenSplit) : [] },
+                    ...(inFixed ? [{ label: $t('恢復自動切點'), disabled: cutsLocked, action: () => void evenSplit(point, point, 0) }] : []),
+                    cutBeat === undefined
+                      ? { label: $t('新增切點'), disabled: cutsLocked, action: () => void changeCut(point, false) }
+                      : { label: $t('移除切點'), disabled: cutsLocked, action: () => void changeCut(cutBeat, true) }]);
                 }}>
                 <MusicWave media={media} a={trim?.edge === 'a' ? trim.time : view.song.a} b={trim?.edge === 'b' ? trim.time : view.song.b} />
                 {source && <div className="aeb-wave-beats">{source.beats.map((beat, i) => {
@@ -1151,8 +1255,15 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
                   return <i key={i} style={{ left: `${(editedTime - a) / Math.max(.25, b - a) * 100}%` }}
                     title={`${$t('拍')} ${i + 1} · ${beat.t.toFixed(2)}s`} />;
                 })}</div>}
+                {source && <div className="aeb-wave-zones">{segmentZones.slice(1).map((zone) => {
+                  const index = zones.findIndex((z) => z.id === zone.id);
+                  return <i key={zone.id} data-zone-id={zone.id} className={boundaryLocked(index) ? 'locked' : ''}
+                    style={{ left: `${editFraction(zone.t0) * 100}%` }}
+                    title={$t('分段交界')} onPointerDown={(e) => startDragBoundary(index, e)}
+                    onDoubleClick={(e) => e.stopPropagation()} />;
+                })}</div>}
                 {source && plan && <div className="aeb-wave-cuts">{plan.shots.filter((shot) => shot.b0 > .001).map((shot) =>
-                  <i key={shot.b0} style={{ left: `${source.time(shot.b0) / Math.max(.25, view.song.b - view.song.a) * 100}%` }}
+                  <i key={shot.b0} data-beat={shot.b0} style={{ left: `${source.time(shot.b0) / Math.max(.25, view.song.b - view.song.a) * 100}%` }}
                     title={`${$t('切點')} · ${shot.b0.toFixed(2)} ${$t('拍')}（${$t('拖曳移動，按住 Alt 不吸附')}）`}
                     onPointerDown={(e) => startDragCut(shot.b0, e)}
                     onDoubleClick={(e) => e.stopPropagation()} />)}</div>}
@@ -1162,7 +1273,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             </article>
             {source && <div ref={playheadRef} className="aeb-song-head" style={{ left: `${source.time(getHead()) / Math.max(.25, view.song.b - view.song.a) * 100}%` }} />}
           </div>
-          <ShotTrack seek={seek} />
+          <ShotTrack seek={seek} onEvenSplit={stableEvenSplit} />
           <div className="aeb-track-sections">{segmentZones.map((z, i) => <div className="aeb-section-band" key={z.id}
             style={{ left: `${editFraction(z.t0) * 100}%`, width: `${(editFraction(z.t1) - editFraction(z.t0)) * 100}%` }}>
             <span>{String.fromCharCode(65 + i)} · {clock(z.t0)}–{clock(z.t1)}</span>
@@ -1201,7 +1312,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             })} />;
         })}
         {displayZones.map((z, i) => <ZoneCard key={z.id} zone={z} segments={z.groupId ? [z] : segmentZones.filter((segment) => (segment.groupId ?? segment.id) === z.id)}
-            index={i} left={layout[i].left} width={layout[i].width} height={heightFor(z)} getHead={getHead}
+            index={i} left={layout[i].left} width={layout[i].width} height={heightFor(z)}
             startPieceDrag={startPieceDrag} pieceDrag={pieceDrag} position={position} moveBlock={moveBlock} draggingNode={draggingNode} onResize={resizeNode}
             selectedPiece={selectedPiece} onSelectPiece={(p) => { selectedNodesRef.current = []; setSelectedNodes([]); select(null); setSelectedPiece(p); setSelectedLoose(null); focusCanvas(); }}
             onCopyPiece={copyPiece} onDuplicatePiece={(t) => duplicatePiece(t)}
@@ -1250,5 +1361,5 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       }}
       onClose={() => setEditingMask(null)}
     />, document.body)}
-  </div>;
+  </div></NodeZ.Provider>;
 }

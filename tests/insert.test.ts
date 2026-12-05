@@ -4,7 +4,7 @@ import { useSession } from '../src/sessionStore';
 // store 用了 localStorage（persist）：測試裡給一個空的
 (globalThis as any).localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 console.warn = () => {};
-import { displayRows, useStore } from '../src/store';
+import { clipAudioInput, displayRows, useStore } from '../src/store';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
@@ -58,36 +58,32 @@ for (const upperAt of ['bottom', 'top'] as const) {
   s = useStore.getState();
   na = s.clips.find((c) => c.id === 'a')!;
   ok(na.mediaId === 'vid' && Math.abs(na.duration - 1.5) < 1e-9 && na.in === 0, '影片比片段短：長度縮到影片長度');
-  const la = s.audios.find((x) => x.link === na.link);
-  ok(!!na.link && !!la && la.start === 2 && Math.abs(la.duration - 1.5) < 1e-9, '有聲音的影片：一起放連結的音訊');
+  ok(!!na.audio && !na.link && s.audios.length === 0, '有聲音的影片：聲音在片段上，不另外放音訊');
   ok(useStore.getState().replaceClipMedia('a', 'img'), '影片換回圖片：成功');
   s = useStore.getState();
   na = s.clips.find((c) => c.id === 'a')!;
-  ok(!na.link && s.audios.length === 0, '換成圖片：原本連結的音訊拿掉');
+  ok(!na.audio && s.audios.length === 0, '換成圖片：片段的聲音拿掉');
 }
 
 // 時間軸片段拖曳：覆蓋會分割並保留素材入點，插入會分割並波紋右移。
 {
   const vid = { ...img, id: 'long', kind: 'video', duration: 30, hasAudio: true };
-  const target = { ...clipAt('target', 0, 2, 8), mediaId: 'long', in: 1, rate: 1, link: 'pair', remap: { moduleId: 'remap-speed', params: { speed: 2 } } };
-  const audio = { id: 'sound', mediaId: 'long', track: 0, start: 2, duration: 8, in: 1, rate: 2, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
+  const target = { ...clipAt('target', 0, 2, 8), mediaId: 'long', in: 1, rate: 1, audio: { volume: 0.5, fadeIn: 0, fadeOut: 0 }, remap: { moduleId: 'remap-speed', params: { speed: 2 } } };
   const dropped = clipAt('dropped', 0, 4, 2);
   const later = clipAt('later', 0, 11, 1);
-  const reset = () => setTrackFixture({ media: [img as any, vid as any], clips: [target as any, dropped as any, later as any], audios: [audio as any], effects: [], tracks: { video: [{}], fx: [], audio: [{}] }, selected: ['clip:dropped'] });
+  const reset = () => setTrackFixture({ media: [img as any, vid as any], clips: [target as any, dropped as any, later as any], audios: [], effects: [], tracks: { video: [{}], fx: [], audio: [{}] }, selected: ['clip:dropped'] });
   reset();
   useStore.getState().resolveTimelineDrop(['clip:dropped'], 'overwrite');
   let s = useStore.getState();
   let pieces = s.clips.filter((c) => c.mediaId === 'long').sort((a, b) => a.start - b.start);
-  let sounds = s.audios.sort((a, b) => a.start - b.start);
   ok(pieces.length === 2 && pieces[0].start === 2 && pieces[0].duration === 2 && pieces[1].start === 6 && pieces[1].duration === 4 && pieces[1].in === 9, '覆蓋：變速影片中段切開，右段素材入點正確');
-  ok(sounds.length === 2 && sounds[1].start === 6 && sounds[1].in === 9 && pieces[1].link === sounds[1].link && pieces[0].link !== pieces[1].link, '覆蓋：連結音訊同步切開並重新配對');
+  ok(s.audios.length === 0 && pieces.every((p) => p.audio?.volume === 0.5), '覆蓋：兩段都保留片段的聲音');
   reset();
   useStore.getState().resolveTimelineDrop(['clip:dropped'], 'insert');
   s = useStore.getState();
   pieces = s.clips.filter((c) => c.mediaId === 'long').sort((a, b) => a.start - b.start);
-  sounds = s.audios.sort((a, b) => a.start - b.start);
   ok(pieces.length === 2 && pieces[0].start === 2 && pieces[0].duration === 2 && pieces[1].start === 6 && pieces[1].duration === 6 && pieces[1].in === 5, '插入：切開片段並把右段推到拖入片段後');
-  ok(s.clips.find((c) => c.id === 'later')?.start === 13 && sounds[1].start === 6 && sounds[1].in === 5 && pieces[1].link === sounds[1].link, '插入：後續片段與連結音訊同步波紋右移');
+  ok(s.clips.find((c) => c.id === 'later')?.start === 13 && pieces.every((p) => p.audio?.volume === 0.5), '插入：後續片段波紋右移，兩段都保留聲音');
 }
 
 {
@@ -151,10 +147,9 @@ for (const upperAt of ['bottom', 'top'] as const) {
 
 // 短空隙可修剪或加速；沒有空隙時不能套用。
 {
-  const vid = { ...img, id: 'vid-long', kind: 'video', duration: 20 };
-  const source = { ...clipAt('source', 0, 0, 4), mediaId: 'vid-long', link: 'pair' };
-  const sound = { id: 'sound', mediaId: 'vid-long', track: 0, start: 0, duration: 4, in: 0, rate: 1, volume: 1, fadeIn: 0, fadeOut: 0, link: 'pair' };
-  const reset = () => { setTrackFixture({ media: [img as any, vid as any], clips: [source as any, clipAt('next', 1, 7, 2) as any], audios: [sound as any], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] }, selection: null, selected: [], activeTrack: { kind: 'video', idx: 1 } }); useSession.setState({ time: 5 }); };
+  const vid = { ...img, id: 'vid-long', kind: 'video', duration: 20, hasAudio: true };
+  const source = { ...clipAt('source', 0, 0, 4), mediaId: 'vid-long', audio: { volume: 1, fadeIn: 0, fadeOut: 0 } };
+  const reset = () => { setTrackFixture({ media: [img as any, vid as any], clips: [source as any, clipAt('next', 1, 7, 2) as any], audios: [], effects: [], tracks: { video: [{}, {}], fx: [], audio: [{}] }, selection: null, selected: [], activeTrack: { kind: 'video', idx: 1 } }); useSession.setState({ time: 5 }); };
   reset();
   useStore.getState().select({ type: 'clip', id: 'source' });
   useStore.getState().copy();
@@ -164,18 +159,18 @@ for (const upperAt of ['bottom', 'top'] as const) {
   useStore.getState().paste(undefined, 'trimFit');
   let pasted = useStore.getState().clips.find((c) => !['source', 'next'].includes(c.id))!;
   ok(pasted.start === 5 && pasted.duration === 2 && Number(pasted.remap.params.speed ?? 1) === 1, '修剪以符合：只縮短片段長度');
-  ok(useStore.getState().audios.find((a) => a.link === pasted.link)?.duration === 2, '修剪以符合：連結原音同步縮短');
+  ok(clipAudioInput(pasted)?.duration === 2, '修剪以符合：片段的聲音一起縮短');
   reset();
   useStore.getState().paste(undefined, 'speedFit');
   pasted = useStore.getState().clips.find((c) => !['source', 'next'].includes(c.id))!;
   ok(pasted.start === 5 && pasted.duration === 2 && Number(pasted.remap.params.speed) === 2, '加速以符合：片段變速後塞入空隙');
-  ok(useStore.getState().audios.find((a) => a.link === pasted.link)?.rate === 2, '加速以符合：連結原音同步加速');
+  ok(clipAudioInput(pasted)?.rate === 2, '加速以符合：片段的聲音一起加速');
   reset();
-  useStore.getState().patchItems({ 'clip:source': { start: 5, trackId: useStore.getState().tracks.video[1].id }, 'audio:sound': { start: 5 } });
-  ok(useStore.getState().dropFit(['clip:source', 'audio:sound'])?.duration === 2, '拖曳選單也提供修剪與加速的空隙長度');
-  useStore.getState().resolveTimelineDrop(['clip:source', 'audio:sound'], 'speedFit');
-  ok(useStore.getState().clips.find((c) => c.id === 'source')?.duration === 2, '拖曳加速以符合：套用到拖曳片段');
-  ok(useStore.getState().audios.find((a) => a.id === 'sound')?.rate === 2, '拖曳加速以符合：連結原音保持同步');
+  useStore.getState().patchItems({ 'clip:source': { start: 5, trackId: useStore.getState().tracks.video[1].id } });
+  ok(useStore.getState().dropFit(['clip:source'])?.duration === 2, '拖曳選單也提供修剪與加速的空隙長度');
+  useStore.getState().resolveTimelineDrop(['clip:source'], 'speedFit');
+  const moved = useStore.getState().clips.find((c) => c.id === 'source')!;
+  ok(moved.duration === 2 && clipAudioInput(moved)?.rate === 2, '拖曳加速以符合：片段和聲音一起加速');
 }
 
 // Ctrl+D 固定接在原片段尾端；遇到其他片段時由選單模式決定。

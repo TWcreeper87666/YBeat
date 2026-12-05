@@ -2,6 +2,7 @@ import { thumbOf, useMediaCache } from '../engine/mediaCache';
 import { useSession } from '../sessionStore';
 import { $t, displayName } from '../i18n';
 import { useAutoEdit } from '../engine/autoEditSettings';
+import { hasNoteEdit, resetAudioNotes } from '../engine/audioPitch';
 import { effectById, effectInTake, effectOffset, updateEffectById } from '../engine/itemSource';
 import { Layers, AlignCenter, AlignLeft, AlignRight, Bold, BookmarkPlus, CopyCheck, CircleCheck, Italic, Music, Pipette, Play, Plus, TriangleAlert, Pencil, ChevronDown, ChevronRight, ChevronUp, Eye, EyeOff, Sparkles, Trash2, SquareDashedMousePointer, SquareDashed, PenTool, Unlink, Link2, AudioLines, Unlink2, Zap, Crosshair, Scissors, Package } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -10,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { ClipCutoutEditor } from './CutoutEditor';
 import { clipEdit } from '../engine/cutoutEdit';
 import { cutPoints, cutTracks, manualHits, newSeed, triggerBeats, triggerOpts, type FxTrigger } from '../engine/trigger';
-import { attachedAudioIds, keyOf, uid, usedMediaIds, makeClip, remapFor, type AudioClip, type ClipFx, hasLinkedAudio, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, trackIndex, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
+import { audioInputOf, clipAudioInput, keyOf, uid, usedMediaIds, makeClip, remapFor, type AudioClip, type ClipFx, parseTrSel, type TrScope, type TransitionRef, type TrSide, laneOf, mediaUsable, spansOf, trackIndex, useStore, type AudioDrive, type AudioFrom, type BlendMode, type Clip, type FxItem, type Media, type ModuleKind } from '../store';
 import { allTakes } from '../engine/takes';
 import { mediaUseCount } from '../engine/itemTypes';
 import { fxLevel } from '../engine/tracks';
@@ -40,7 +41,7 @@ import { useFavList, useFavorites } from './favorites';
 import { applyToAllCaptions, type CaptionPart } from '../engine/subtitles';
 import { tc } from '../engine/rulerTicks';
 import { CURVE_ID, curveCode, defaultCurveKeys, keysToCurve } from '../engine/remapCurve';
-import { SPEED_NAMES, SPEED_VARIANTS, type SpeedVariant } from '../engine/speedRamp';
+import { SPEED_NAMES } from '../engine/speedRamp';
 import { alignBeatRemap, bakeBeatRemap, beatModuleId, beatRemapAligned } from '../engine/beatRemap';
 
 /** 混合模式選單（函式：語言在載入時決定） */
@@ -76,8 +77,8 @@ import { startBoxPick, stopBoxPick, useBoxPick, useSubjectStatus } from './subje
 import { EffectControls, curveChannel, focusSection, cfxCh, clipChannels, clipHost, fxChannels, fxHost, maskChannels, registerHostKind, updateStackFx, type Channel, type Host, type Section } from './EffectControls';
 import { Check, Seg, SegToggles, Switch } from './Toggle';
 import { hasFrom } from '../engine/audioReact';
-import { getAudioBuffer, twoChannelOut } from '../engine/audio';
-import { closeEditorWindow, openEditorWindow } from './EditorWindow';
+import { followsPictureTiming, getAudioBuffer, twoChannelOut } from '../engine/audio';
+import { closeEditorWindow, openEditorWindow, useClipAudioEdit } from './EditorWindow';
 
 // ───────────────────────── 素材 ─────────────────────────
 
@@ -152,10 +153,9 @@ export function MediaPanel() {
   const selectUses = (items: Media[]) => {
     const ids = new Set(items.map((m) => m.id));
     const st = useStore.getState();
-    const attached = attachedAudioIds(st);
     const found = [
       ...st.clips.filter((c) => ids.has(c.mediaId)).map((c) => ({ type: 'clip' as const, it: c as { id: string; start: number; duration: number } })),
-      ...st.audios.filter((a) => ids.has(a.mediaId) && !attached.has(a.id)).map((a) => ({ type: 'audio' as const, it: a as { id: string; start: number; duration: number } })),
+      ...st.audios.filter((a) => ids.has(a.mediaId)).map((a) => ({ type: 'audio' as const, it: a as { id: string; start: number; duration: number } })),
     ].sort((a, b) => a.it.start - b.it.start);
     if (!found.length) return;
     st.selectKeys(found.map((x) => keyOf(x.type, x.it.id)));
@@ -721,28 +721,26 @@ export function ModuleLibrary({ kind, onPick, current, allowCombos = false, excl
   );
 }
 
-/** 速度模式：跟遮罩形狀一樣，按了打開「變速」素材庫的小視窗來挑 */
-function RemapPick({ clip }: { clip: Clip }) {
-  const m = useStore((s) => s.modules.find((x) => x.id === clip.remap.moduleId));
+/** 速度模式：跟遮罩形狀一樣，按了打開「變速」素材庫的小視窗來挑（片段、特效軌的變速方塊共用） */
+function RemapPick({ remap, onPick }: { remap: Clip['remap']; onPick: (moduleId: string) => void }) {
+  const current = remap.beat ? beatModuleId(remap.beat.variant) : remap.moduleId;
+  const m = useStore((s) => s.modules.find((x) => x.id === current));
   return (
     <button
       className="shape-pick"
       title={$t('選擇速度模式')}
-      onClick={(e) => openPicker(e.currentTarget, $t('變速'), (close) => <RemapPickerBody clipId={clip.id} close={close} />)}
+      onClick={(e) => openPicker(e.currentTarget, $t('變速'), (close) => <ModuleLibrary kind="remap" current={current} onPick={(id) => { onPick(id); close(); }} />)}
     >
       {m && <RemapThumb m={m} />}
-      <span className="shape-pick-name">{clip.remap.beat ? $t(SPEED_NAMES[clip.remap.beat.variant]) : m ? displayName(m.name) : ''}</span>
+      <span className="shape-pick-name">{remap.beat ? $t(SPEED_NAMES[remap.beat.variant]) : m ? displayName(m.name) : ''}</span>
       <ChevronDown size={12} />
     </button>
   );
 }
+const ClipRemapPick = ({ clip }: { clip: Clip }) => <RemapPick remap={clip.remap} onPick={(id) => useStore.getState().setRemap(clip.id, id)} />;
 function RemapThumb({ m }: { m: Module }) {
   const url = useModuleThumb(m);
   return <span className="remap-pick-thumb" style={url ? { backgroundImage: `url(${url})` } : undefined} />;
-}
-function RemapPickerBody({ clipId, close }: { clipId: string; close: () => void }) {
-  const cur = useStore((s) => { const r = s.clips.find((c) => c.id === clipId)?.remap; return r?.beat ? beatModuleId(r.beat.variant) : r?.moduleId; });
-  return <ModuleLibrary kind="remap" current={cur} onPick={(id) => { useStore.getState().setRemap(clipId, id); close(); }} />;
 }
 
 // ───────────────────────── 屬性（效果控制） ─────────────────────────
@@ -1113,11 +1111,17 @@ function ClipInspector({ id }: { id: string }) {
   useBeatVersion();
   const time = useSession((s) => s.time);
   const modules = useStore((s) => s.modules);
-  // 連結的音訊也要訂閱：只改音訊（音量、保持音調…）時片段本身沒變，不訂閱的話面板不會重畫
-  const linkedAudio = useStore((s) => (clip?.link ? s.audios.find((a) => a.link === clip.link) : undefined));
-  const linkedMedia = useStore((s) => s.media.find((m) => m.id === linkedAudio?.mediaId));
-  const linkedChannels = useSourceChannels(linkedMedia && !linkedMedia.missing ? linkedMedia.url : undefined);
+  const ownAudio = clip && clipAudioInput(clip);
+  const ownChannels = useSourceChannels(media && !media.missing ? media.url : undefined);
+  // 編輯視窗正在編輯這個片段的聲音：只顯示聲音屬性
+  const audioOnly = useClipAudioEdit((s) => s.id === id);
   if (!clip) return null;
+  if (audioOnly && ownAudio) return (
+    <div className="clip-inspector">
+      <EffectControls host={audioHost(clip.id)!} sections={[audioSoundSection(ownAudio, ownChannels, false, true)]}
+        title={<Title kind="k-audio" label={$t('原音')} name={media?.name ?? $t('原音')} />} />
+    </div>
+  );
   const { updateClip } = useStore.getState();
   const host = clipHost(clip.id)!;
   const local = Math.min(clip.duration, Math.max(0, time - clip.start));
@@ -1274,9 +1278,7 @@ function ClipInspector({ id }: { id: string }) {
     const beat = clip.remap.beat;
     sections.push({
       id: 'speed', title: $t('變速'), rows: [
-        { label: $t('種類'), node: <select value={beat.variant} onChange={(e) => updateClip(clip.id, { remap: { ...clip.remap, beat: { ...beat, variant: e.target.value as SpeedVariant, hitBeat: undefined, boost: undefined } } })}>
-          {SPEED_VARIANTS.map((v) => <option key={v} value={v}>{$t(SPEED_NAMES[v])}</option>)}
-        </select> },
+        { label: $t('模式'), node: <ClipRemapPick clip={clip} /> },
         { label: $t('強度'), node: <DragNumber value={Math.round(beat.intensity * 100)} min={0} max={100} step={1} suffix="%" def={50}
           onChange={(v) => updateClip(clip.id, { remap: { ...clip.remap, beat: { ...beat, intensity: v / 100 } } })} /> },
         { label: '', node: <button className="btn" onClick={() => updateClip(clip.id, { remap: alignBeatRemap(clip) })}>{$t('對齊節拍')}</button> },
@@ -1299,7 +1301,7 @@ function ClipInspector({ id }: { id: string }) {
       title: $t('速度 / 時間重映射'),
       channels: [curveChannel(clip, media, local)],
       rows: [
-        { label: $t('模式'), node: <RemapPick clip={clip} /> },
+        { label: $t('模式'), node: <ClipRemapPick clip={clip} /> },
         { label: '', node: <button className="btn small-h" title={$t('把這條曲線存成變速素材，可以套用到其他片段')} onClick={saveCurve}><Plus size={12} /> {$t('存到素材庫')}</button> },
       ],
       onReset: () => updateClip(clip.id, { remap: { moduleId: CURVE_ID, params: {}, keys: defaultCurveKeys(clip.duration) } }),
@@ -1310,7 +1312,7 @@ function ClipInspector({ id }: { id: string }) {
       id: 'speed',
       title: $t('速度 / 時間重映射'),
       rows: [
-        { label: $t('模式'), node: <RemapPick clip={clip} /> },
+        { label: $t('模式'), node: <ClipRemapPick clip={clip} /> },
         ...paramRows(defs, clip.remap.params, onRemapParams),
         ...(clip.remap.moduleId !== 'remap-speed' && clip.remap.moduleId !== 'remap-none'
           ? [{ label: $t('整體速率'), node: <DragNumber variant="text" value={clip.rate ?? 1} min={0.05} max={16} step={0.01} def={1} suffix="×" onChange={(v) => updateClip(clip.id, { rate: v })} /> }]
@@ -1319,21 +1321,6 @@ function ClipInspector({ id }: { id: string }) {
       footer: clip.remap.moduleId === 'remap-none' ? undefined : <ModuleCode module={remapMod} onFork={(nid) => updateClip(clip.id, { remap: { ...clip.remap, moduleId: nid } })} />,
     });
   }
-  const la = linkedAudio;
-  if (!la && isVideo && media?.hasAudio && !clip.audioSplit) {
-    const ok = plainSpeed(clip, new Map(modules.map((m) => [m.id, m]))) !== null;
-    sections.push({
-      id: 'sound',
-      title: $t('聲音'),
-      rows: [
-        { label: $t('靜音'), node: <Switch v={!!clip.muted} on={(v) => updateClip(clip.id, { muted: v || undefined })} /> },
-        { label: $t('音量'), node: <DragNumber variant="text" value={clip.volume} min={0} max={1} step={0.01} display={100} suffix="%" def={1} onChange={(v) => updateClip(clip.id, { volume: v })} /> },
-        { label: $t('保持音調'), node: <PitchSwitch v={clip.keepPitch !== false} on={(v) => updateClip(clip.id, { keepPitch: v })} /> },
-        ...(!ok ? [{ label: '', node: <span className="muted small">{$t('目前的時間重映射不播放原音')}</span> }] : []),
-      ],
-    });
-  }
-
   sections.push(...clipFxSections(clip, modules, local));
   return (
     <div className="clip-inspector">
@@ -1351,8 +1338,8 @@ function ClipInspector({ id }: { id: string }) {
         />
       }
       />
-      {isVideo && la && <EffectControls host={audioHost(la.id)!} sections={[audioSoundSection(la, linkedChannels, false, true)]}
-        title={<Title kind="k-audio" label={$t('聲音')} name={la.name ?? linkedMedia?.name ?? $t('（素材遺失）')} />} />}
+      {ownAudio && <EffectControls host={audioHost(clip.id)!} sections={[audioSoundSection(ownAudio, ownChannels, false, true)]}
+        title={<Title kind="k-audio" label={$t('原音')} name={media?.name ?? $t('原音')} />} />}
     </div>
   );
 }
@@ -1967,9 +1954,7 @@ function RemapBlockInspector({ fx }: { fx: FxItem }) {
     { id: 'speed', title: $t('變速'),
       ...(remap.moduleId === CURVE_ID ? { channels: [curveChannel(makeClip({ mediaId: '', start: fx.start, duration: fx.duration, remap }), undefined, local)] } : {}),
       rows: [
-        { label: $t('種類'), node: <select className="select" value={beat ? beatModuleId(beat.variant) : fx.moduleId} onChange={(e) => setRemap(remapFor(makeClip({ mediaId: '', start: fx.start, duration: fx.duration, remap }), e.target.value, modules))}>
-          {modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-beat').map((m) => <option key={m.id} value={m.id}>{displayName(m.name)}</option>)}
-        </select> },
+        { label: $t('模式'), node: <RemapPick remap={remap} onPick={(id) => setRemap(remapFor(makeClip({ mediaId: '', start: fx.start, duration: fx.duration, remap }), id, modules))} /> },
         ...(beat ? [
           { label: $t('強度'), node: <DragNumber value={Math.round(beat.intensity * 100)} min={0} max={100} step={1} suffix="%" def={50} onChange={(v) => setRemap({ ...remap, beat: { ...beat, intensity: v / 100 } })} /> },
           { label: '', node: <button className="btn" onClick={() => setRemap(alignBeatRemap(span))}>{$t('對齊節拍')}</button> },
@@ -2128,21 +2113,27 @@ function useSourceChannels(url: string | undefined) {
   return n;
 }
 
+function updateAudioInput(id: string, patch: Partial<AudioClip>) {
+  const s = useStore.getState();
+  if (s.clips.some((c) => c.id === id && c.audio)) s.updateClipAudio(id, patch);
+  else s.updateAudio(id, patch);
+}
+
 function audioHost(id: string): Host | null {
-  const a = useStore.getState().audios.find((x) => x.id === id);
+  const a = audioInputOf(useStore.getState(), id);
   if (!a) return null;
   return {
     owner: `audio:${id}`, start: a.start, duration: a.duration,
     setKeys(ch, list, base) {
-      const cur = useStore.getState().audios.find((x) => x.id === id);
+      const cur = audioInputOf(useStore.getState(), id);
       if (!cur || !AUDIO_CHANNELS.includes(ch as AudioChannel)) return;
       const keys = { ...cur.keys };
       if (list?.length) keys[ch as AudioChannel] = sortKeys(list);
       else delete keys[ch as AudioChannel];
-      useStore.getState().updateAudio(id, { keys, ...(!list?.length && base !== undefined ? { [ch]: base } : {}) });
+      updateAudioInput(id, { keys, ...(!list?.length && base !== undefined ? { [ch]: base } : {}) });
     },
     setBase(ch, v) {
-      if (AUDIO_CHANNELS.includes(ch as AudioChannel)) useStore.getState().updateAudio(id, { [ch]: v });
+      if (AUDIO_CHANNELS.includes(ch as AudioChannel)) updateAudioInput(id, { [ch]: v });
     },
   };
 }
@@ -2150,23 +2141,27 @@ function audioHost(id: string): Host | null {
 registerHostKind('audio', {
   host: audioHost,
   keys: (id, ch) => {
-    const a = useStore.getState().audios.find((x) => x.id === id);
+    const a = audioInputOf(useStore.getState(), id);
     const list = a?.keys?.[ch as AudioChannel] ?? [];
     return list;
   },
-  all: (id) => AUDIO_CHANNELS.flatMap((ch) => (useStore.getState().audios.find((x) => x.id === id)?.keys?.[ch] ?? []).map((k) => ({ ch, id: k.id }))),
+  all: (id) => AUDIO_CHANNELS.flatMap((ch) => (audioInputOf(useStore.getState(), id)?.keys?.[ch] ?? []).map((k) => ({ ch, id: k.id }))),
 });
 
-/** 影片的屬性 → 「編輯音訊」：選取連結的音訊片段，打開音訊編輯視窗（已經開著影片的編輯視窗就先完成、再換過去） */
+/** Open the shared audio editor for a clip or an audio track item. */
 function openAudioEditor(audioId: string) {
   closeEditorWindow();
-  useStore.getState().select({ type: 'audio', id: audioId });
+  useStore.getState().select({ type: useStore.getState().clips.some((c) => c.id === audioId) ? 'clip' : 'audio', id: audioId });
   openEditorWindow();
+  useClipAudioEdit.setState({ id: audioId });
 }
 
 /** 音訊與影片連結原音共用欄位；關鍵影格一律由音訊 host 寫回音訊項目。 */
 function audioSoundSection(a: AudioClip, srcChannels: number, beats: boolean, linked = false, bpm?: number, time = useSession.getState().time): Section {
-  const { updateAudio } = useStore.getState();
+  const updateAudio = updateAudioInput;
+  const editedNotes = a.regions?.filter((region) => hasNoteEdit(region)).length ?? 0;
+  const st = useStore.getState(), owner = st.clips.find((c) => c.id === a.id);
+  const pitchLocked = !!owner && followsPictureTiming(owner, new Map(st.modules.map((m) => [m.id, m])));
   const local = Math.max(0, Math.min(a.duration, time - a.start));
   const at = (ch: AudioChannel, base: number) => (a.keys?.[ch]?.length ? evalKeys(a.keys[ch]!, local) : base);
   const channels: Channel[] = [
@@ -2178,7 +2173,8 @@ function audioSoundSection(a: AudioClip, srcChannels: number, beats: boolean, li
   ];
   return { id: 'sound', title: $t('聲音'), channels, rows: [
     { label: $t('靜音'), node: <Switch v={!!a.muted} on={(v) => updateAudio(a.id, { muted: v || undefined })} /> },
-    { label: $t('音調'), node: <DragNumber variant="text" value={a.pitch ?? 0} min={-24} max={24} step={0.1} suffix={$t('半音')} def={0} onChange={(v) => updateAudio(a.id, { pitch: v })} /> },
+    { label: $t('音調'), node: <DragNumber variant="text" disabled={pitchLocked} value={a.pitch ?? 0} min={-24} max={24} step={0.1} suffix={$t('半音')} def={0} onChange={(v) => updateAudio(a.id, { pitch: v })} /> },
+    ...(editedNotes ? [{ label: '', node: <button className="btn small-h" onClick={() => resetAudioNotes(a.id, 'all')}>{$t('重設音符（{0}）', editedNotes)}</button> }] : []),
     { label: $t('淡入'), node: <DragNumber variant="text" value={a.fadeIn} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(a.id, { fadeIn: v })} /> },
     { label: $t('淡出'), node: <DragNumber variant="text" value={a.fadeOut} min={0} max={Math.min(10, a.duration)} step={0.01} suffix="s" def={0} onChange={(v) => updateAudio(a.id, { fadeOut: v })} /> },
     ...(!linked ? [{ label: $t('速率'), node: <DragNumber variant="text" value={a.rate ?? 1} min={0.1} max={4} step={0.01} suffix="×" def={1} onChange={(v) => { const duration = Math.min(a.duration * ((a.rate ?? 1) / v), maxDurFor('audio', a)); updateAudio(a.id, { rate: v, duration, keys: scaleKeyMap(a.keys, duration / a.duration) }); }} /> }] : []),
@@ -2197,10 +2193,7 @@ function audioSoundSection(a: AudioClip, srcChannels: number, beats: boolean, li
       { label: $t('節拍格線'), node: <Switch v={a.beats !== false} on={(v) => updateAudio(a.id, { beats: v ? undefined : false })} /> },
       ...(a.beats !== false && bpm ? [{ label: 'BPM', node: <span className="muted">{bpm.toFixed(1)}</span> }] : []),
     ] : []),
-    ...(linked ? [{ label: '', node: <>
-      <button className="btn small-h" onClick={() => openAudioEditor(a.id)}><AudioLines size={12} /> {$t('編輯音訊')}</button>
-      <button className="btn small-h" onClick={() => useStore.getState().unlinkSelected()} title={$t('把聲音分開成獨立的音訊片段')}><Unlink size={12} /> {$t('取消影音連結')}</button>
-    </> }] : []),
+    ...(linked && useClipAudioEdit.getState().id !== a.id ? [{ label: '', node: <button className="btn small-h" onClick={() => openAudioEditor(a.id)}><AudioLines size={12} /> {$t('編輯音訊')}</button> }] : []),
   ] };
 }
 
@@ -2208,14 +2201,13 @@ function AudioInspector({ id }: { id: string }) {
   useBeatVersion();
   const a = useStore((s) => s.audios.find((c) => c.id === id));
   const media = useStore((s) => s.media.find((m) => m.id === a?.mediaId));
-  const attached = useStore((s) => !!a && attachedAudioIds(s).has(a.id));
   const time = useSession((s) => s.time);
   const srcChannels = useSourceChannels(media && !media.missing ? media.url : undefined);
   if (!a) return null;
   const bpm = mediaBeats(media)?.bpm;
   return <EffectControls host={audioHost(id)!}
     title={<Title kind="k-audio" label={$t('音訊')} name={a.name ?? media?.name ?? $t('（素材遺失）')} onRename={(n) => useStore.getState().renameItem('audio', a.id, n)} />}
-    sections={[{ id: 'info', title: $t('資訊'), rows: infoRows(a, media ?? undefined) }, audioSoundSection(a, srcChannels, !attached, false, bpm, time)]}
+    sections={[{ id: 'info', title: $t('資訊'), rows: infoRows(a, media ?? undefined) }, audioSoundSection(a, srcChannels, true, false, bpm, time)]}
   />;
 }
 

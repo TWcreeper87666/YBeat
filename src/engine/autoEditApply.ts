@@ -188,11 +188,15 @@ export function editZones(fn: (list: AeZone[]) => AeZone[]) {
   const song = aeSong(useStore.getState(), st);
   if (!song) return;
   const r3 = (t: number) => Math.round(t * 1000) / 1000;
-  const next = fn(currentZones(useStore.getState(), st).list)
+  const prev = currentZones(useStore.getState(), st).list;
+  const next = fn(prev)
     .map((z) => ({ ...z, t0: r3(Math.max(song.a, Math.min(song.b, z.t0))), t1: r3(Math.max(song.a, Math.min(song.b, z.t1))) }))
     .filter((z) => z.t1 - z.t0 > 0.05)
     .sort((a, b) => a.t0 - b.t0);
-  st.set({ song: { ...song, zones: next } });
+  // 入口鎖記的是交界序號：跟著原本那個分段的開頭走，交界消失就一起拿掉
+  const lockedEntrances = song.lockedEntrances?.map((i) => next.findIndex((z) => z.id === prev[i]?.id)).filter((i) => i > 0);
+  const { lockedEntrances: _l, ...rest } = song;
+  st.set({ song: { ...rest, zones: next, ...(lockedEntrances?.length ? { lockedEntrances } : {}) } });
 }
 
 /** 放進一個新的分段：蓋到的舊分段截掉（整個被蓋住的刪掉、被切成兩半的留兩段） */
@@ -263,7 +267,7 @@ export function planItems(plan: EditPlan, src: MusicSource, s: S, feet: Footage[
     // 變速：素材時間曲線（相對 in）；整條曲線都要在素材範圍內，不然改回常速
     const sp = m.kind === 'video' && sh.speed && !hide.speed && sh.in + sh.speed.sourceMin >= -1e-6 && sh.in + sh.speed.sourceMax <= m.duration - 0.02 + 1e-6 ? sh.speed : null;
     if (sp) inn = sh.in;
-    const c = makeClip({ mediaId: m.srcId ?? m.id, trackId: videoTrackId, start, duration, in: inn + (m.from ?? 0), volume: 0 });
+    const c = makeClip({ mediaId: m.srcId ?? m.id, trackId: videoTrackId, start, duration, in: inn + (m.from ?? 0), audio: m.hasAudio ? { volume: 0, fadeIn: 0, fadeOut: 0 } : undefined });
     // 有主角：從主角的臉開始追（框選目標），不會跟到同框的別人
     // 有裁切：分析結果是框內座標，追蹤用的框要換回整個畫面
     let anchor = sh.focus ?? sh.anchor;
@@ -1102,8 +1106,9 @@ function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): Pl
   if (zo.zones.length) opts.zones = zo.zones;
   if (sections.some((z) => z.fx)) opts.rules = zo.rules;
   else if (zo.rules.length) opts.rules = [...(opts.rules ?? []), ...zo.rules];
-  if (sections.length > 1) opts.joints = sections.slice(1).map((z) => {
+  if (sections.length > 1) opts.joints = sections.slice(1).map((z, index) => {
     const b = zoneBeat(z.t0, beats, song.b);
+    if (song.lockedEntrances?.includes(index + 1)) return { b, on: false, pop: {}, speed: {}, seed: zoneSeeds(`${songKey(song)}:${z.id}`).cuts };
     if (song.jointCards) {
       const card = song.jointCards.find((c) => c.zoneId === z.id);
       return {
@@ -1151,6 +1156,7 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
     fx: prior && !reroll.all && !reroll.fx ? prior.fx : nextSeed() };
   const pins = reroll.all || reroll.shots ? undefined : valid;
   const manualCuts = valid?.cuts;
+  const fixedRanges = valid?.fixedRanges?.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && a < b);
   const locked = replaceLast ? lockedFor(prep) : undefined;
   const src = songSource(useStore.getState(), prep.song);
   if (!src) throw new Error('Music source is unavailable');
@@ -1163,10 +1169,11 @@ export function planBoard(prep: Prep, board?: AeBoard, reroll: { cuts?: boolean;
   const reusableFocuses = new Map(allAeFootage(useStore.getState(), st).map((item) => [item.id, item.focuses]));
   const media = prep.media.map((item) => ({ ...item, focuses: reusableFocuses.get(item.id) }));
   const plan = planFor(src, music, media, { ...st.params }, seeds.cuts, opts, undefined, prep.extra,
-    pins || manualCuts?.length ? { shots: pins?.shots, cuts: manualCuts } : undefined, seeds);
+    pins || manualCuts?.length ? { shots: pins?.shots, cuts: manualCuts, fixedRanges } : undefined, seeds);
   const next: AeBoard = { n: prep.n, shots: pins?.shots.filter((pin) => prep.media.some((m) => m.id === pin.mediaId && !prep.extra.get(m.id)?.popOnly) &&
     plan.shots.some((shot) => Math.abs(shot.b0 - pin.b0) < 1e-6)) ?? [],
     ...(manualCuts?.length ? { cuts: manualCuts.filter((b) => Number.isFinite(b) && b > 0 && b < prep.n) } : {}),
+    ...(manualCuts?.length && fixedRanges?.length ? { fixedRanges } : {}),
     ...(valid?.locks?.length ? { locks: valid.locks } : {}) };
   return { plan, board: next };
 }

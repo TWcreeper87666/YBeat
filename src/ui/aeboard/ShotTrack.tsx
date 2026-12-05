@@ -20,10 +20,11 @@ import { openMenu } from '../uiStore';
 import { useMediaCache } from '../../engine/mediaCache';
 
 import { ShotFrame } from './CanvasMedia';
+import { evenSplitItems } from './musicGestures';
 
 import { revealMedia } from '../Dock';
 
-export const ShotTrack = React.memo(function ShotTrack({ seek }: { seek: (b: number) => void }) {
+export const ShotTrack = React.memo(function ShotTrack({ seek, onEvenSplit }: { seek: (b: number) => void; onEvenSplit: (b0: number, b1: number, parts: number) => void }) {
   useMediaCache((s) => s.entries);
   const direction = useAutoEdit((s) => s.direction);
   const { board, plan, view, selection, select } = useAeBoardEdit(useShallow((s) => ({ board: s.board, plan: s.plan, view: s.view, selection: s.selection, select: s.select })));
@@ -36,6 +37,7 @@ export const ShotTrack = React.memo(function ShotTrack({ seek }: { seek: (b: num
         pin = board?.shots.find((s) => Math.abs(s.b0 - shot.b0) < 1e-5);
       const zone = zones.find((z) => shot.b0 >= zoneBeat(z.t0, source.beats, view.song.b) - 1e-5 && shot.b0 < zoneBeat(z.t1, source.beats, view.song.b) - 1e-5);
       const locked = !zone || blockLocked(zone, 'shots', board?.locks);
+      const cutsLocked = !zone || !!board?.locks?.includes('cuts') || blockLocked(zone, 'cuts', board?.locks);
       const duration = Math.max(.25, view.song.b - view.song.a);
       return <div key={shot.b0} role="button" tabIndex={0} className={`aeb-shot-block ${pin ? 'pinned' : ''} ${selection?.kind === 'shot' && selection.beats.includes(shot.b0) ? 'selected' : ''}`}
         style={{ left: `${source.time(shot.b0) / duration * 100}%`, width: `${Math.max(0, source.time(shot.b1) - source.time(shot.b0)) / duration * 100}%` }}
@@ -48,6 +50,7 @@ export const ShotTrack = React.memo(function ShotTrack({ seek }: { seek: (b: num
               beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0), direction);
               if (pick && board) void editBoard(pinBoardShot(board, shot.b0, pick.mediaId, pick.in)); } },
             { label: $t(pin ? '解除固定' : '固定'), disabled: locked, action: () => { setBoardShotPinned(shot.b0, !pin); } },
+            { label: $t('平均切開'), disabled: cutsLocked, submenu: evenSplitItems(shot.b0, shot.b1, onEvenSplit) },
             { label: $t('對焦'), disabled: locked, action: () => openShotFocus({ b0: shot.b0, mediaId: pin?.mediaId ?? shot.mediaId, start: pin?.in ?? shot.in, focus: pin?.focus }) },
             { label: $t('在素材分頁顯示'), action: () => revealMedia(media && 'srcId' in media && typeof media.srcId === 'string' ? media.srcId : media?.id ?? shot.mediaId) },
           ]); }}>

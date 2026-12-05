@@ -12,7 +12,7 @@ import { clipSource, plainSpeed } from './engine/remap';
 import { beatVariantOf, clipBeatTimes } from './engine/beatRemap';
 import { DEFAULT_TRANSFORM, EASES, normalizeScale, type EaseName, type Fit, type Transform } from './engine/transform';
 import { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, newTrack, trackAt, trackIndex, tracksFromOrder, visualRows, type TrackKind, type TrackState, type Tracks } from './engine/tracks';
-import { audioLocalTime, audioShiftIn, audioSourceEnd, audioSourceTime, audioStretchDelta, linkedVideoKeys, retimeAudioKeys } from './engine/audioFx';
+import { audioLocalTime, audioSourceEnd, audioSourceTime, audioStretchDelta, linkedVideoKeys, retimeAudioKeys } from './engine/audioFx';
 export { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, newTrack, trackAt, trackIndex, tracksFromOrder, visualRows, type TrackKind, type TrackState, type Tracks };
 import { splitTiming, type FxTiming, type FxTrigger } from './engine/trigger';
 import { ANIM_PROPS, newKey, scaleKeyList, scaleKeyMap, splitKeys, type Ease, type Keyframe, type Keys } from './engine/keyframes';
@@ -125,8 +125,8 @@ export interface Clip extends ItemBase {
   in: number;
   /** keys：曲線模式（remap-curve）的素材時間曲線（片段內時間 → 素材時間，相對 in） */
   remap: { moduleId: string; params: ParamValues; keys?: Keyframe[]; beat?: import('./engine/beatRemap').BeatRemap };
-  /** Video time curve generated from edits to its linked audio. */
-  audioWarp?: boolean;
+  /** Sound carried by this video clip. */
+  audio?: ClipAudio;
   /** 一整塊自動剪輯：指向 `useAutoEdit.takes` 的那一版；in / duration = 播放那一版的哪一段 */
   nest?: string;
   transitionIn: TransitionRef | null;
@@ -143,18 +143,12 @@ export interface Clip extends ItemBase {
   transform: Transform;
   /** 關鍵影格（片段內時間） */
   keys: Keys;
-  volume: number;
-  muted?: true;
   /** 整體播放速率（Ctrl+拖曳邊緣調整；一般變速模組會直接改它的 speed 參數） */
   rate: number;
   /** 文字 / 字幕片段（沒有素材，mediaId 為空字串） */
   text?: TextStyle;
-  /** 影片原音變速時保持音調（沒設定 = 保持；有連結音訊時看音訊片段的設定） */
-  keepPitch?: boolean;
   /** 混合模式（疊到下面圖層的方式），預設 normal */
   blend?: BlendMode;
-  /** 原音已分離成獨立音訊片段（影片本身不再出聲，屬性面板不顯示「聲音」） */
-  audioSplit?: boolean;
   /** AI 去背（U²-Netp，遮罩預先逐格算好） */
   aiMatte?: boolean;
   /** AI 去背的手動修正（補上 / 擦掉；只對記下的素材有效） */
@@ -239,6 +233,18 @@ export interface AudioClip extends ItemBase {
   beats?: boolean;
 }
 
+export type ClipAudio = Pick<AudioClip, 'volume' | 'muted' | 'fadeIn' | 'fadeOut' | 'keepPitch' | 'channels' | 'pan' | 'volL' | 'volR' | 'pitch' | 'regions' | 'keys' | 'beats'>;
+
+export function clipAudioInput(c: Clip): AudioClip | undefined {
+  const speed = c.remap.moduleId === 'remap-speed' ? Number(c.remap.params.speed ?? 1) : 1;
+  return c.audio && { ...c.audio, id: c.id, mediaId: c.mediaId, trackId: c.trackId, start: c.start, duration: c.duration, in: c.in, rate: (c.rate ?? 1) * speed };
+}
+
+export function audioInputOf(s: { clips: Clip[]; audios: AudioClip[] }, id: string): AudioClip | undefined {
+  const c = s.clips.find((c) => c.id === id);
+  return s.audios.find((a) => a.id === id) ?? (c && clipAudioInput(c));
+}
+
 /** 輸出畫面大小（比例） */
 export interface Format { w: number; h: number }
 export interface Marker { id: string; t: number; name: string; color?: string }
@@ -279,6 +285,9 @@ interface State {
   anims: AnimItem[];
   markers: Marker[];
   tracks: Tracks;
+  copyTracks(rows: { kind: TrackKind; idx: number }[]): void;
+  pasteTracks(selected?: { kind: TrackKind; id: string }[]): string[];
+  duplicateTracks(rows: { kind: TrackKind; idx: number }[]): string[];
   modules: Module[];
   errors: Record<string, string | null>;
   /** 輸出畫面大小 */
@@ -294,6 +303,7 @@ interface State {
   addClip(mediaId: string, start?: number, track?: number, range?: { in: number; duration: number }): void;
   addAudio(mediaId: string, start?: number, track?: number, range?: { in: number; duration: number }): void;
   updateClip(id: string, patch: Partial<Clip>): void;
+  updateClipAudio(id: string, patch: Partial<ClipAudio>): void;
   updateAudio(id: string, patch: Partial<AudioClip>): void;
   stretchAudioNote(id: string, sourceA: number, sourceB: number, amount: number, edge?: 'left' | 'right'): void;
   addAnim(item: AnimItem): void;
@@ -359,13 +369,14 @@ interface State {
   /** 選取的影片 + 音訊建立連結 */
   linkSelected(): boolean;
   /** 取消選取項目的影音連結 */
-  unlinkSelected(): void;
-  /** 移除影片片段的原音與連結音訊；回傳是否成功 */
+  unlinkSelected(keys?: string[]): void;
+  /** Remove the sound carried by a video clip. */
   removeClipAudio(clipId: string): boolean;
+  detachClipAudio(clipId: string): boolean;
   groupSelected(): boolean;
-  ungroupSelected(): void;
+  ungroupSelected(keys?: string[]): void;
   /** 鎖住 / 解鎖選取的項目（有一個沒鎖 = 全部鎖住；連結、群組的一起） */
-  toggleLockSelected(): void;
+  toggleLockSelected(keys?: string[], unlock?: boolean): void;
   /** 合併選取中、首尾相接而且素材連續的片段；回傳合併了幾組 */
   mergeSelected(): number;
   updateModuleCode(id: string, code: string): void;
@@ -450,7 +461,6 @@ export function makeClip(p: Partial<Clip> & { mediaId: string }): Clip {
     flipX: false,
     transform: { ...DEFAULT_TRANSFORM },
     keys: {},
-    volume: 1,
     rate: 1,
     ...p,
   };
@@ -505,11 +515,12 @@ export function stretchPatch(type: ItemType, it: AnyItem, anchor: number, s: num
   }
   if (type === 'clip') {
     const c = it as Clip;
-    const patch: Partial<Clip> = { ...base, keys: scaleKeyMap(c.keys, s) };
+    const patch: Partial<Clip> = { ...base, keys: scaleKeyMap(c.keys, s), ...(c.audio ? { audio: { ...c.audio, keys: scaleKeyMap(c.audio.keys, s) } } : {}) };
     if (c.remap.moduleId === 'remap-beat' && c.remap.beat) {
       patch.remap = { ...c.remap, beat: { ...c.remap.beat, beatTimes: c.remap.beat.beatTimes.map((b) => b * s) } };
     } else if (c.remap.moduleId === CURVE_ID && c.remap.keys) {
       patch.remap = { ...c.remap, keys: scaleKeyList(c.remap.keys, s) }; // 曲線跟著拉長 = 整條變慢
+      if (c.audio) patch.rate = (c.rate ?? 1) / s;
     } else if (c.remap.moduleId === 'remap-none') {
       patch.remap = { moduleId: 'remap-speed', params: { speed: Math.round((1 / s) * 1000) / 1000 } };
     } else if (c.remap.moduleId === 'remap-speed') {
@@ -605,11 +616,8 @@ export const isTextClip = (c: Clip | undefined): c is Clip & { text: TextStyle }
 /** 時間軸項目的碰撞範圍（排除 exclude 裡的 key） */
 export function spansOf(s: { clips: Clip[]; effects: FxItem[]; audios: AudioClip[]; anims?: AnimItem[] }, exclude: Set<string> = new Set()): Span[] {
   const out: Span[] = [];
-  const attached = attachedAudioIds(s);
   ITEM_ORDER.forEach((type) => {
     for (const it of (s[LIST[type]] ?? []) as AnyItem[]) {
-      // 連結在影片片段上的音訊跟著影片顯示，不佔音訊軌的位置
-      if (type === 'audio' && attached.has(it.id)) continue;
       if (!exclude.has(keyOf(type, it.id))) out.push({ lane: `${KIND_OF[type]}:${it.trackId}`, start: it.start, duration: it.duration });
     }
   });
@@ -622,20 +630,6 @@ export const itemFixed = (s: { tracks: Tracks }, type: ItemType, it: { trackId: 
 /** 會動到位置 / 長度的欄位（鎖住的片段改不了） */
 const GEO = ['start', 'duration', 'trackId', 'in'] as const;
 const unGeo = <T extends object>(p: T): T => Object.fromEntries(Object.entries(p).filter(([k]) => !(GEO as readonly string[]).includes(k))) as T;
-
-/** 連結在影片片段上的音訊片段 id（時間軸上跟影片畫在一起，不出現在音訊軌） */
-const attachedCache = { clips: null as Clip[] | null, audios: null as AudioClip[] | null, ids: new Set<string>() };
-export function attachedAudioIds(s: { clips: Clip[]; audios: AudioClip[] }): Set<string> {
-  if (attachedCache.clips === s.clips && attachedCache.audios === s.audios) return attachedCache.ids;
-  const links = new Set(s.clips.map((c) => c.link).filter(Boolean));
-  attachedCache.clips = s.clips;
-  attachedCache.audios = s.audios;
-  attachedCache.ids = new Set(s.audios.filter((a) => a.link && links.has(a.link)).map((a) => a.id));
-  return attachedCache.ids;
-}
-
-/** 影片片段連結的音訊片段 */
-export const linkedAudioOf = (s: { audios: AudioClip[] }, c: Clip) => (c.link ? s.audios.find((a) => a.link === c.link) : undefined);
 
 type InternalState = State & SessionFields;
 
@@ -657,8 +651,9 @@ export const useStore = create<State>()(
       const listOf = (type: ItemType) => get()[LIST[type]] as AnyItem[];
       const findItem = (type: ItemType, id: string) => listOf(type).find((x) => x.id === id);
       /** 目前要操作的項目：多選清單，沒有就用主選取 */
-      const targets = () => {
+      const targets = (keys?: string[]) => {
         const s = get();
+        if (keys) return expand(keys).map(parseKey).filter(({ type, id }) => { const it = findItem(type, id); return it && !trackLocked(s, type, it.trackId); });
         if (s.selected.length) return s.selected.map(parseKey).filter(({ type, id }) => { const it = findItem(type, id); return it && !trackLocked(s, type, it.trackId); });
         if (s.selection && isItem(s.selection.type)) { const it = findItem(s.selection.type, s.selection.id); return it && !trackLocked(s, s.selection.type, it.trackId) ? [{ type: s.selection.type, id: s.selection.id }] : []; }
         return [];
@@ -677,6 +672,11 @@ export const useStore = create<State>()(
           const modules = new Map(s.modules.map((m) => [m.id, m]));
           const inB = media?.kind === 'video' && !media.missing ? clipSource(c, local, media, modules).src : c.in + local;
           const [ka, kb] = splitKeys(c.keys ?? {}, local);
+          const input = clipAudioInput(c);
+          const [audioKeysA, audioKeysB] = splitKeys(c.audio?.keys ?? {}, local);
+          const audioA = c.audio && { ...c.audio, fadeOut: 0, keys: audioKeysA };
+          const audioB = c.audio && { ...c.audio, fadeIn: 0, keys: audioKeysB };
+          const soundInB = input ? audioSourceTime(input, local) : inB;
           // 曲線模式：曲線也切兩段；後段的 in 變了，素材時間要扣回來
           let remapA = c.remap, remapB = c.remap;
           if (c.remap.moduleId === CURVE_ID && c.remap.keys?.length) {
@@ -698,13 +698,13 @@ export const useStore = create<State>()(
           }
           if (c.effects) {
             return [
-              { ...c, duration: local, keys: ka, transitionOut: null, effects: fxA, remap: remapA },
-              { ...c, id: uid(), start: t, duration: c.duration - local, in: inB, transitionIn: null, keys: kb, effects: fxB, remap: remapB },
+              { ...c, duration: local, keys: ka, audio: audioA, transitionOut: null, effects: fxA, remap: remapA },
+              { ...c, id: uid(), start: t, duration: c.duration - local, in: soundInB, audio: audioB, transitionIn: null, keys: kb, effects: fxB, remap: remapB },
             ];
           }
           return [
-            { ...c, duration: local, keys: ka, transitionOut: null, remap: remapA },
-            { ...c, id: uid(), start: t, duration: c.duration - local, in: inB, transitionIn: null, keys: kb, remap: remapB },
+            { ...c, duration: local, keys: ka, audio: audioA, transitionOut: null, remap: remapA },
+            { ...c, id: uid(), start: t, duration: c.duration - local, in: soundInB, audio: audioB, transitionIn: null, keys: kb, remap: remapB },
           ];
         }
         if (type === 'audio') {
@@ -782,6 +782,7 @@ export const useStore = create<State>()(
       /** 一批項目換上新的連結 / 群組 id、拿掉自動剪輯的版本編號（貼上、分割後的新片段不能跟原本的共用） */
       const freshIds = <T extends AnyItem>(items: T[]): T[] => {
         const map = new Map<string, string>();
+        const count = (field: 'link' | 'group', value: string | undefined) => value ? items.filter((it) => it[field] === value).length : 0;
         const re = (v: string | undefined) => {
           if (!v) return v;
           if (!map.has(v)) map.set(v, uid());
@@ -791,25 +792,72 @@ export const useStore = create<State>()(
           if (!it.link && !it.group && !it.take && !it.locked) return it;
           // 複製 / 貼上出來的不帶版本編號，也不鎖
           const { take: _t, locked: _l, ...rest } = it;
-          return { ...rest, link: re(it.link), group: re(it.group) } as T;
+          return { ...rest, link: count('link', it.link) > 1 ? re(it.link) : undefined, group: count('group', it.group) > 1 ? re(it.group) : undefined } as T;
         });
+      };
+
+      const cloneItems = (items: { type: ItemType; item: AnyItem }[], place: (item: AnyItem) => { trackId: string; start: number }) => {
+        const add: Record<string, AnyItem[]> = { clips: [], effects: [], audios: [], anims: [] };
+        for (const { type, item } of items) {
+          const n = { ...structuredClone(item), ...place(item), id: uid() };
+          if (type === 'anim') { delete (n as AnimItem).take; delete (n as AnimItem).locked; }
+          if (type === 'clip' && (n as Clip).effects) (n as Clip).effects = (n as Clip).effects!.map((f) => ({ ...f, id: uid() }));
+          add[LIST[type]].push(n);
+        }
+        const byId = new Map(freshIds(Object.values(add).flat()).map((x) => [x.id, x]));
+        for (const key of Object.keys(add)) add[key] = add[key].map((x) => byId.get(x.id)!);
+        return add;
+      };
+
+      type TrackCopy = { kind: TrackKind; sourceId: string; state: TrackState; items: { type: ItemType; item: AnyItem }[] };
+      let trackClipboard: TrackCopy[] = [];
+      const captureTracks = (rows: { kind: TrackKind; idx: number }[]): TrackCopy[] => {
+        const s = get();
+        const picked = new Set(rows.map((r) => `${r.kind}:${r.idx}`));
+        return displayRows(s.tracks, useSession.getState().upperAt).filter((r) => picked.has(`${r.kind}:${r.idx}`)).map((r) => {
+          const state = s.tracks[r.kind][r.idx];
+          const items = ITEM_ORDER.flatMap((type) => KIND_OF[type] === r.kind
+            ? (s[LIST[type]] as AnyItem[]).filter((item) => item.trackId === state.id).map((item) => ({ type, item: structuredClone(item) })) : []);
+          return { kind: r.kind, sourceId: state.id, state: structuredClone(state), items };
+        });
+      };
+      const insertTrackCopies = (copies: TrackCopy[], anchors: Map<string, string>): string[] => {
+        if (!copies.length) return [];
+        const s = get();
+        const upperAt = useSession.getState().upperAt;
+        const tracks: Tracks = { video: [...s.tracks.video], fx: [...s.tracks.fx], audio: [...s.tracks.audio] };
+        const order = [...displayRows(tracks, upperAt)];
+        const ids: string[] = [];
+        const idMap = new Map<string, string>();
+        for (const copy of copies) {
+          const id = uid(), idx = tracks[copy.kind].length;
+          tracks[copy.kind].push({ ...structuredClone(copy.state), id });
+          idMap.set(copy.sourceId, id);
+          ids.push(id);
+          const after = anchors.get(copy.sourceId);
+          const at = after ? order.findIndex((r) => r.kind === copy.kind && tracks[r.kind][r.idx].id === after) : -1;
+          const lastSame = order.reduce((last, r, i) => r.kind === copy.kind ? i : last, -1);
+          order.splice(at >= 0 ? at + 1 : lastSame + 1, 0, { kind: copy.kind, idx });
+          if (after) for (const [source, value] of anchors) if (source !== copy.sourceId && value === after) anchors.set(source, id);
+          anchors.set(copy.sourceId, id);
+        }
+        const arranged = tracksFromOrder(tracks, order, upperAt).tracks;
+        const add = cloneItems(copies.flatMap((copy) => copy.items), (item) => ({ trackId: idMap.get(item.trackId) ?? item.trackId, start: item.start }));
+        set({ tracks: arranged, clips: [...s.clips, ...(add.clips as Clip[])], effects: [...s.effects, ...(add.effects as FxItem[])], audios: [...s.audios, ...(add.audios as AudioClip[])], anims: [...s.anims, ...(add.anims as AnimItem[])] });
+        return ids;
       };
 
       /** 單一可見片段（含連結原音）到下一個片段之間，是否有可縮入的空隙。 */
       const dropFit = (items: { type: ItemType; item: AnyItem }[], s: State, exclude = new Set<string>()): DropFit | null => {
-        const clips = items.filter((x) => x.type === 'clip').map((x) => x.item as Clip);
-        const visible = items.filter((x) => x.type !== 'audio' || !x.item.link || !clips.some((c) => c.link === x.item.link));
+        const visible = items;
         if (visible.length !== 1) return null;
         const { type, item } = visible[0];
         const targetLane = laneOf(type, item.trackId);
-        const attached = attachedAudioIds(s);
-        const clipByLink = new Map(s.clips.filter((c) => c.link).map((c) => [c.link, c]));
         let gap = Infinity;
         for (const otherType of ITEM_ORDER) {
           for (const other of s[LIST[otherType]] as AnyItem[]) {
             if (exclude.has(keyOf(otherType, other.id))) continue;
-            const parent = otherType === 'audio' && attached.has(other.id) ? clipByLink.get(other.link) : undefined;
-            const otherLane = parent ? laneOf('clip', parent.trackId) : laneOf(otherType, other.trackId);
+            const otherLane = laneOf(otherType, other.trackId);
             if (otherLane !== targetLane || other.start + other.duration <= item.start + 1e-4) continue;
             gap = Math.min(gap, Math.max(0, other.start - item.start));
           }
@@ -826,7 +874,7 @@ export const useStore = create<State>()(
         if (!items.length) return null;
         const s = get();
         const minStart = Math.min(...items.map((i) => i.item.start));
-        const add: Record<string, AnyItem[]> = { clips: [], effects: [], audios: [], anims: [] };
+        const preparedItems: { type: ItemType; item: AnyItem }[] = [];
         const keys: string[] = [];
         const targetKind = at?.kind;
         const sourceTracks = items.filter((x) => KIND_OF[x.type] === targetKind).map((x) => trackIndex(s.tracks, KIND_OF[x.type], x.item.trackId));
@@ -837,22 +885,14 @@ export const useStore = create<State>()(
           if (at && at.kind === kind) track += at.track - firstTrack;
           track = Math.max(0, Math.min(track, s.tracks[kind].length - 1));
           if (s.tracks[kind][track]?.locked) return null;
-          const n = { ...structuredClone(item), id: uid(), start: Math.max(0, base + (item.start - minStart)), trackId: trackAt(s.tracks, kind, track) };
-          if (type === 'anim') { delete (n as AnimItem).take; delete (n as AnimItem).locked; }
-          if (type === 'clip' && (n as Clip).effects) (n as Clip).effects = (n as Clip).effects!.map((f) => ({ ...f, id: uid() }));
-          add[LIST[type]].push(n);
-          keys.push(keyOf(type, n.id));
+          preparedItems.push({ type, item: { ...item, start: Math.max(0, base + (item.start - minStart)), trackId: trackAt(s.tracks, kind, track) } });
         }
         // 連結 / 群組：貼上的是新的一組
-        {
-          const all = [...add.clips, ...add.effects, ...add.audios, ...add.anims];
-          const fresh = freshIds(all);
-          const byId = new Map(fresh.map((x) => [x.id, x]));
-          for (const k of Object.keys(add)) add[k] = add[k].map((x) => byId.get(x.id)!);
-        }
+        const add = cloneItems(preparedItems, (item) => ({ trackId: item.trackId, start: item.start }));
+        const offsets: Record<ItemType, number> = { clip: 0, effect: 0, audio: 0, anim: 0 };
+        for (const { type } of preparedItems) keys.push(keyOf(type, add[LIST[type]][offsets[type]++].id));
         const prepared = ITEM_ORDER.flatMap((type) => add[LIST[type]].map((item) => ({ type, item })));
-        const linked = new Set((add.clips as Clip[]).map((c) => c.link).filter(Boolean));
-        const visible = prepared.filter(({ type, item }) => type !== 'audio' || !item.link || !linked.has(item.link));
+        const visible = prepared;
         const preview: PlacementGhost[] = visible.map(({ type, item }) => {
           const media = type !== 'effect' ? s.media.find((m) => m.id === (item as Clip | AudioClip).mediaId) : undefined;
           const module = type === 'effect' ? s.modules.find((m) => m.id === (item as FxItem).moduleId) : undefined;
@@ -895,6 +935,21 @@ export const useStore = create<State>()(
         anims: [],
         markers: [],
         tracks: DEFAULT_TRACKS(),
+        copyTracks: (rows) => { trackClipboard = captureTracks(rows); },
+        pasteTracks: (selected = []) => {
+          const s = get();
+          const anchors = new Map<string, string>();
+          for (const copy of trackClipboard) {
+            const target = [...selected].reverse().find((r) => r.kind === copy.kind && s.tracks[r.kind].some((t) => t.id === r.id))?.id
+              ?? (s.activeTrack?.kind === copy.kind ? s.activeTrack.id : undefined);
+            if (target) anchors.set(copy.sourceId, target);
+          }
+          return insertTrackCopies(trackClipboard, anchors);
+        },
+        duplicateTracks: (rows) => {
+          const copies = captureTracks(rows);
+          return insertTrackCopies(copies, new Map(copies.map((copy) => [copy.sourceId, copy.sourceId])));
+        },
         modules: BUILTIN_MODULES,
         errors: {},
         setActiveTrack: (t) => useSession.setState({ activeTrack: t }),
@@ -927,27 +982,7 @@ export const useStore = create<State>()(
             start: start === undefined ? trackEnd(s.clips, trackAt(s.tracks, 'video', track)) : fitStart(spansOf(s), laneOf('clip', trackAt(s.tracks, 'video', track)), Math.max(0, start), duration),
             duration,
           });
-          // 有聲音的影片：同時在音訊軌放一段連結的音訊（找一條這個時間沒被佔用的音訊軌，沒有就新增一條）
-          if (media.kind === 'video' && media.hasAudio) {
-            const spans = spansOf(s);
-            let at = s.tracks.audio.findIndex((t) => !t.locked && Math.abs(fitStart(spans, laneOf('audio', t.id), clip.start, clip.duration) - clip.start) < 1e-6);
-            let tracks = s.tracks;
-            if (at < 0) {
-              tracks = { ...s.tracks, audio: [...s.tracks.audio, newTrack()] };
-              at = tracks.audio.length - 1;
-            }
-            const link = uid();
-            clip.link = link;
-            const a = makeAudio({ mediaId, trackId: trackAt(tracks, 'audio', at), start: clip.start, duration: clip.duration, in: clip.in, link });
-            useSession.setState({ leftTab: 'editor' });
-            return set({
-              clips: [...s.clips, clip],
-              audios: [...s.audios, a],
-              tracks,
-              selection: { type: 'clip', id: clip.id },
-              selected: [keyOf('clip', clip.id), keyOf('audio', a.id)],
-            });
-          }
+          if (media.kind === 'video' && media.hasAudio) clip.audio = { volume: 1, fadeIn: 0, fadeOut: 0 };
           set({ clips: [...s.clips, clip], selection: { type: 'clip', id: clip.id }, selected: [keyOf('clip', clip.id)] });
           useSession.setState({ leftTab: 'editor' });
         },
@@ -972,11 +1007,13 @@ export const useStore = create<State>()(
           useSession.setState({ leftTab: 'editor' });
         },
 
-        updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.trackId) && !trackLocked(s, 'clip', patch.trackId ?? c.trackId) ? { ...c, ...(c.locked ? unGeo(patch) : patch), ...(patch.remap ? { audioWarp: undefined } : {}) } : c)) })),
+        updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.trackId) && !trackLocked(s, 'clip', patch.trackId ?? c.trackId) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
+        updateClipAudio: (id, patch) => set((s) => ({ clips: s.clips.map((c) => c.id === id && c.audio && !trackLocked(s, 'clip', c.trackId) ? { ...c, audio: { ...c.audio, ...patch } } : c) })),
         updateAudio: (id, patch) => set((s) => ({ audios: s.audios.map((c) => (c.id === id && !trackLocked(s, 'audio', c.trackId) && !trackLocked(s, 'audio', patch.trackId ?? c.trackId) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
         stretchAudioNote: (id, sourceA, sourceB, amount, edge = 'right') => set((s) => {
-          const clip = s.audios.find((c) => c.id === id);
-          if (!clip || clip.locked || trackLocked(s, 'audio', clip.trackId) || sourceB - sourceA < 0.05) return {};
+          const owner = s.clips.find((c) => c.id === id && c.audio);
+          const clip = owner ? clipAudioInput(owner) : s.audios.find((c) => c.id === id);
+          if (!clip || clip.locked || trackLocked(s, owner ? 'clip' : 'audio', clip.trackId) || sourceB - sourceA < 0.05) return {};
           const regions = clip.regions ?? [];
           const prior = regions.find((r) => Math.abs(r.a - sourceA) < 1e-4 && Math.abs(r.b - sourceB) < 1e-4);
           if (regions.some((r) => r !== prior && r.a < sourceB && r.b > sourceA)) return {};
@@ -993,12 +1030,12 @@ export const useStore = create<State>()(
           const changed = { ...region, stretch: nextStretch };
           const nextRegions = [...regions.filter((r) => r !== prior), changed].sort((a, b) => a.a - b.a);
           const shift = new Set(later.map((c) => c.id));
-          const video = clip.link ? s.clips.find((c) => c.link === clip.link && c.mediaId === clip.mediaId) : undefined;
+          const video = owner ?? (clip.link ? s.clips.find((c) => c.link === clip.link && c.mediaId === clip.mediaId) : undefined);
           const videoLater = video && edge === 'right' ? s.clips.filter((c) => c.id !== video.id && c.trackId === video.trackId && c.start >= video.start + video.duration - 1e-4) : [];
           const animLater = video && edge === 'right' ? s.anims.filter((c) => c.trackId === video.trackId && c.start >= video.start + video.duration - 1e-4) : [];
           if (video && (video.locked || trackLocked(s, 'clip', video.trackId) || Math.abs(video.start - clip.start) > 1e-4 || Math.abs(video.duration - clip.duration) > 1e-4 || Math.abs(video.in - clip.in) > 1e-4
             || videoLater.some((c) => c.locked || c.start + delta < 0) || animLater.some((c) => c.locked || c.start + delta < 0))) return {};
-          if (video && (video.remap.moduleId === CURVE_ID ? !video.audioWarp
+          if (video && (video.remap.moduleId === CURVE_ID ? !video.audio?.regions?.some((r) => r.stretch && Math.abs(r.stretch - 1) > 1e-6)
             : video.remap.moduleId !== 'remap-none' && video.remap.moduleId !== 'remap-speed'
               || Math.abs((video.remap.moduleId === 'remap-speed'
                 ? Number(video.remap.params.speed ?? 1) * (video.rate ?? 1)
@@ -1015,12 +1052,12 @@ export const useStore = create<State>()(
               t: k.t <= from ? k.t : k.t >= to ? k.t + delta : from + (k.t - from) * (to - from + delta) / (to - from) }))])) as Partial<Record<K, Keyframe[]>>;
           };
           const hasStretch = nextRegions.some((r) => Math.abs((r.stretch ?? 1) - 1) > 1e-6);
-          return { audios: s.audios.map((c) => c.id === id
+          return { audios: s.audios.map((c) => c.id === id && !owner
             ? { ...c, start: c.start + leftShift, duration: c.duration + delta, regions: nextRegions, keys: retimeAudioKeys(c.keys, from, to, delta) }
             : shift.has(c.id) || linkedAudioShift.has(c.id) ? { ...c, start: c.start + delta } : c),
-          ...(video ? { clips: s.clips.map((c) => c.id === video.id ? { ...c, start: c.start + leftShift, duration: c.duration + delta,
+          ...(video ? { clips: s.clips.map((c) => c.id === video.id ? { ...c, start: c.start + leftShift, duration: c.duration + delta, rate: clip.rate,
               keys: retimeKeys(c.keys), effects: c.effects?.map((f) => f.keys ? { ...f, keys: retimeKeys(f.keys) as Record<string, Keyframe[]> } : f),
-              audioWarp: hasStretch || undefined, remap: hasStretch
+              ...(owner ? { audio: { ...c.audio!, regions: nextRegions, keys: retimeAudioKeys(c.audio?.keys, from, to, delta) } } : {}), remap: hasStretch
                 ? { moduleId: CURVE_ID, params: {}, keys: linkedVideoKeys(nextAudio, c.in) }
                 : Math.abs(clip.rate / (c.rate ?? 1) - 1) < 1e-6
                   ? { moduleId: 'remap-none', params: {} }
@@ -1036,8 +1073,8 @@ export const useStore = create<State>()(
         updateAnim: (id, patch) => set((s) => ({ anims: s.anims.map((a) => {
           if (a.id !== id || trackLocked(s, 'anim', a.trackId) || trackLocked(s, 'anim', patch.trackId ?? a.trackId)) return a;
           const next = { ...a, ...(a.locked ? unGeo(patch) : patch) };
-          // 直接給拍點（Ctrl+拖曳變速）= 照給的，不再吸附
-          return (patch.start !== undefined || patch.duration !== undefined) && !patch.beatTimes ? snapAnimBeats(next, triggerBeats(1)) : next;
+          // 只有改長度才吸附拍點；單純移動保持原本的節奏（離開節拍就顯示未對齊）。直接給拍點（Ctrl+拖曳變速）= 照給的
+          return patch.duration !== undefined && !patch.beatTimes ? snapAnimBeats(next, triggerBeats(1)) : next;
         }) })),
 
         patchItems: (patches) =>
@@ -1054,7 +1091,7 @@ export const useStore = create<State>()(
             return { clips: apply('clip', s.clips), effects: apply('effect', s.effects), audios: apply('audio', s.audios),
               anims: apply('anim', s.anims).map((a) => {
                 const p = patches[keyOf('anim', a.id)];
-                return (p?.start !== undefined || p?.duration !== undefined) && !(p as Partial<AnimItem>).beatTimes ? snapAnimBeats(a as AnimItem, triggerBeats(1)) : a;
+                return p?.duration !== undefined && !(p as Partial<AnimItem>).beatTimes ? snapAnimBeats(a as AnimItem, triggerBeats(1)) : a;
               }) };
           }),
 
@@ -1076,11 +1113,8 @@ export const useStore = create<State>()(
             get().patchItems(patches);
             return;
           }
-          const attached = attachedAudioIds(s);
-          const clipByLink = new Map(s.clips.filter((c) => c.link).map((c) => [c.link, c]));
           const lane = (type: ItemType, it: AnyItem) => {
-            const parent = type === 'audio' && attached.has(it.id) ? clipByLink.get(it.link) : undefined;
-            return parent ? laneOf('clip', parent.trackId) : laneOf(type, it.trackId);
+            return laneOf(type, it.trackId);
           };
           const dragged = ITEM_ORDER.flatMap((type) =>
             (s[LIST[type]] as AnyItem[]).filter((it) => moving.has(keyOf(type, it.id)))
@@ -1225,7 +1259,7 @@ export const useStore = create<State>()(
 
         setRemap: (clipId, moduleId) => (useSession.setState({ leftTab: 'editor' }),
           set((s) => ({
-            clips: s.clips.map((c) => (c.id === clipId ? { ...c, remap: remapFor(c, moduleId, s.modules, srcAvail(c, s.media)), audioWarp: undefined, ...(moduleId === 'remap-none' ? { rate: 1 } : {}) } : c)),
+            clips: s.clips.map((c) => (c.id === clipId ? { ...c, remap: remapFor(c, moduleId, s.modules, srcAvail(c, s.media)), ...(moduleId === 'remap-none' ? { rate: 1 } : {}) } : c)),
             selection: { type: 'clip', id: clipId },
             selected: [keyOf('clip', clipId)],
           }))),
@@ -1308,26 +1342,8 @@ export const useStore = create<State>()(
           // 影片比原本的片段短：長度縮到新影片的長度（照目前速度）
           let duration = c.duration;
           if (m.kind === 'video') duration = Math.min(duration, m.duration / (itemSpeed('clip', c) || 1));
-          const old = c.link ? s.audios.find((a) => a.link === c.link) : undefined;
-          const nc: Clip = { ...c, mediaId, in: 0, duration, aiMatte: undefined, link: undefined };
-          let audios = old ? s.audios.filter((a) => a.id !== old.id) : s.audios;
-          let tracks = s.tracks;
-          const selected = [keyOf('clip', clipId)];
-          // 新的是有聲音的影片：一樣放一段連結的音訊（原本那條音訊軌有空就放回去）
-          if (m.kind === 'video' && m.hasAudio) {
-            const spans = spansOf({ ...s, audios });
-            const free = (i: number) => Math.abs(fitStart(spans, laneOf('audio', trackAt(s.tracks, 'audio', i)), nc.start, nc.duration) - nc.start) < 1e-6;
-            let at = old && free(trackIndex(s.tracks, 'audio', old.trackId)) ? trackIndex(s.tracks, 'audio', old.trackId) : s.tracks.audio.findIndex((_, i) => free(i));
-            if (at < 0) {
-              tracks = { ...s.tracks, audio: [...s.tracks.audio, newTrack()] };
-              at = tracks.audio.length - 1;
-            }
-            nc.link = uid();
-            const a = makeAudio({ mediaId, trackId: trackAt(tracks, 'audio', at), start: nc.start, duration: nc.duration, in: 0, link: nc.link, volume: old?.volume ?? 1 });
-            audios = [...audios, a];
-            selected.push(keyOf('audio', a.id));
-          }
-          set({ clips: s.clips.map((x) => (x.id === clipId ? nc : x)), audios, tracks, selection: { type: 'clip', id: clipId }, selected });
+          const nc: Clip = { ...c, mediaId, in: 0, duration, aiMatte: undefined, audio: m.kind === 'video' && m.hasAudio ? c.audio ?? { volume: 1, fadeIn: 0, fadeOut: 0 } : undefined };
+          set({ clips: s.clips.map((x) => (x.id === clipId ? nc : x)), selection: { type: 'clip', id: clipId }, selected: [keyOf('clip', clipId)] });
           useSession.setState({ leftTab: 'editor' });
           return true;
         },
@@ -1362,11 +1378,9 @@ export const useStore = create<State>()(
               else merged.push([...r]);
             }
             for (const [a, b] of merged.reverse()) {
-              const attached = attachedAudioIds({ clips: lists.clips as Clip[], audios: lists.audios as AudioClip[] });
               const lanes = new Map<string, number>(); // 每條軌最多能往前推多少
               for (const t of ITEM_ORDER) {
                 for (const x of lists[LIST[t]]) {
-                  if (t === 'audio' && attached.has(x.id)) continue;
                   if (trackLocked(s, t, x.trackId)) continue;
                   const lane = `${KIND_OF[t]}:${x.trackId}`;
                   if (!lanes.has(lane)) lanes.set(lane, b - a);
@@ -1378,7 +1392,6 @@ export const useStore = create<State>()(
               }
               for (const t of ITEM_ORDER) {
                 lists[LIST[t]] = lists[LIST[t]].map((x) => {
-                  if (t === 'audio' && attached.has(x.id)) return x; // 連結音訊跟著影片同步
                   if (itemFixed(s, t, x)) return x;
                   const d = lanes.get(`${KIND_OF[t]}:${x.trackId}`) ?? 0;
                   return d > 1e-6 && x.start >= b - 1e-3 ? { ...x, start: Math.max(0, x.start - d) } : x;
@@ -1414,12 +1427,11 @@ export const useStore = create<State>()(
           const nextStart = Math.min(...after.map((x) => x.start));
           const gap = nextStart - prevEnd;
           if (gap < 1e-6) return false;
-          const attached = attachedAudioIds(s);
           const patches: Record<string, Partial<AnyItem>> = {};
           ITEM_ORDER.forEach((type) => {
             if (KIND_OF[type] !== at.kind) return;
             for (const it of s[LIST[type]] as AnyItem[]) {
-              if (it.trackId !== at.id || it.start < nextStart - 1e-6 || (type === 'audio' && attached.has(it.id))) continue;
+              if (it.trackId !== at.id || it.start < nextStart - 1e-6) continue;
               patches[keyOf(type, it.id)] = { start: Math.max(0, it.start - gap) };
             }
           });
@@ -1614,8 +1626,7 @@ export const useStore = create<State>()(
 
         trackItemCount: (kind, idx) => {
           const s = get();
-          const attached = attachedAudioIds(s);
-          const list = kind === 'video' ? [...s.clips, ...s.anims] : kind === 'fx' ? s.effects : s.audios.filter((a) => !attached.has(a.id));
+          const list = kind === 'video' ? [...s.clips, ...s.anims] : kind === 'fx' ? s.effects : s.audios;
           return list.filter((x) => x.trackId === trackAt(s.tracks, kind, idx)).length;
         },
 
@@ -1625,8 +1636,6 @@ export const useStore = create<State>()(
           // 鎖住的軌道也可以整條刪（鎖只是不讓裡面的東西被動到；上面有東西時 UI 會先確認）
           if (kind === 'video' && s.tracks.video.length <= 1) return false;
           const removedId = trackAt(s.tracks, kind, idx);
-          const goneClips = kind === 'video' ? s.clips.filter((c) => c.trackId === removedId) : [];
-          const goneLinks = new Set(goneClips.map((c) => c.link).filter(Boolean));
           let clips = kind === 'video' ? s.clips.filter((c) => c.trackId !== removedId) : s.clips;
           let effects = kind === 'fx' ? s.effects.filter((e) => e.trackId !== removedId) : s.effects;
           let anims = kind === 'video' ? s.anims.filter((a) => a.trackId !== removedId) : s.anims;
@@ -1649,9 +1658,7 @@ export const useStore = create<State>()(
             };
             clips = strip(clips); effects = strip(effects); anims = strip(anims);
           }
-          const nextAudioId = s.tracks.audio.find((t) => t.id !== removedId)?.id ?? '';
-          const audios = s.audios.filter((a) => !(a.link && goneLinks.has(a.link)) && !(kind === 'audio' && a.trackId === removedId && (!a.link || !nextAudioId)))
-            .map((a) => kind === 'audio' && a.trackId === removedId ? { ...a, trackId: nextAudioId } : a);
+          const audios = kind === 'audio' ? s.audios.filter((a) => a.trackId !== removedId) : s.audios;
           const tracks = { ...s.tracks, [kind]: s.tracks[kind].filter((_, i) => i !== idx) };
           if (kind !== 'audio') {
             const L0 = visualRows(s.tracks).length;
@@ -1811,57 +1818,25 @@ export const useStore = create<State>()(
           if (!list.some((x) => x.type === 'clip') || !list.some((x) => x.type === 'audio')) return false;
           const id = uid();
           const patches: Record<string, Partial<AnyItem>> = {};
-          for (const { type, id: iid } of list) if (type !== 'effect') patches[keyOf(type, iid)] = type === 'clip' ? { link: id, audioSplit: undefined } : { link: id };
+          for (const { type, id: iid } of list) if (type !== 'effect') patches[keyOf(type, iid)] = { link: id };
           s.patchItems(patches);
           return true;
         },
 
-        unlinkSelected: () => {
-          const before = get();
-          // 先記下每段音訊原本連結的影片在哪條軌道
-          const clipTrackOf = new Map<string, string>();
-          for (const { type, id } of targets()) {
-            if (type !== 'audio') continue;
-            const a = before.audios.find((x) => x.id === id);
-            const c = a?.link ? before.clips.find((x) => x.link === a.link) : undefined;
-            if (a && c) clipTrackOf.set(a.id, c.trackId);
-          }
+        unlinkSelected: (keys) => {
           const patches: Record<string, Partial<AnyItem>> = {};
-          for (const { type, id } of targets()) {
-            // 影片原本的聲音由連結音訊負責 → 分開後影片本身要靜音，不然會跟獨立出來的音訊重複
-            const c = type === 'clip' ? before.clips.find((x) => x.id === id) : undefined;
-            const hadAudio = !!c?.link && before.audios.some((a) => a.link === c.link);
-            patches[keyOf(type, id)] = hadAudio ? { link: undefined, volume: 0, audioSplit: true } : { link: undefined };
-          }
+          for (const { type, id } of targets(keys)) patches[keyOf(type, id)] = { link: undefined };
           get().patchItems(patches);
-          // 分開後：影片軌的下一條是音訊軌而且有空位 → 放進去；否則在影片軌正下方新增一條音訊軌
-          for (const [aid, vt] of clipTrackOf) {
-            const st = get();
-            const a = st.audios.find((x) => x.id === aid);
-            if (!a) continue;
-            const rows = displayRows(st.tracks, useSession.getState().upperAt);
-            const p = rows.findIndex((x) => x.kind === 'video' && trackAt(st.tracks, 'video', x.idx) === vt);
-            const next = rows[p + 1];
-            const spans = spansOf(st, new Set([keyOf('audio', a.id)]));
-            if (next?.kind === 'audio' && Math.abs(fitStart(spans, laneOf('audio', trackAt(st.tracks, 'audio', next.idx)), a.start, a.duration) - a.start) < 1e-6) {
-              get().patchItems({ [keyOf('audio', a.id)]: { trackId: trackAt(st.tracks, 'audio', next.idx) } });
-              continue;
-            }
-            const rowVal = rows.slice(0, p + 1).filter((x) => x.kind !== 'audio').length;
-            st.addTrack('audio', 0, undefined, rowVal);
-            get().patchItems({ [keyOf('audio', a.id)]: { trackId: trackAt(get().tracks, 'audio', 0) } });
-          }
-          // 取消後只保留主選取
           const sel = get().selection;
-          if (sel && isItem(sel.type)) set({ selected: [keyOf(sel.type, sel.id)] });
+          if (!keys && sel && isItem(sel.type)) set({ selected: [keyOf(sel.type, sel.id)] });
         },
 
-        toggleLockSelected: () => {
+        toggleLockSelected: (targetKeys, unlock = false) => {
           const s = get();
-          const list = targets();
+          const list = targets(targetKeys);
           if (!list.length) return;
           const keys = new Set(expand(list.map(({ type, id }) => keyOf(type, id))));
-          const lock = list.some(({ type, id }) => !findItem(type, id)?.locked);
+          const lock = !unlock && list.some(({ type, id }) => !findItem(type, id)?.locked);
           const flip = <T extends AnyItem>(type: ItemType, l: T[]) => l.map((x) => {
             if (!keys.has(keyOf(type, x.id))) return x;
             if (lock) return { ...x, locked: true as const };
@@ -1881,9 +1856,9 @@ export const useStore = create<State>()(
           return true;
         },
 
-        ungroupSelected: () => {
+        ungroupSelected: (keys) => {
           const patches: Record<string, Partial<AnyItem>> = {};
-          for (const { type, id } of targets()) patches[keyOf(type, id)] = { group: undefined };
+          for (const { type, id } of targets(keys)) patches[keyOf(type, id)] = { group: undefined };
           get().patchItems(patches);
         },
 
@@ -2001,24 +1976,21 @@ export const useStore = create<State>()(
 
 
         removeClipAudio: (clipId) => {
-          const before = get();
-          const clip = before.clips.find((c) => c.id === clipId);
-          const media = clip && before.media.find((m) => m.id === clip.mediaId);
-          if (!clip || !media?.hasAudio || clip.audioSplit) return false;
-          const linkedClips = clip.link ? before.clips.filter((c) => c.link === clip.link) : [];
-          const linkedAudios = clip.link ? before.audios.filter((a) => a.link === clip.link) : [];
-          const removeLinked = linkedClips.length <= 1;
-          if (
-            before.tracks.video.find((t) => t.id === clip.trackId)?.locked ||
-            (removeLinked && linkedAudios.some((a) => before.tracks.audio.find((t) => t.id === a.trackId)?.locked))
-          ) return false;
-          const removedAudioIds = new Set(removeLinked ? linkedAudios.map((a) => a.id) : []);
-          set({
-            clips: before.clips.map((c) => c.id === clipId ? { ...c, link: undefined, volume: 0, audioSplit: true } : c),
-            audios: removedAudioIds.size ? before.audios.filter((a) => !removedAudioIds.has(a.id)) : before.audios,
-            selected: removedAudioIds.size ? before.selected.filter((k) => !removedAudioIds.has(parseKey(k).id)) : before.selected,
-            selection: before.selection?.type === 'audio' && removedAudioIds.has(before.selection.id) ? { type: 'clip', id: clip.id } : before.selection,
-          });
+          const s = get();
+          const clip = s.clips.find((c) => c.id === clipId);
+          if (!clip?.audio || trackLocked(s, 'clip', clip.trackId)) return false;
+          set({ clips: s.clips.map((c) => c.id === clipId ? { ...c, audio: undefined } : c) });
+          return true;
+        },
+        detachClipAudio: (clipId) => {
+          const s = get();
+          const clip = s.clips.find((c) => c.id === clipId);
+          if (!clip?.audio || trackLocked(s, 'clip', clip.trackId)) return false;
+          const spans = spansOf(s);
+          const at = s.tracks.audio.find((t) => !t.locked && Math.abs(fitStart(spans, laneOf('audio', t.id), clip.start, clip.duration) - clip.start) < 1e-6);
+          const track = at ?? newTrack();
+          const a = makeAudio({ ...clipAudioInput(clip)!, trackId: track.id, id: uid(), link: undefined });
+          set({ clips: s.clips.map((c) => c.id === clipId ? { ...c, audio: undefined } : c), audios: [...s.audios, a], tracks: at ? s.tracks : { ...s.tracks, audio: [...s.tracks.audio, track] }, selection: { type: 'audio', id: a.id }, selected: [keyOf('audio', a.id)] });
           return true;
         },
       };
@@ -2071,15 +2043,9 @@ useStore.subscribe((s, p) => {
     if (!near(a.start, c.start)) want.start = c.start;
     if (!near(a.duration, c.duration)) want.duration = c.duration;
     // 跟著音訊拉長的影片：左邊緣移動時，音訊的起點照拉長後的時間換算（不是影片的線性 in）
-    const prev = prevClips.get(c.id);
-    if (!near(a.in, c.in)) want.in = c.audioWarp && prev && !near(prev.in, c.in) && !near(prev.start, c.start) ? audioShiftIn(a, c.start - prev.start) : c.in;
+    if (!near(a.in, c.in)) want.in = c.in;
     if (sp !== null && !near(a.rate ?? 1, sp)) want.rate = sp;
     // Ctrl 拖邊緣整段變速：曲線被縮放了，音訊的速率跟著變
-    if (c.audioWarp && prev && c.remap !== prev.remap && !near(prev.duration, c.duration)) {
-      const k = c.duration / prev.duration;
-      want.rate = (a.rate ?? 1) / k;
-      want.keys = scaleKeyMap(a.keys, k);
-    }
     if (Object.keys(want).length && !trackLocked(s, 'audio', a.trackId)) aPatch.set(a.id, want);
   }
   for (const a of s.audios) {
@@ -2093,17 +2059,6 @@ useStore.subscribe((s, p) => {
     if (Object.keys(want).length && !trackLocked(s, 'clip', c.trackId)) cPatch.set(c.id, want);
   }
   // 跟著音訊拉長的影片：素材時間曲線一律從（同步後的）音訊重新算，修剪 / 延長後畫面和聲音才對得上
-  for (const c of s.clips) {
-    if (!c.audioWarp || !c.link || trackLocked(s, 'clip', c.trackId)) continue;
-    const a0 = audioByLink.get(c.link);
-    if (!a0 || (prevClips.get(c.id) === c && prevAudios.get(a0.id) === a0)) continue;
-    const a = { ...a0, ...aPatch.get(a0.id) };
-    const want: Partial<Clip> = { ...cPatch.get(c.id), in: a.in };
-    const keys = linkedVideoKeys({ ...a, duration: want.duration ?? c.duration }, a.in);
-    const old = c.remap.keys ?? [];
-    const same = near(c.in, a.in) && old.length === keys.length && keys.every((k, i) => near(k.t, old[i].t) && near(k.v, old[i].v));
-    if (!same) cPatch.set(c.id, { ...want, remap: { moduleId: CURVE_ID, params: {}, keys } });
-  }
   if (!aPatch.size && !cPatch.size) return;
   syncing = true;
   useStore.setState({
@@ -2112,8 +2067,3 @@ useStore.subscribe((s, p) => {
   });
   syncing = false;
 });
-
-/** 這個影片片段的聲音是不是由連結的音訊片段負責（是的話影片本身不出聲） */
-export function hasLinkedAudio(s: { audios: AudioClip[] }, c: Clip) {
-  return !!c.link && s.audios.some((a) => a.link === c.link);
-}
