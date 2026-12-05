@@ -8,7 +8,7 @@ type PieceProps = React.HTMLAttributes<HTMLDivElement> & {
   value: string;
   label: string;
   controls?: React.ReactNode;
-  onRemove: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onRemove?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   removeDisabled?: boolean;
   'data-piece-id'?: string;
 };
@@ -19,7 +19,7 @@ export function Piece({ kind, value, label, controls, onRemove, removeDisabled, 
     {value === '*' ? <Dices size={11} className="aeb-kind-icon" /> : kindIcon(kind)}
     <span className="aeb-piece-name" title={label}>{label}</span>
     {controls && <div className="aeb-piece-controls">{controls}</div>}
-    <button className="aeb-piece-remove" title={$t('刪除')} disabled={removeDisabled}
-      onClick={(e) => { e.stopPropagation(); onRemove(e); }}>×</button>
+    {onRemove && <button className="aeb-piece-remove" title={$t('刪除')} disabled={removeDisabled}
+      onClick={(e) => { e.stopPropagation(); onRemove(e); }}>×</button>}
   </div>;
 }

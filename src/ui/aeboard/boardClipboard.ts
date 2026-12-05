@@ -20,6 +20,10 @@ export type BoardClipboard =
   | { kind: 'piece'; piece: BlockToken }
   | { kind: 'multi'; mediaSets?: AeMediaSet[]; pools?: AeBlockPool[]; jointCards?: AeJointCard[]; loose?: LooseBlock[]; points: Record<string, Point> };
 export const boardClipboardRef: { current: BoardClipboard | null } = { current: null };
+/** 從背包複製的內容（Ctrl+V 貼在滑鼠位置；其他來源照原本的位置貼） */
+let backpackClip: BoardClipboard | null = null;
+export function copyFromBackpack(clip: BoardClipboard) { boardClipboardRef.current = backpackClip = clip; }
+export const clipboardFromBackpack = () => !!boardClipboardRef.current && boardClipboardRef.current === backpackClip;
 export type ZoneSection = 'cuts' | 'shots' | 'tr' | 'speed' | 'fx';
 export const isZoneSection = (row: string): row is ZoneSection => ['cuts', 'shots', 'tr', 'speed', 'fx'].includes(row);
 export const copyZoneSection = (zone: AeZone, row: ZoneSection) => {
@@ -59,25 +63,25 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
   selectNode: (nodeId: string | null, additive?: boolean) => void;
   board: AeBoard | null | undefined;
 }) {
-  const copySelected = (overrideSetId?: string, overrideJointId?: string) => {
+  const copySelected = (overrideSetId?: string, overrideJointId?: string, forcedNodes?: string[]) => {
     const st = useAutoEdit.getState();
     const sel = useAeBoardEdit.getState().selection;
-    const curSel = selectedNodesRef.current;
-    if (!overrideSetId && !overrideJointId && sel?.kind === 'cell' && isZoneSection(sel.row)) {
+    const curSel = forcedNodes ?? selectedNodesRef.current;
+    if (!forcedNodes && !overrideSetId && !overrideJointId && sel?.kind === 'cell' && isZoneSection(sel.row)) {
       const zone = zones.find((z) => z.id === sel.zoneId);
       if (zone) copyZoneSection(zone, sel.row);
       return;
     }
-    if (!overrideSetId && !overrideJointId && selectedPiece) {
+    if (!forcedNodes && !overrideSetId && !overrideJointId && selectedPiece) {
       copyPiece(selectedPiece);
       return;
     }
     const setIds = overrideSetId ? [overrideSetId] : overrideJointId ? [] : curSel.filter((k) => k.startsWith('footage:')).map((k) => k.slice(8));
     const jointIds = overrideJointId ? [overrideJointId] : overrideSetId ? [] : curSel.filter((k) => k.startsWith('joint:')).map((k) => k.slice(6));
     const poolIds = overrideSetId || overrideJointId ? [] : curSel.filter((k) => k.startsWith('pool:')).map((k) => k.slice(5));
-    if (!overrideSetId && !overrideJointId && !jointIds.length && sel?.kind === 'joint' && curSel.length === 0) jointIds.push(sel.zoneId);
+    if (!forcedNodes && !overrideSetId && !overrideJointId && !jointIds.length && sel?.kind === 'joint' && curSel.length === 0) jointIds.push(sel.zoneId);
     const looseIds = overrideSetId || overrideJointId ? [] : curSel.filter((k) => k.startsWith('loose:')).map((k) => k.slice(6));
-    if (!looseIds.length && selectedLoose && !overrideSetId && !overrideJointId) looseIds.push(selectedLoose);
+    if (!forcedNodes && !looseIds.length && selectedLoose && !overrideSetId && !overrideJointId) looseIds.push(selectedLoose);
     const sets: AeMediaSet[] = setIds.map((id) => id === 'default'
       ? { id: 'default', name: st.defaultMediaSetName || $t('素材'), pick: st.pick, segs: structuredClone(st.segs), order: st.order, analyze: st.analyze, lead: st.lead ? structuredClone(st.lead) : null }
       : structuredClone(st.mediaSets?.find((s) => s.id === id))).filter((x): x is AeMediaSet => !!x);
@@ -98,7 +102,7 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
     if (copiedPools.length) { boardClipboardRef.current = { kind: 'pools', items: copiedPools }; return; }
     if (copiedJoints.length) { boardClipboardRef.current = { kind: 'jointCards', items: copiedJoints }; return; }
     if (copiedLoose.length) { boardClipboardRef.current = { kind: 'loose', items: copiedLoose }; return; }
-    const zoneId = !overrideSetId && !overrideJointId ? (curSel.find((k) => k.startsWith('zone:'))?.slice(5) ?? (sel?.kind === 'column' ? sel.zoneId : undefined)) : undefined;
+    const zoneId = !overrideSetId && !overrideJointId ? (curSel.find((k) => k.startsWith('zone:'))?.slice(5) ?? (!forcedNodes && sel?.kind === 'column' ? sel.zoneId : undefined)) : undefined;
     if (zoneId) {
       const z = zones.find((x) => x.id === zoneId);
       if (z) {
@@ -107,8 +111,8 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
       }
     }
   };
-  const pasteBoard = (atX?: number, atY?: number) => {
-    const clip = boardClipboardRef.current;
+  const pasteBoard = (atX?: number, atY?: number, payload?: BoardClipboard) => {
+    const clip = payload ?? boardClipboardRef.current;
     if (!clip) return;
     const st = useAutoEdit.getState();
     const sel = useAeBoardEdit.getState().selection;
@@ -158,7 +162,9 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
     ];
     const minX = Math.min(...sourcePoints.map((p) => p.left));
     const minY = Math.min(...sourcePoints.map((p) => p.top));
-    const target = (x: number, y: number) => ({ x: x + (atX === undefined ? 36 : atX - minX), y: y + (atY === undefined ? 36 : atY - minY) });
+    const anchorX = sourcePoints.length > 1 ? (minX + Math.max(...sourcePoints.map((p) => p.left))) / 2 : minX;
+    const anchorY = sourcePoints.length > 1 ? (minY + Math.max(...sourcePoints.map((p) => p.top))) / 2 : minY;
+    const target = (x: number, y: number) => ({ x: x + (atX === undefined ? 36 : atX - anchorX), y: y + (atY === undefined ? 36 : atY - anchorY) });
     const nextSel: string[] = [];
     const nextPos = { ...positions };
     let posChanged = false;
@@ -226,7 +232,8 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
         nextSel.push(`loose:${id}`);
         const src = pointFor(`loose:${b.id}`, { left: b.x || 120, top: b.y || 120 });
         const point = target(src.left, src.top);
-        return { ...b, id, x: point.x, y: point.y };
+        const { detachedId: _detachedId, fromZone: _fromZone, fromPool: _fromPool, fromJoint: _fromJoint, ...copy } = b;
+        return { ...copy, id, x: point.x, y: point.y };
       });
       setLoose((list) => [...list, ...added]);
     }
@@ -281,9 +288,12 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
       setSelectedPiece(null);
       return true;
     }
-    const curSel = selectedNodesRef.current;
+    return deleteNodes(selectedNodesRef.current, selectedLoose);
+  };
+  /** 刪掉畫布上的卡片 / 散落方塊（node id：zone: / joint: / pool: / footage: / loose:），一步復原 */
+  const deleteNodes = (curSel: string[], extraLoose?: string | null) => {
     const looseIds = new Set(curSel.filter((k) => k.startsWith('loose:')).map((k) => k.slice(6)));
-    if (selectedLoose) looseIds.add(selectedLoose);
+    if (extraLoose) looseIds.add(extraLoose);
     const setIds = curSel.filter((k) => k.startsWith('footage:') && k !== 'footage:default').map((k) => k.slice(8));
     const poolIds = curSel.filter((k) => k.startsWith('pool:')).map((k) => k.slice(5));
     const jointIds = curSel.filter((k) => k.startsWith('joint:')).map((k) => k.slice(6));
@@ -309,5 +319,5 @@ export function createBoardClipboardActions({ zones, selectedNodesRef, selectedP
     }
     return false;
   };
-  return { copySelected, pasteBoard, duplicateSelected, deleteSelectedBoard };
+  return { copySelected, pasteBoard, duplicateSelected, deleteSelectedBoard, deleteNodes };
 }

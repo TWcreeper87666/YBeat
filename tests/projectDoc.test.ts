@@ -29,9 +29,9 @@ assert.equal(sameDoc(original, { ...original, format: { ...original.format } }),
 
 const ae = aeDocOf(useAutoEdit.getState());
 assert.deepEqual(Object.keys(ae).sort(), [...AE_DOC_KEYS].sort());
+assert.equal(Object.hasOwn(ae, 'mediaSets'), false);
 for (const key of AE_DOC_KEYS) {
-  const value = key === 'pick' ? (ae.pick === 'all' ? 'list' : 'all') :
-    key === 'lastTake' ? { id: 'test', sig: 'test' } :
+  const value = key === 'lastTake' ? { id: 'test', sig: 'test' } :
     key === 'lead' || key === 'song' ? {} : [];
   assert.equal(sameAeDoc(ae, { ...ae, [key]: value }), false, `sameAeDoc: ${key}`);
 }

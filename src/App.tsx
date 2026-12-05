@@ -11,7 +11,6 @@ import { AnimPanel } from './ui/AnimPanel';
 import { isTextField, modalOpen } from './ui/focus';
 import { MaskPanel } from './ui/MaskPanel';
 import { navEdge, navItem, navRow } from './ui/trackNav';
-import { LIST, type ItemType, type AnyItem } from './engine/itemTypes';
 import { copyTransition, cutTransitions, navTransition, navTransitionEdge, navTransitionRow, pasteTransition, removeTransitions, selectAllTransitions, trSelRange } from './ui/trSelect';
 import { CodePanel } from './ui/CodePanel';
 import { AiPanel } from './ui/AiPanel';
@@ -25,8 +24,9 @@ import { ConfirmHost, DragGhost, MenuBar, MenuHost, Toasts } from './ui/Menu';
 import { TabRecHost } from './ui/TabRecord';
 import { fps } from './engine/rulerTicks';
 import { copyHits, copyKeys, cutHits, deleteSelectedHit, deleteSelectedKey, duplicateHits, hitEdge, hitsFocused, keysFocused, navHit, navHitEdge, nudgeHits, nudgeKeys, pasteHits, pasteKeys, selectAllHits, selectAllKeys, splitHit, trimHit } from './ui/EffectControls';
-import { boardKey } from './ui/aeboard/focus';
-import { scopeKey } from './ui/keyScope';
+import { aeBoardFocused, boardKey } from './ui/aeboard/focus';
+import { keyScope, scopeKey } from './ui/keyScope';
+import { selectedItemRange } from './ui/timelineSelection';
 import { ShapeDrawerHost } from './ui/ShapeDrawer';
 import { HELP_GPU, SHORTCUTS, TUTORIAL } from './ui/helpText';
 import { useLayout, toast, setBusy, stopPreviewFx, confirmDialog, confirmCheckDialog, promptDialog, openMenu, closeMenu, useConfirm, useMenu, type MenuItem } from './ui/uiStore';
@@ -745,19 +745,9 @@ function editPoints() {
 
 /** 選取項目的時間範圍（Home / End 跳到它的頭尾） */
 function selRange(): { a: number; b: number } | null {
-  const s = useStore.getState();
   // 選取的是轉場：轉場的頭尾
   if (useSession.getState().selection?.type === 'transition') return trSelRange();
-  const items = useSession.getState().selected
-    .map((k) => {
-      const i = k.indexOf(':');
-      const type = k.slice(0, i) as ItemType;
-      const list = LIST[type] ? s[LIST[type]] as AnyItem[] : [];
-      return list.find((x) => x.id === k.slice(i + 1));
-    })
-    .filter((x): x is NonNullable<typeof x> => !!x);
-  if (!items.length) return null;
-  return { a: Math.min(...items.map((x) => x.start)), b: Math.max(...items.map((x) => x.start + x.duration)) };
+  return selectedItemRange();
 }
 
 /** 時間軸捲到看得到播放頭（時間沒變也要捲，例如已經在 0 秒時按 Home） */
@@ -917,6 +907,14 @@ function onKey(e: KeyboardEvent) {
     case 'ArrowUp': { e.preventDefault(); const p = editPoints().filter((t) => t < useSession.getState().time - 1e-3); if (p.length) useSession.getState().setTime(p[p.length - 1]); break; }
     case 'ArrowDown': { e.preventDefault(); const p = editPoints().find((t) => t > useSession.getState().time + 1e-3); if (p !== undefined) useSession.getState().setTime(p); break; }
     case 'Escape': stopPreviewFx(); closeSource(); useSession.getState().setLoop(null); s.select(null); break;
+    case '/': {
+      if (e.altKey || e.shiftKey || keyScope() || aeBoardFocused()) break;
+      const session = useSession.getState();
+      if (session.loop) { e.preventDefault(); session.setLoop(null); break; }
+      const range = selectedItemRange();
+      if (range) { e.preventDefault(); session.setLoop(range); }
+      break;
+    }
     case 'F1': e.preventDefault(); openDialog('shortcuts'); break;
     case 'Enter': if (useSession.getState().selection?.type === 'clip' || useSession.getState().selection?.type === 'effect' || useSession.getState().selection?.type === 'transition' || useSession.getState().selection?.type === 'anim') { e.preventDefault(); openEditorWindow(); } break;
     case '=': case '+': useSession.getState().setPps(useSession.getState().pps * 1.25); break;

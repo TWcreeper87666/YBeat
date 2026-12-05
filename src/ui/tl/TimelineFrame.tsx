@@ -95,7 +95,8 @@ export function TimelineFrame(p: TimelineFrameProps) {
           <div className={`tlf-label ${row.labelClassName ?? ''}`}>
             {row.label}
             {i === 0 && <LabelSplit className="tlf-split-inline" width={p.labelWidth} min={p.labelMin ?? 120} max={p.labelMax ?? 400}
-              onChange={p.onLabelWidthChange} left={() => scrollRef.current!.getBoundingClientRect().left} />}
+              onChange={(px) => scrollRef.current?.closest<HTMLElement>('.tlf')?.style.setProperty('--tlf-label-width', `${px}px`)}
+              onCommit={p.onLabelWidthChange} left={() => scrollRef.current!.getBoundingClientRect().left} />}
             {row.resizable && p.onRowHeightChange && <i className="tlf-row-resize" title={$t('拖曳調整軌道高度（雙擊恢復預設）')} onPointerDown={(e) => resize(e, row)}
               onDoubleClick={() => p.onRowHeightChange!(row.id, undefined)} />}
           </div>
@@ -214,26 +215,31 @@ export function TimelineFlowFrame(p: TimelineFlowFrameProps) {
   }, [p.rootRef]);
   return <div ref={p.rootRef} className={`tlf-flow ${p.className ?? ''}`}
     style={{ '--tlf-label-width': `${Math.max(p.labelMin, p.labelWidth)}px` } as React.CSSProperties}>
+    <div className="tlf-flow-splitrow">
+      <LabelSplit className="tlf-flow-split" width={p.labelWidth} min={p.labelMin} max={p.labelMax}
+        onChange={(px) => p.rootRef.current?.style.setProperty('--tlf-label-width', `${px}px`)} onCommit={p.onLabelWidthChange}
+        left={() => p.rootRef.current!.getBoundingClientRect().left} />
+    </div>
     {p.children}
     {p.playhead !== undefined && <div className="ec-playhead tlf-flow-playhead" style={{ left: `calc(var(--tlf-label-width) + (100% - var(--tlf-label-width)) * ${(p.playhead - p.view[0]) / (p.view[1] - p.view[0] || 1)})` }} />}
     {p.marquee && <div className="marquee" style={{ position: 'fixed', left: Math.min(p.marquee.x0, p.marquee.x1), top: Math.min(p.marquee.y0, p.marquee.y1), width: Math.abs(p.marquee.x1 - p.marquee.x0), height: Math.abs(p.marquee.y1 - p.marquee.y0) }} />}
     <div className="tlf-flow-viewrow"><ViewScrollbar a={p.view[0]} b={p.view[1]} dur={p.total} onChange={p.onViewChange} /></div>
-    <LabelSplit className="tlf-flow-split" width={p.labelWidth} min={p.labelMin} max={p.labelMax}
-      onChange={p.onLabelWidthChange} left={() => p.rootRef.current!.getBoundingClientRect().left} />
   </div>;
 }
 
 /** 列名欄右緣的拖曳把手（三種時間軸共用）：left = 列名欄左緣的螢幕座標 */
-export function LabelSplit({ width, min, max, onChange, left, className = '', style }: {
-  width: number; min: number; max: number; onChange: (px: number) => void; left: () => number;
+/** onCommit：放開時才存（拖曳中 onChange 只改畫面，不用每一格都重畫 React / 寫 localStorage） */
+export function LabelSplit({ width, min, max, onChange, onCommit, left, right, className = '', style }: {
+  width: number; min: number; max: number; onChange: (px: number) => void; onCommit?: (px: number) => void; left?: () => number; right?: () => number;
   className?: string; style?: React.CSSProperties;
 }) {
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
-    const x0 = left();
-    const move = (ev: PointerEvent) => onChange(Math.round(Math.max(min, Math.min(max, ev.clientX - x0))));
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    const edge = right ? right() : left!();
+    let last = width;
+    const move = (ev: PointerEvent) => { last = Math.round(Math.max(min, Math.min(max, right ? edge - ev.clientX : ev.clientX - edge))); onChange(last); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); if (last !== width) onCommit?.(last); };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
   return <div className={`tlf-split ${className}`} style={style} data-width={width} title={$t('拖曳調整左右寬度')} onPointerDown={down} />;

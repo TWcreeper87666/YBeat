@@ -1,16 +1,12 @@
-import { $t } from '../../i18n';
-import { displayName } from '../../i18n';
+import { libraryBlock } from './libraryBlock';
 import { useStore, uid } from '../../store';
 import { useAutoEdit, type AeBoard, type AeJointCard, type AeZone } from '../../engine/autoEditSettings';
 import { aeSong, editZones } from '../../engine/autoEditApply';
 import { blockLocked, filledZone, zoneTemplate } from '../../engine/aeBlocks';
 import { editZoneCells } from '../../engine/aeBoardEdit';
-import { SPEED_NAMES, type SpeedVariant } from '../../engine/speedRamp';
-import { animDisplayName, isAutoAnim } from '../PopPicker';
-import { beatVariantOf } from '../../engine/beatRemap';
 import type { DragPayload } from '../uiStore';
 
-import type { BlockKind, BlockToken, LooseBlock } from './canvasShared';
+import { pieceLabel, type BlockKind, type BlockToken, type LooseBlock } from './canvasShared';
 import { insertIntoJoint, insertIntoPool, insertIntoZone, removeFromSource, sourceLocked } from './pieceOps';
 
 export function createPieceOperations({ zones, board, getJointCards, updatePoolWeights, setLoose, setSelectedLoose,
@@ -87,8 +83,7 @@ export function createPieceOperations({ zones, board, getJointCards, updatePoolW
           ? Object.entries(curTarget.pop).find(([, v]) => (v ?? 0) > 0)?.[0]
           : Object.entries(curTarget.speed).find(([, v]) => (v ?? 0) > 0)?.[0];
         if (oldId && oldId !== item.value) {
-          const oldLabel = row === 'pop' ? animDisplayName(oldId)
-            : SPEED_NAMES[oldId as SpeedVariant] ? $t(SPEED_NAMES[oldId as SpeedVariant]) : displayName(useStore.getState().modules.find((m) => m.id === oldId)?.name ?? oldId);
+          const oldLabel = pieceLabel(row, oldId);
           const box = jointBox(curTarget);
           addBlock(row, oldId, oldLabel, box.left + box.width + 16, box.top + (row === 'pop' ? 46 : 112));
         }
@@ -169,24 +164,11 @@ export function createPieceOperations({ zones, board, getJointCards, updatePoolW
     setSelectedLoose(null);
   };
   poolDropRef.current = (event: Event) => {
-    const { payload, poolId, index, label } = (event as CustomEvent<{
-      payload: DragPayload; poolId: string; index?: number; label?: string;
-    }>).detail;
+    const { payload, poolId, index } = (event as CustomEvent<{ payload: DragPayload; poolId: string; index?: number }>).detail;
     const pool = (useAutoEdit.getState().pools ?? []).find((p) => p.id === poolId);
-    if (!pool) return;
-    let value: string;
-    let name: string;
-    if (payload.kind === 'anim' && pool.kind === 'pop' && isAutoAnim(payload.id)) {
-      value = payload.id; name = label ?? animDisplayName(value);
-    } else if (payload.kind === 'module' && (pool.kind === 'tr' && payload.moduleKind === 'transition' ||
-      pool.kind === 'speed' && payload.moduleKind === 'remap' && payload.id !== 'remap-none' && payload.id !== 'remap-beat')) {
-      value = pool.kind === 'speed' ? beatVariantOf(payload.id) ?? payload.id : payload.id;
-      const module = useStore.getState().modules.find((item) => item.id === payload.id);
-      name = pool.kind === 'speed' && SPEED_NAMES[value as SpeedVariant] ? $t(SPEED_NAMES[value as SpeedVariant])
-        : label ?? displayName(module?.name ?? value);
-    } else return;
-    if (value in pool.w) return;
-    insertBlock({ kind: pool.kind, value, label: name }, poolId, index, false, pool.kind, true);
+    const block = libraryBlock(payload);
+    if (!pool || !block || block.kind !== pool.kind || block.value in pool.w) return;
+    insertBlock(block, poolId, index, false, pool.kind, true);
   };
 
   const detachBlock = (item: BlockToken, x: number, y: number) => {
@@ -235,5 +217,27 @@ export function createPieceOperations({ zones, board, getJointCards, updatePoolW
     setSelectedLoose(id);
   };
 
-  return { insertBlock, detachBlock };
+  const removeBlock = (item: BlockToken): boolean => {
+    if (sourceLocked(item, zones, getJointCards(), board?.locks)) return false;
+    if (item.detachedId) {
+      setLoose((list) => list.filter((b) => b.id !== item.detachedId));
+      setSelectedLoose(null);
+    } else if (item.fromZone && item.kind !== 'pop') {
+      void editZoneCells(() => editZones((list) => removeZones(item, list)), item.kind);
+    } else if (item.fromJoint) {
+      const cards = getJointCards();
+      const card = cards.find((c) => c.id === item.fromJoint);
+      const song = aeSong(useStore.getState(), useAutoEdit.getState());
+      if (!card || !song) return false;
+      const remove = () => useAutoEdit.getState().set({ song: { ...song, jointCards: removeJoints(item, getJointCards()) } });
+      if (card.zoneId) void editZoneCells(remove, 'joints');
+      else remove();
+    } else if (item.fromPool) {
+      const st = useAutoEdit.getState();
+      st.set({ pools: removePools(item, st.pools ?? []) });
+    } else return false;
+    return true;
+  };
+
+  return { insertBlock, detachBlock, removeBlock };
 }

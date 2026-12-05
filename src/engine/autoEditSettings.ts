@@ -50,13 +50,13 @@ export interface AutoEditSettings {
   segs: AeSeg[];
   /** 額外的素材集合（預設集合仍存在 pick / segs） */
   mediaSets?: AeMediaSet[];
-  /** 全域預設素材集合 id（未指定 = 'default'） */
+  /** 目前版本的預設素材集合 id（未指定 = 'default'） */
   defaultMediaSetId?: string;
   /** 預設素材集合名稱 */
   defaultMediaSetName?: string;
   /** 轉場 / 變速 / 動畫 集合（隨機池與可選池） */
   pools?: AeBlockPool[];
-  /** 全域預設集合 id（依種類） */
+  /** 目前版本的預設集合 id（依種類） */
   defaultPools?: Partial<Record<AePoolKind, string>>;
   canvas?: AeCanvasLayout;
   /** 使用者指定的主角（null = 自動找）；跟專案一起存 */
@@ -113,7 +113,14 @@ export type AeTake = Timeline & {
   song?: AeSong;
   /** 這一版自己的風格設定 */
   style?: TakeStyle;
+  sets?: TakeSets;
 };
+
+export const TAKE_SETS = ['pick', 'segs', 'mediaSets', 'defaultMediaSetId', 'defaultMediaSetName', 'pools', 'defaultPools'] as const satisfies readonly (keyof AutoEditSettings)[];
+export type TakeSets = Pick<AutoEditSettings, typeof TAKE_SETS[number]>;
+export const setsOf = (s: AutoEditSettings): TakeSets => structuredClone(Object.fromEntries(TAKE_SETS.map((k) => [k, s[k]]))) as TakeSets;
+export const emptyTakeSets = (): TakeSets => ({ pick: 'all', segs: [], mediaSets: undefined, defaultMediaSetId: undefined, defaultMediaSetName: undefined, pools: undefined, defaultPools: undefined });
+export const setsForNewTake = (s: AutoEditSettings): TakeSets => s.lastTake && s.takes.some((t) => t.id === s.lastTake?.id) ? setsOf(s) : emptyTakeSets();
 
 /** 每一版各自記住的設定（風格、特效層、跳出 / 變速、能量曲線） */
 export const TAKE_STYLE = [
@@ -502,6 +509,8 @@ registerAutoEditRelink((oldId, newId) => {
     mediaSets: ae.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g) })),
     song: relinkSong(ae.song, oldId, newId) ?? null,
     takes: ae.takes.map((t) => ({ ...t,
+      sets: t.sets && { ...t.sets, segs: t.sets.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g),
+        mediaSets: t.sets.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.map((g) => g.mediaId === oldId ? { ...g, mediaId: newId } : g) })) },
       clips: t.clips.map((c) => ITEM_TYPES.clip.relinkMedia(c, oldId, newId)),
       audios: t.audios.map((a) => ITEM_TYPES.audio.relinkMedia(a, oldId, newId)),
       anims: t.anims.map((a) => ITEM_TYPES.anim.relinkMedia(a, oldId, newId)),
@@ -530,9 +539,9 @@ trackHistory(
 useAutoEdit.subscribe((s, p) => {
   const id = s.lastTake?.id;
   if (!id || s.lastTake !== p.lastTake) return;
-  if (s.song === p.song && TAKE_STYLE.every((k) => s[k] === p[k])) return;
+  if (s.song === p.song && TAKE_STYLE.every((k) => s[k] === p[k]) && TAKE_SETS.every((k) => s[k] === p[k])) return;
   if (!s.takes.some((t) => t.id === id)) return;
-  useAutoEdit.setState({ takes: s.takes.map((t) => t.id === id ? { ...t, song: s.song ?? undefined, style: styleOf(s) } : t) });
+  useAutoEdit.setState({ takes: s.takes.map((t) => t.id === id ? { ...t, song: s.song ?? undefined, style: styleOf(s), sets: setsOf(s) } : t) });
 });
 
 /** 切到某一版編輯：載回那一版的歌 / 編排 / 風格 */
@@ -543,7 +552,7 @@ export function openTake(id: string) {
   // 還沒記過的版本（這個功能之前產生的）：歌照目前的，編排清掉重算，不要拿別版的切點來顯示
   const cur = useAutoEdit.getState().song;
   const song = take.song ?? (cur ? { ...cur, board: undefined, plan: undefined } : null);
-  useAutoEdit.setState({ lastTake: { id, sig: '' }, song, ...(take.style ? structuredClone(take.style) : {}) });
+  useAutoEdit.setState({ lastTake: { id, sig: '' }, song, ...emptyTakeSets(), ...structuredClone(take.sets ?? {}), ...(take.style ? structuredClone(take.style) : {}) });
 }
 
 /** 上一版還能不能被「再一版」換掉、目前的分段（autoEditApply 設定；給 AI 工具看，避免 import 循環） */

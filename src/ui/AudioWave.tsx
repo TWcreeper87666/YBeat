@@ -3,11 +3,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { listenPointerDrag } from './pointerDrag';
 import { $t } from '../i18n';
 import { isTextField } from './focus';
-import { audioBufferPeak, fadeGain, followsPictureTiming, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
-import { audioLocalTime, audioSourceEnd } from '../engine/audioFx';
+import { audioBufferPeak, audioWaveformGain, followsPictureTiming, getAudioBuffer, holdAudioProcessing, pitchAnalysis, setScrubbing, usePitchAnalysis, waveformLevels, type PitchAnalysis } from '../engine/audio';
+import { audioLocalTime, audioSourceEnd, audioSourceTime, audioWaveformSourceTimes } from '../engine/audioFx';
+import { audioFxSourceTime } from '../engine/audioEffects';
+import { mediaBeats } from '../engine/beats';
 import { hasNoteEdit, resetAudioNotes, withoutNoteEdit, type NoteEdit } from '../engine/audioPitch';
 import { beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
-import { evalKeys } from '../engine/keyframes';
 import { hzToMidi, midiName, type Note } from '../engine/pitchNotes';
 import { audioInputOf, clipAudioInput, uid, useStore, type AudioClip } from '../store';
 import { dragPan } from './middlePan';
@@ -88,7 +89,13 @@ export function AudioWave({ id }: { id: string }) {
   const waveRef = useRef(WAVE);
   waveRef.current = WAVE;
   /** 水平：片段內秒數；垂直：MIDI 音高（下 → 上） */
-  const [view, setView] = useState<[number, number]>([0, dur]);
+  const [baseView, setView] = useState<[number, number]>([0, dur]);
+  // 拉左邊緣會移動片段開頭：拖曳中畫面範圍直接從片段的 start 算，跟片段時間在同一次 render 更新，不會先後各畫一次而抽動
+  const stretchView = useRef<{ view: [number, number]; start: number } | null>(null);
+  const view: [number, number] = stretchView.current && a
+    ? [stretchView.current.view[0] + stretchView.current.start - a.start,
+      stretchView.current.view[1] + stretchView.current.start - a.start]
+    : baseView;
   const [pv, setPv] = useState<[number, number]>([48, 72]);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -396,38 +403,27 @@ export function AudioWave({ id }: { id: string }) {
       const peak = audioBufferPeak(buf);
       const chans = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
       // 每一格（px）的增益：音量 × 淡入淡出；兩個聲道時再乘上左 / 右聲道的音量
-      const val = (ch: 'volume' | 'volL' | 'volR', base: number, local: number) => Math.max(0, a.keys?.[ch]?.length ? evalKeys(a.keys[ch]!, local) : base);
       const gains = new Float32Array(pw), gl = new Float32Array(pw), gr = new Float32Array(pw);
       for (let x = 0; x < pw; x++) {
         const local = v0 + ((x + 0.5) / pw) * span;
-        gains[x] = val('volume', a.volume, local) * fadeGain(a, local);
-        gl[x] = val('volL', a.volL ?? 1, local);
-        gr[x] = val('volR', a.volR ?? 1, local);
+        const gain = audioWaveformGain(a, local);
+        gains[x] = gain.volume;
+        gl[x] = gain.left;
+        gr[x] = gain.right;
       }
       ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
       const stretched = a.regions?.some((r) => r.stretch && r.stretch !== 1);
-      const sourceTimes = stretched ? (() => {
-        // Invert the piecewise linear timing map once, then walk it in pixel order.
-        const sources = [a.in, sourceEnd, ...(a.regions ?? []).flatMap((region) => [region.a, region.b])]
-          .filter((t) => t >= a.in && t <= sourceEnd).sort((x, y) => x - y)
-          .filter((t, i, list) => i === 0 || t > list[i - 1]);
-        const locals = sources.map((t) => audioLocalTime(a, t));
-        const times = new Float64Array(pw + 1);
-        if (sources.length < 2) { times.fill(a.in); return times; }
-        let segment = 0;
-        for (let x = 0; x <= pw; x++) {
-          const local = v0 + (x / pw) * span;
-          while (segment < locals.length - 2 && local > locals[segment + 1]) segment++;
-          const length = locals[segment + 1] - locals[segment];
-          times[x] = local <= 0 ? a.in : local >= dur ? sourceEnd
-            : length > 0 ? sources[segment] + (local - locals[segment]) * (sources[segment + 1] - sources[segment]) / length : sources[segment];
-        }
-        return times;
-      })() : null;
+      const timed = a.fx?.some((f) => f.enabled !== false && (f.type === 'tapeStop' || f.type === 'stutter'));
+      const sourceTimes = stretched || timed ? audioWaveformSourceTimes(a, v0, span, pw) : null;
+      if (sourceTimes && timed) for (let x = 0; x <= pw; x++) {
+        const local = v0 + x / pw * span;
+        const mapped = audioFxSourceTime(local, a.fx, a.duration, a.start, mediaBeats(media)?.bpm);
+        sourceTimes[x] = stretched ? audioSourceTime(a, mapped) : a.in + mapped * rate;
+      }
       lanes.forEach((lane, li) => {
         const laneChannels = lane.src.map((k) => chans[Math.min(k, chans.length - 1)]);
         const levels = sourceTimes
-          ? Array.from({ length: pw }, (_, x) => waveformLevels(laneChannels, buf.sampleRate, sourceTimes[x], sourceTimes[x + 1] - sourceTimes[x], 1, peak)[0])
+          ? Array.from({ length: pw }, (_, x) => waveformLevels(laneChannels, buf.sampleRate, sourceTimes[x], Math.max(1 / buf.sampleRate, sourceTimes[x + 1] - sourceTimes[x]), 1, peak)[0])
           : waveformLevels(laneChannels, buf.sampleRate, a.in + v0 * rate, span * rate, pw, peak);
         const mid = wy + 3 + LANE * li + LANE / 2, amp = LANE / 2 - 2;
         if (li) { ctx.fillStyle = line; ctx.globalAlpha = 0.6; ctx.fillRect(AXIS, wy + 3 + LANE * li, w - AXIS, 1); ctx.globalAlpha = 1; }
@@ -497,6 +493,7 @@ export function AudioWave({ id }: { id: string }) {
         const startX = e.clientX;
         let stretched = false;
         stretchAnalysisRange.current = [a.in, sourceEnd];
+        if (edge === 'left') stretchView.current = { view: v, start: a.start };
         setSelected(new Set([index]));
         holdAudioProcessing(true);
         return listen(el, e.pointerId, (ev) => {
@@ -507,11 +504,19 @@ export function AudioWave({ id }: { id: string }) {
           const updated = audioInputOf(useStore.getState(), id);
           const applied = updated?.regions?.find((item) => Math.abs(item.a - first) < 1e-4 && Math.abs(item.b - last) < 1e-4)?.stretch ?? 1;
           setLabel({ x: ev.clientX - r.left, y: ev.clientY - r.top, text: Math.abs(applied - next) < 0.005 ? `${applied.toFixed(2)}×` : $t('無法拉長') });
-          if (edge === 'left' && updated) {
-            const shift = a.start - updated.start;
+          if (edge === 'right' && v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, updated?.duration ?? dur]);
+        }, () => {
+          if (stretchView.current) {
+            const updated = audioInputOf(useStore.getState(), id);
+            const shift = updated ? a.start - updated.start : 0;
+            stretchView.current = null;
             setView([v[0] + shift, v[1] + shift]);
-          } else if (v[0] === 0 && Math.abs(v[1] - dur) < 1e-4) setView([0, updated?.duration ?? dur]);
-        }, () => { stretchAnalysisRange.current = null; if (stretched) endHistoryTransaction(true); setLabel(null); holdAudioProcessing(false); });
+          }
+          stretchAnalysisRange.current = null;
+          if (stretched) endHistoryTransaction(true);
+          setLabel(null);
+          holdAudioProcessing(false);
+        });
       }
       if (notes[index].voiced === false) {
         setSelected(new Set([index]));

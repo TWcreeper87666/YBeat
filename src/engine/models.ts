@@ -21,6 +21,7 @@ export const MODELS: ModelDef[] = [
   { id: 'u2netp', name: 'U²-Netp', feature: '去背', files: [file('u2netp.onnx', 4574861, '309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8')], license: 'Apache-2.0', caches: ['ybeat-matte'], silent: true },
   { id: 'beat-this', name: 'Beat This!', feature: '拍點偵測', files: [file('beat_this_small0.onnx', 9318934, 'fc63c64dbc82daf7bbe83e0266e5529437d51d0a15405ee790f700d178fdc559'), file('beat_this_mel.bin', 262656, '1b6269cd550322087fd6e026a0aef26768966388f35aa1acd553a4d0e761ec39')], license: 'MIT', caches: ['ybeat-beats'] },
   { id: 'silero-vad', name: 'Silero VAD', feature: '人聲偵測', files: [hf('onnx-community/silero-vad', 'e71cae966052b992a7eca6b17738916ce0eca4ec', 'onnx/model.onnx', 2243022, 'a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808')], license: 'MIT' },
+  { id: 'transnetv2', name: 'TransNetV2', feature: '切鏡點偵測', files: [hf('elya5/transnetv2', 'e1cfcb717af91e41ffb84b5fd851505682c576ee', 'transnetv2.onnx', 31250929, 'c4d54a682bace32f25136ef83ca2c9d403e8f8193775efeb995172a0d95a8e0c')], license: 'MIT' },
   { id: 'whisper-tiny', name: 'Whisper tiny', feature: '自動字幕', files: [
     hf('onnx-community/whisper-tiny', 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7', 'onnx/encoder_model_quantized.onnx', 10124990, '2af4a414ca47aa30f61246017e5fe82b0a8d229281d1255ba666a2a7f6b84d19'),
     hf('onnx-community/whisper-tiny', 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7', 'onnx/decoder_model_merged_quantized.onnx', 30719241, '25e807a962b6349356d0ea5d0dfe530b7e5bf0e2a484aeca0359d03143faddd3'),

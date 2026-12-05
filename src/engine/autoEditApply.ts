@@ -14,7 +14,7 @@ import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './musicAnalysis';
 import { DEFAULT_OPTIONS, planEdit, popSlots, type AnimPresetMeta, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
 import { loadAnalysis, saveAnalysis } from './analysisStore';
-import { aeFootage, aeSong, allAeFootage, footage, jointCutout, lastTake, mediaSetFootage, resolveMediaSet, resolvePool, poolWeights, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
+import { aeFootage, aeSong, allAeFootage, footage, jointCutout, lastTake, mediaSetFootage, resolveMediaSet, resolvePool, poolWeights, trWeight, songClip, songKey, songMedia, useAutoEdit, setsForNewTake, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
 import { defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { $t, displayName } from '../i18n';
 import { create } from 'zustand';
@@ -1219,7 +1219,7 @@ export function placePlan(prep: Prep, plan: EditPlan, replaceLast = false, force
       audios: kept.audios.length ? kept.audios : [audio], anims: [...tag(anims), ...kept.anims],
     }, 0);
     // 再一版：這一版記住的歌 / 風格留著（之後的設定變更會再更新）
-    putTake(prior ? { ...next, song: prior.song, style: prior.style } : next);
+    putTake(prior ? { ...next, song: prior.song, style: prior.style, sets: prior.sets } : { ...next, sets: setsForNewTake(useAutoEdit.getState()) });
     if (!replace) {
       const at = snapFrame(projectDuration(useStore.getState()));
       const block = makeClip({ mediaId: '', nest: take, name, start: at, duration: next.duration, trackId: useStore.getState().tracks.video[0]?.id ?? '', in: 0 });

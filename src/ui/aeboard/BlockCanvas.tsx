@@ -3,10 +3,12 @@ import { $t } from '../../i18n';
 import { useShallow } from 'zustand/react/shallow';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { clearTrash, hoverTrash, overTrash } from './trash';
+import { setCanvasZoom } from './canvasZoom';
+import { liftDraggedCard } from '../dragActual';
 
-import { AlertTriangle, Film, GripVertical, Lock, Music, X } from 'lucide-react';
+import { AlertTriangle, Film, GripVertical, Lock, Music, Trash2, X } from 'lucide-react';
 import { onScopeKey } from '../keyScope';
-import { displayName } from '../../i18n';
 import { useStore, uid } from '../../store';
 import { captureVideoFrameImage } from '../../engine/media';
 
@@ -16,16 +18,13 @@ import { aeSong, currentZones, editZones, resetZones, songSource, useAutoEditRun
 import { blockLocked, defaultJoint, deleteZone, jointLinkStatus, moveZoneBoundary, splitZone, zoneBoundaryBeat } from '../../engine/aeBlocks';
 import { applySettings, connectBoardZones, detachBoardZone, editBoard, editZoneCells, useAeBoardEdit } from '../../engine/aeBoardEdit';
 
-import { openMenu, useLayout } from '../uiStore';
+import { openMenu, toast, useLayout } from '../uiStore';
 import { dragPan } from '../middlePan';
 
 import { EnergyRuler, MusicWave } from './CanvasMedia';
 import { MediaCutoutEditor } from '../CutoutEditor';
 
-import { animDisplayName, isAutoAnim } from '../PopPicker';
-import { SPEED_NAMES } from '../../engine/speedRamp';
-
-import { fxCombo, usePrefs } from '../../prefs';
+import { usePrefs } from '../../prefs';
 
 import { useSession } from '../../sessionStore';
 import { useTakeScope } from '../takeScope';
@@ -33,7 +32,6 @@ import { timelineTimeBeat } from './beatView';
 
 
 import { type DragPayload } from '../uiStore';
-import { beatVariantOf } from '../../engine/beatRemap';
 
 const MemoFootagePanel = React.memo(AeFootagePanel);
 
@@ -48,14 +46,20 @@ import { LooseBlock as LooseBlockView } from './LooseBlock';
 import { usePieceDrag } from './usePieceDrag';
 import { createPieceOperations } from './pieceActions';
 import { createMusicGestures, editBeatAtTime, evenSplitItems, snapToTicks } from './musicGestures';
-import { boardClipboardRef, createBoardClipboardActions } from './boardClipboard';
+import { boardClipboardRef, clipboardFromBackpack, createBoardClipboardActions } from './boardClipboard';
+import { useBackpack } from './backpack';
+import { type BackpackDrop } from './fieldDrop';
+import { libraryBlock } from './libraryBlock';
+import { BackpackPanel } from './BackpackPanel';
 import { packLayout, type PackItem } from './packLayout';
-export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek: (beat: number) => void; emptyMessage?: string | null }) {
+export function BlockCanvas({ start, seek, emptyMessage, backpackOpen }: { start: number; seek: (beat: number) => void; emptyMessage?: string | null; backpackOpen: boolean }) {
   const { view, board, plan, prep, select } = useAeBoardEdit(useShallow((s) => ({ view: s.view, board: s.board, plan: s.plan, prep: s.prep, select: s.select })));
   const shape = useAutoEdit((s) => s.shape);
   const takeId = useAutoEdit((s) => s.lastTake?.id);
+  const hasCanvas = !!takeId;
   const camera = useLayout((s) => s.aebCanvas);
   const viewport = useRef<HTMLDivElement>(null);
+  const pointerInViewport = useRef<{ x: number; y: number } | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const linksRef = useRef<SVGSVGElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
@@ -81,8 +85,11 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       viewport.current.style.backgroundPosition = `${cam.x}px ${cam.y}px`;
       viewport.current.style.backgroundSize = `${step}px ${step}px`;
     }
+    setCanvasZoom(cam.zoom);
     cameraChanged.current?.();
   };
+  // 畫面上的縮放也可能從版面設定直接套用（不經過 applyCameraDOM）
+  useLayoutEffect(() => setCanvasZoom(cameraRef.current.zoom));
   const canvas = useAutoEdit((s) => s.canvas);
   const positions = canvas?.pos ?? {};
   const sizes = canvas?.size ?? {};
@@ -183,6 +190,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     const ids = picked.length > 1 && picked.includes(draggedId) ? picked : [draggedId];
     const root = contentRef.current;
     const elements = ids.map((item) => root?.querySelector<HTMLElement>(`[data-node="${CSS.escape(item)}"]`) ?? null);
+    const sourceVisibility = elements.map((el) => el?.style.visibility ?? '');
+    let lifted: NonNullable<ReturnType<typeof liftDraggedCard>>[] = [];
     // 拖曳時用畫布座標算位移：縮放 / 平移畫布時方塊仍跟著游標
     const toCanvas = (cx: number, cy: number) => {
       const r = viewport.current!.getBoundingClientRect(), cam = cameraRef.current;
@@ -194,6 +203,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       const p = toCanvas(cx, cy);
       dx = p.x - p0.x; dy = p.y - p0.y;
       elements.forEach((el) => { if (el) el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`; });
+      lifted.forEach((copy) => { copy.setScale(cameraRef.current.zoom); copy.move(cx, cy); });
       updateLinksDOM(new Set(ids), dx, dy);
     };
     const move = (ev: PointerEvent) => {
@@ -201,23 +211,50 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       if (!moved && Math.hypot(cx - x0, cy - y0) < 4) return;
       if (!moved) {
         moved = true;
+        lifted = elements.flatMap((el) => {
+          if (!el) return [];
+          const copy = liftDraggedCard(el, x0, y0, false, cameraRef.current.zoom);
+          return copy ? [copy] : [];
+        });
+        elements.forEach((el) => { if (el) el.style.visibility = 'hidden'; });
         elements.forEach((el) => el?.classList.add('dragging-node'));
         cameraChanged.current = apply;
       }
+      const backpack = document.querySelector<HTMLElement>('.aeb-backpack');
+      const br = backpack?.getBoundingClientRect();
+      backpack?.classList.toggle('drop-target', !!br && cx >= br.left && cx <= br.right && cy >= br.top && cy <= br.bottom);
+      hoverTrash(cx, cy);
       apply();
     };
-    const end = () => {
+    const end = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
       if (cameraChanged.current === apply) cameraChanged.current = null;
-      elements.forEach((el) => {
+      document.querySelector('.aeb-backpack')?.classList.remove('drop-target');
+      clearTrash();
+      const br = document.querySelector('.aeb-backpack')?.getBoundingClientRect();
+      const trashed = moved && ev.type === 'pointerup' && overTrash(ev.clientX, ev.clientY);
+      const saved = trashed || !!(moved && br && ev.type === 'pointerup' && ev.clientX >= br.left && ev.clientX <= br.right && ev.clientY >= br.top && ev.clientY <= br.bottom);
+      lifted.forEach((copy) => copy.restore());
+      elements.forEach((el, index) => {
         if (!el) return;
-        if (moved) {
+        el.style.visibility = sourceVisibility[index];
+        if (moved && !saved) {
           el.style.left = `${(parseFloat(el.style.left) || 0) + dx}px`;
           el.style.top = `${(parseFloat(el.style.top) || 0) + dy}px`;
         }
         el.style.transform = '';
         el.classList.remove('dragging-node');
       });
+      // 放進背包 / 垃圾桶：卡片位置不變，但連線是拖曳中直接改 DOM 的，要畫回原位
+      if (saved) updateLinksDOM(new Set(ids), 0, 0);
+      if (trashed) {
+        deleteNodes(ids);
+        return;
+      }
+      if (saved) {
+        saveNodes(ids);
+        return;
+      }
       if (moved) {
         const st = useAutoEdit.getState();
         const next = { ...st.canvas?.pos };
@@ -296,10 +333,12 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
   const stDefaultSetId = useAutoEdit((s) => s.defaultMediaSetId);
   const stDefaultSetName = useAutoEdit((s) => s.defaultMediaSetName);
   const [renamingSet, setRenamingSet] = useState<string | null>(null);
-  const mediaSets = [
+  // 集合屬於版本：還沒有版本時畫布上什麼都沒有
+  const hasTakes = useAutoEdit((s) => s.takes.length > 0);
+  const mediaSets = hasTakes ? [
     { id: 'default', name: stDefaultSetName || $t('素材') },
     ...(stMediaSets ?? []).map((s) => ({ id: s.id, name: s.name })),
-  ];
+  ] : [];
   const renameMediaSet = (id: string, name: string) => {
     const clean = name.trim();
     if (!clean) return;
@@ -343,7 +382,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       return { id: `j_${z.id}`, zoneId: j.on ? z.id : undefined, locked: j.locked, pop: j.pop, speed: j.speed, seed: j.seed };
     }) : []
   );
-  const getJointCards = () => {
+  const getJointCards = (): AeJointCard[] => {
     const s = aeSong(useStore.getState(), useAutoEdit.getState());
     if (!s) return [];
     if (s.jointCards) return s.jointCards;
@@ -791,18 +830,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     const cam = cameraRef.current;
     const x = (point.x - box.left - cam.x) / cam.zoom - (point.grabX ?? 160);
     const y = (point.y - box.top - cam.y) / cam.zoom - (point.grabY ?? 12);
-    if (payload.kind === 'anim') {
-      if (isAutoAnim(payload.id))
-        addBlock('pop', payload.id, point.label ?? animDisplayName(payload.id), x, y);
-    } else if (payload.kind === 'module') {
-      const module = useStore.getState().modules.find((item) => item.id === payload.id);
-      if (payload.moduleKind === 'remap') {
-        if (payload.id === 'remap-none' || payload.id === 'remap-beat') return;
-        const variant = beatVariantOf(payload.id);
-        addBlock('speed', variant ?? payload.id, variant ? $t(SPEED_NAMES[variant]) : (point.label ?? displayName(module?.name ?? payload.id)), x, y);
-      } else addBlock(payload.moduleKind === 'transition' ? 'tr' : 'fx', payload.id,
-        point.label ?? displayName(module?.name ?? fxCombo(payload.id)?.name ?? payload.id), x, y);
-    }
+    const block = libraryBlock(payload);
+    if (block) addBlock(block.kind, block.value, block.label, x, y);
   };
   useEffect(() => {
     const drop = (event: Event) => externalDropRef.current(event);
@@ -816,11 +845,30 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     window.addEventListener('aeb-pool-drop', drop);
     return () => window.removeEventListener('aeb-pool-drop', drop);
   }, []);
-  const { insertBlock, detachBlock } = createPieceOperations({ zones, board, getJointCards, updatePoolWeights,
+  const { insertBlock, detachBlock, removeBlock } = createPieceOperations({ zones, board, getJointCards, updatePoolWeights,
     setLoose, setSelectedLoose, jointBox, addBlock, poolDropRef });
-  const startPieceDrag = usePieceDrag({ zones, jointCards, board, getJointCards, setSelectedLoose, setPieceDrag, viewport, cameraRef, cameraChanged, insertBlock, detachBlock });
+  // 從畫布拿走一塊（放進背包 / 丟垃圾桶）：清掉它的選取
+  const takePiece = (token: BlockToken) => {
+    if (removeBlock(token)) {
+      setSelectedPiece(null);
+      if (token.detachedId) {
+        selectedNodesRef.current = selectedNodesRef.current.filter((id) => id !== `loose:${token.detachedId}`);
+        setSelectedNodes(selectedNodesRef.current);
+      }
+    }
+  };
+  const savePiece = (token: BlockToken, target?: BackpackDrop | null) => {
+    const block = token.detachedId ? loose.find((b) => b.id === token.detachedId) : undefined;
+    if (token.detachedId && !block) return;
+    if (target) useBackpack.getState().insertPiece(target.itemId, token, target.cardId, target.index);
+    else useBackpack.getState().add(token.label, block ? { kind: 'loose', items: [block] } : { kind: 'piece', piece: token });
+    takePiece(token);
+  };
+  const startPieceDrag = usePieceDrag({ zones, jointCards, board, getJointCards, setSelectedLoose, setPieceDrag, viewport, cameraRef, cameraChanged, insertBlock, detachBlock,
+    onBackpack: savePiece, onTrash: takePiece });
 
   const selectNode = useCallback((nodeId: string | null, additive = false) => {
+    if (nodeId) window.dispatchEvent(new Event('aeb-canvas-selected'));
     setSelectedPiece(null);
     if (!nodeId) {
       selectedNodesRef.current = [];
@@ -897,18 +945,97 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     setLoose((list) => [...list, { id, kind: token.kind, value: token.value, label: token.label, x: px, y: py, width: 320, percent: token.percent ?? 25, weight: token.weight ?? 1, ...(token.fx ? { fx: { ...token.fx } } : {}) }]);
     selectNode(`loose:${id}`);
   };
-  const { copySelected, pasteBoard, duplicateSelected, deleteSelectedBoard } = createBoardClipboardActions({
+  const { copySelected, pasteBoard, duplicateSelected, deleteSelectedBoard, deleteNodes } = createBoardClipboardActions({
     zones, selectedNodesRef, selectedPiece, selectedLoose, loose, getJointCards, commitJointCards, positions, setPositions,
     mediaSets, mediaBox, poolBox, jointBox, scope, emptyMessage, setLoose, setSelectedNodes, setSelectedLoose, setSelectedPiece,
     select, insertBlock, duplicatePiece, copyPiece, removeMediaSet, removePool, selectNode, board,
   });
+  // grab：抓住的點離方塊左上角多遠（畫布座標），放下時方塊照抓的位置落下
+  type Grab = { x: number; y: number } | undefined;
+  const backpackDropRef = useRef<(id: string, clientX: number, clientY: number, target: Element | null, grab: Grab) => void>(() => {});
+  const backpackPieceDropRef = useRef<(piece: BlockToken, clientX: number, clientY: number, target: Element | null, grab: Grab) => void>(() => {});
+  backpackPieceDropRef.current = (piece, clientX, clientY, target, grab) => {
+    const canvas = viewport.current;
+    if (!canvas || !target || !(target === canvas || canvas.contains(target))) return;
+    const slot = target.closest<HTMLElement>('.aeb-block-slot[data-slot-kind]');
+    if (slot?.dataset.aeZone && slot.dataset.slotKind === piece.kind)
+      insertBlock(piece, slot.dataset.aeZone, undefined, slot.dataset.aeJoint === '1', piece.kind, slot.dataset.aePool === '1');
+    else { const r = canvas.getBoundingClientRect(), cam = cameraRef.current;
+      duplicatePiece(piece, (clientX - r.left - cam.x) / cam.zoom - (grab?.x ?? 0), (clientY - r.top - cam.y) / cam.zoom - (grab?.y ?? 0)); }
+  };
+  backpackDropRef.current = (id, clientX, clientY, target, grab) => {
+    const item = useBackpack.getState().items.find((entry) => entry.id === id);
+    const canvas = viewport.current;
+    if (!item || !canvas || !target || !(target === canvas || canvas.contains(target))) return;
+    const r = canvas.getBoundingClientRect(), cam = cameraRef.current;
+    const x = (clientX - r.left - cam.x) / cam.zoom - (grab?.x ?? 0), y = (clientY - r.top - cam.y) / cam.zoom - (grab?.y ?? 0);
+    if (item.data.kind === 'piece') {
+      const slot = target.closest<HTMLElement>('.aeb-block-slot[data-slot-kind]');
+      if (slot?.dataset.aeZone && slot.dataset.slotKind === item.data.piece.kind)
+        insertBlock(item.data.piece, slot.dataset.aeZone, undefined, slot.dataset.aeJoint === '1', item.data.piece.kind, slot.dataset.aePool === '1');
+      else duplicatePiece(item.data.piece, x, y);
+    } else if (item.data.kind === 'zone') {
+      const zoneId = target.closest<HTMLElement>('[data-node^="zone:"]')?.dataset.aeZone;
+      const settings = item.data.zone;
+      if (!zoneId) { toast($t('放到分段上才能套用')); return; }
+      void editZoneCells(() => editZones((list) => list.map((z) => z.id === zoneId ? { ...z, ...structuredClone(settings) } : z)), 'all');
+    } else pasteBoard(x, y, item.data);
+  };
+  useEffect(() => {
+    const drop = (event: Event) => {
+      const { id, x, y, target, grab } = (event as CustomEvent<{ id: string; x: number; y: number; target: Element | null; grab?: Grab }>).detail;
+      backpackDropRef.current(id, x, y, target, grab);
+    };
+    window.addEventListener('aeb-backpack-item-drop', drop);
+    return () => window.removeEventListener('aeb-backpack-item-drop', drop);
+  }, []);
+  useEffect(() => {
+    const drop = (event: Event) => { const { piece, x, y, target, grab } = (event as CustomEvent<{ piece: BlockToken; x: number; y: number; target: Element | null; grab?: Grab }>).detail;
+      backpackPieceDropRef.current(piece, x, y, target, grab); };
+    window.addEventListener('aeb-backpack-piece-drop', drop);
+    return () => window.removeEventListener('aeb-backpack-piece-drop', drop);
+  }, []);
+  useEffect(() => {
+    const clear = () => { selectedNodesRef.current = []; setSelectedNodes([]); setSelectedPiece(null); setSelectedLoose(null); select(null); };
+    window.addEventListener('aeb-backpack-selected', clear);
+    return () => window.removeEventListener('aeb-backpack-selected', clear);
+  }, [select]);
+  const saveClip = (name: string, copy: () => void) => {
+    const previous = boardClipboardRef.current;
+    copy();
+    useBackpack.getState().add(name, boardClipboardRef.current);
+    boardClipboardRef.current = previous;
+  };
+  const saveNodes = (ids: string[]) => {
+    if (!ids.some((id) => !id.startsWith('footage:') && id !== 'track')) return;
+    if (ids.length === 1 && ids[0].startsWith('loose:')) {
+      const block = loose.find((b) => b.id === ids[0].slice(6));
+      if (block) savePiece({ ...block, detachedId: block.id });
+      return;
+    }
+    const label = ids.length > 1 ? $t('一組') : ids[0]?.startsWith('pool:') ? stPools.find((p) => p.id === ids[0].slice(5))?.name
+      : ids[0]?.startsWith('joint:') ? getJointCards().find((c) => c.id === ids[0].slice(6))?.name ?? $t('段落進場')
+      : ids[0]?.startsWith('loose:') ? loose.find((b) => b.id === ids[0].slice(6))?.label : $t('分段設定');
+    saveClip(label || $t('背包'), () => copySelected(undefined, undefined, ids));
+  };
+  const saveNode = (id: string) => saveNodes(selectedNodesRef.current.length > 1 && selectedNodesRef.current.includes(id) ? selectedNodesRef.current : [id]);
   const keyHandlerRef = useRef<(e: KeyboardEvent) => boolean>(() => false);
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return false;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === 'c') { e.preventDefault(); copySelected(); return true; }
-    if (mod && k === 'v') { e.preventDefault(); pasteBoard(); return true; }
+    if (mod && k === 'v') {
+      e.preventDefault();
+      const r = viewport.current?.getBoundingClientRect(), cam = cameraRef.current;
+      if (r && clipboardFromBackpack()) {
+        const p = pointerInViewport.current;
+        const sx = p ? p.x - r.left : r.width / 2;
+        const sy = p ? p.y - r.top : r.height / 2;
+        pasteBoard((sx - cam.x) / cam.zoom, (sy - cam.y) / cam.zoom);
+      } else pasteBoard();
+      return true;
+    }
     if (mod && k === 'd') { e.preventDefault(); duplicateSelected(); return true; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && deleteSelectedBoard()) { e.preventDefault(); return true; }
     return false;
@@ -1049,13 +1176,21 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [hasCanvas]); // 沒有版本時畫布不存在，產生第一版後才掛得上
 
+  if (!takeId) return <div className="aeb-canvas-shell"><div className="aeb-canvas-workspace">
+    <div className="aeb-canvas-viewport aeb-canvas-empty"><div className="aeb-empty-hint">{emptyMessage ?? $t('還沒產生')}</div></div>
+    {backpackOpen && <BackpackPanel />}
+  </div></div>;
   const drawnLinks = linkPaths();
   return <NodeZ.Provider value={zFor}><div className="aeb-canvas-shell">
+    <div className="aeb-canvas-workspace">
     <div ref={viewport} className={`aeb-canvas-viewport ae-segs-drop ${panning ? 'panning' : ''}`} tabIndex={0}
+      onPointerMoveCapture={(e) => { pointerInViewport.current = { x: e.clientX, y: e.clientY }; }}
+      onPointerEnter={(e) => { pointerInViewport.current = { x: e.clientX, y: e.clientY }; }}
+      onPointerLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) pointerInViewport.current = null; }}
       style={{ backgroundPosition: `${cameraRef.current.x}px ${cameraRef.current.y}px`, backgroundSize: `${gridStep(cameraRef.current.zoom)}px ${gridStep(cameraRef.current.zoom)}px` }}
-      onPointerDownCapture={onViewportPointerDownCapture}
+      onPointerDownCapture={(e) => { window.dispatchEvent(new Event('aeb-canvas-selected')); onViewportPointerDownCapture(e); }}
       onMouseDownCapture={(e) => { if (e.button === 1) e.preventDefault(); }}
       onAuxClickCapture={(e) => { if (e.button === 1) e.preventDefault(); }}
       onPointerDown={onViewportPointerDown}
@@ -1090,8 +1225,9 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
       onDoubleClick={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('aeb-canvas-content')) fit(); }}
       onClick={(e) => { if (didPan.current) { didPan.current = false; return; }
         if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('aeb-canvas-content')) { if (!multiKey(e)) selectNode(null); } }}>
+      <div className="aeb-trash" aria-hidden="true"><Trash2 size={18} /></div>
       <div ref={contentRef} className="aeb-canvas-content" style={{ transform: `translate3d(${cameraRef.current.x}px, ${cameraRef.current.y}px, 0) scale(${cameraRef.current.zoom})` }}>
-        {mediaSets.map((ms, idx) => {
+        {!!takeId && mediaSets.map((ms, idx) => {
           const box = mediaBox(ms.id, idx);
           const isDefault = ms.id === defaultMediaSetId;
           return <CanvasBlock key={ms.id} className={`aeb-settings-card aeb-footage-card ${isDefault ? 'is-default' : ''}`}
@@ -1104,6 +1240,7 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
               { label: $t('重新命名'), action: () => setRenamingSet(ms.id) },
               { label: $t('設為預設'), disabled: isDefault, action: () => void editZoneCells(() => { useAutoEdit.getState().set({ defaultMediaSetId: ms.id }); }, 'shots') },
               { label: $t('複製'), shortcut: 'Ctrl+C', action: () => copySelected(ms.id) },
+              ...(selectedNodesRef.current.length > 1 && selectedNodesRef.current.includes(`footage:${ms.id}`) ? [{ label: $t('放進背包'), action: () => saveNodes(selectedNodesRef.current) }] : []),
               ...(ms.id !== 'default' ? [{ separator: true as const }, { label: $t('刪除'), shortcut: 'Del', danger: true, action: () => removeMediaSet(ms.id) }] : []),
             ])}
             resize={<ResizeHandles onStart={(dir, e) => resizeNode(box.key, dir, box.width, e)} />}>
@@ -1121,11 +1258,11 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             <div className="aeb-settings-body"><MemoFootagePanel setId={ms.id} /></div>
           </CanvasBlock>;
         })}
-        <PoolCards stPools={stPools} poolBox={poolBox} defaultPoolIdFor={defaultPoolIdFor} pieceDrag={pieceDrag}
+        {!!takeId && <PoolCards stPools={stPools} poolBox={poolBox} defaultPoolIdFor={defaultPoolIdFor} pieceDrag={pieceDrag}
           selectedPiece={selectedPiece} selectedNodes={selectedNodes} selectNode={selectNode} focusCanvas={focusCanvas}
           setRenamingPool={setRenamingPool} setDefaultPool={setDefaultPool} removePool={removePool} resizeNode={resizeNode}
           moveBlock={moveBlock} renamingPool={renamingPool} renamePool={renamePool} setSelectedPiece={setSelectedPiece}
-          copyPiece={copyPiece} updatePoolWeights={updatePoolWeights} startPieceDrag={startPieceDrag} />
+          duplicatePiece={duplicatePiece} savePiece={savePiece} updatePoolWeights={updatePoolWeights} startPieceDrag={startPieceDrag} onSave={saveNode} />}
         {emptyMessage && <div className="aeb-empty-hint" style={{ left: footageLeft + footageWidth + 32, top: footageTop }}>{emptyMessage}</div>}
         {!emptyMessage && <>
         <svg ref={linksRef} className="aeb-canvas-links" width={canvasWidth} height={ZONE_TOP + 150} aria-hidden="true">
@@ -1300,22 +1437,22 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             }}
             startPieceDrag={startPieceDrag} pieceDrag={pieceDrag} onResize={resizeNode}
             selectedPiece={selectedPiece} onSelectPiece={(p) => { selectedNodesRef.current = []; setSelectedNodes([]); select(null); setSelectedPiece(p); setSelectedLoose(null); focusCanvas(); }}
-            onCopyPiece={copyPiece} onDuplicatePiece={(t) => duplicatePiece(t)}
+            onDuplicatePiece={duplicatePiece} onSavePiece={savePiece}
             isMarqueeSelected={selectedNodes.includes(`joint:${card.id}`)} onFocusCanvas={focusCanvas}
             onSelectNode={(add) => selectNode(`joint:${card.id}`, add)}
             hoverPort={mediaLink?.kind === 'joint' && mediaLink.hoverJointId === card.id}
             onEditMask={setEditingMask}
             onCopy={() => copySelected(undefined, card.id)}
-            onDelete={() => removeJointCard(card.id)}
+            onDelete={() => removeJointCard(card.id)} onSave={saveNode}
             onStartLink={(e) => startPortLink('joint', card.id, jointCenterX(card), jointBottomY(card), e, () => {
               if (card.zoneId) setJointLink(card.id, undefined);
             })} />;
         })}
-        {displayZones.map((z, i) => <ZoneCard key={z.id} zone={z} segments={z.groupId ? [z] : segmentZones.filter((segment) => (segment.groupId ?? segment.id) === z.id)}
+        {displayZones.map((z, i) => <ZoneCard key={z.id} zone={z} segments={z.groupId ? [z] : segmentZones.filter((segment) => (segment.groupId ?? segment.id) === z.id)} onSave={saveNode}
             index={i} left={layout[i].left} width={layout[i].width} height={heightFor(z)}
             startPieceDrag={startPieceDrag} pieceDrag={pieceDrag} position={position} moveBlock={moveBlock} draggingNode={draggingNode} onResize={resizeNode}
             selectedPiece={selectedPiece} onSelectPiece={(p) => { selectedNodesRef.current = []; setSelectedNodes([]); select(null); setSelectedPiece(p); setSelectedLoose(null); focusCanvas(); }}
-            onCopyPiece={copyPiece} onDuplicatePiece={(t) => duplicatePiece(t)}
+            onDuplicatePiece={duplicatePiece} onSavePiece={savePiece}
             hoverTopPort={mediaLink?.kind === 'zone' && mediaLink.hoverZoneId === z.id}
             mediaSetOptions={mediaSets.map((s) => ({ id: s.id, name: s.name }))}
             defaultMediaSetId={defaultMediaSetId}
@@ -1327,8 +1464,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
             onSelectNode={(add) => selectNode(`zone:${z.id}`, add)} />)}
         </>}
         {loose.map((b) => <LooseBlockView key={b.id} b={b} selectedLoose={selectedLoose} selectedNodes={selectedNodes}
-          pieceDrag={pieceDrag} focusCanvas={focusCanvas} selectNode={selectNode} copyPiece={copyPiece} setLoose={setLoose} moveBlock={moveBlock}
-          startPieceDrag={startPieceDrag} setSelectedLoose={setSelectedLoose} />)}
+          pieceDrag={pieceDrag} focusCanvas={focusCanvas} selectNode={selectNode} duplicatePiece={duplicatePiece} setLoose={setLoose} moveBlock={moveBlock}
+          startPieceDrag={startPieceDrag} setSelectedLoose={setSelectedLoose} onSave={saveNode} />)}
         {marquee && <div className="aeb-marquee" style={{
           left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1),
           width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0),
@@ -1341,6 +1478,8 @@ export function BlockCanvas({ start, seek, emptyMessage }: { start: number; seek
           <span>{hoveredJointLink.reason}</span>
         </div>
       )}
+    </div>
+    {backpackOpen && <BackpackPanel />}
     </div>
     {editingMask && createPortal(<MediaCutoutEditor
       mediaId={editingMask.mediaId}

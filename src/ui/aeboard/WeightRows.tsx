@@ -51,18 +51,20 @@ export function weightsAtPercent(values: Record<string, number>, id: string, per
   return withWildcardAuto(next, ensureWildcard);
 }
 
-export function WeightRows({ values, wildcard = false, names, change, remove, onPieceDown, dragId, dropIndex, kind, selectedPieceId, onSelectPiece, onCopyPiece, onDuplicatePiece, canAddToAll = true, disabled = false }: {
+export function WeightRows({ values, wildcard = false, names, change, remove, onPieceDown, dragId, dropIndex, kind, selectedPieceId, onSelectPiece, onDuplicatePiece, onSavePiece, canAddToAll = true, disabled = false, showContextMenu = true, onContextPiece }: {
   values: Record<string, number>; wildcard?: boolean; names: (id: string) => string;
   change: (next: Record<string, number>) => void; remove: (id: string) => void;
   onPieceDown: (id: string, value: number, percent: number, e: React.PointerEvent<HTMLElement>) => void;
   dragId: string | null; dropIndex: number | null;
   kind: 'tr' | 'speed' | 'pop';
   selectedPieceId?: string | null;
-  onSelectPiece?: (token: BlockToken) => void;
-  onCopyPiece?: (token: BlockToken) => void;
+  onSelectPiece?: (token: BlockToken, additive?: boolean) => void;
   onDuplicatePiece?: (token: BlockToken) => void;
+  onSavePiece?: (token: BlockToken) => void;
   canAddToAll?: boolean;
   disabled?: boolean;
+  showContextMenu?: boolean;
+  onContextPiece?: (id: string, e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
   const [draft, setDraft] = useState<{ base: Record<string, number>; w: Record<string, number> } | null>(null);
   const draftRef = useRef<{ base: Record<string, number>; w: Record<string, number> } | null>(null);
@@ -90,14 +92,15 @@ export function WeightRows({ values, wildcard = false, names, change, remove, on
         {effectiveDrop === i && <div className="aeb-drop-line" />}
         <Piece kind={kind} value={id} label={names(id)} className={`aeb-canvas-weight ${dragId === id ? 'dragging' : ''} ${selectedPieceId === id ? 'selected' : ''}`}
           data-piece-id={id}
-          onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind, value: id, label: names(id), weight: v, percent: pct }); }}
+          onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind, value: id, label: names(id), weight: v, percent: pct }, e.ctrlKey || e.metaKey || e.shiftKey); }}
           onPointerDown={(e) => onPieceDown(id, v, pct, e)}
-          onContextMenu={(e) => {
+          onContextMenu={onContextPiece ? (e) => onContextPiece(id, e) : showContextMenu ? (e: React.MouseEvent<HTMLDivElement>) => {
             e.preventDefault(); e.stopPropagation();
             const token: BlockToken = { kind, value: id, label: names(id), weight: v, percent: pct };
             onSelectPiece?.(token);
             openMenu(e.clientX, e.clientY, [
-              { label: $t('複製'), shortcut: 'Ctrl+C', action: () => onCopyPiece?.(token) },
+              { label: $t('再製'), shortcut: 'Ctrl+D', action: () => onDuplicatePiece?.(token) },
+              ...(onSavePiece ? [{ label: $t('放進背包'), action: () => onSavePiece(token) }] : []),
               ...(canAddToAll && kind !== 'pop' ? [{ label: $t('加到所有分段'), action: () => void editZoneCells(() => editZones((list) => list.map((z) => {
                 const block = filledZone(z, zoneTemplate(useAutoEdit.getState()));
                 const row = kind;
@@ -107,7 +110,7 @@ export function WeightRows({ values, wildcard = false, names, change, remove, on
               })), 'all') }] : []),
               { separator: true as const }, { label: $t('刪除'), shortcut: 'Del', danger: true, action: () => remove(id) },
             ]);
-          }} onRemove={() => remove(id)} controls={<>
+          } : undefined} onRemove={() => remove(id)} controls={<>
           <input className="aeb-piece-range" style={{ '--pct': `${pct}%` } as React.CSSProperties} aria-label={names(id)} type="range" min="0" max="100" step={1} value={pct} disabled={disabled}
             onPointerDown={() => { gestureBase.current = shown; }}
             onFocus={() => { gestureBase.current = shown; }}

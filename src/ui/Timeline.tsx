@@ -22,8 +22,8 @@ import { cutPoints, cutTracks, triggerBeats, triggerMarks } from '../engine/trig
 import { nextStart, prevEnd, selectedItemsAtTime, spansOverlap, type Span } from '../engine/overlap';
 import { markerSnapPoints, snapTargetIfApplied } from '../engine/snap';
 import { plainSpeed } from '../engine/remap';
-import { audioBufferPeak, getAudioBuffer, setScrubbing, waveformLevels } from '../engine/audio';
-import { audioLocalTime, audioShiftIn, audioSourceEnd } from '../engine/audioFx';
+import { audioBufferPeak, audioWaveformGain, getAudioBuffer, setScrubbing, waveformLevels } from '../engine/audio';
+import { audioLocalTime, audioShiftIn, audioSourceEnd, audioWaveformSourceTimes } from '../engine/audioFx';
 import { useBeatVersion } from '../engine/beats';
 import { fps, PPS_MAX, PPS_MIN, rulerLabel, rulerSteps, snapFrame } from '../engine/rulerTicks';
 import { undo, redo, useHistory, beginHistoryTransaction, endHistoryTransaction } from '../engine/history';
@@ -56,6 +56,7 @@ import { marqueeClamp } from './marqueeClamp';
 import { useResolvedTheme } from '../prefs';
 import { wheelViewAction } from './wheelView';
 import { focusSection } from './EffectControls';
+import { selectedItemRange } from './timelineSelection';
 
 const SNAP_PX = 8;
 /** 時間軸預設長度（秒）；專案比這個長才依專案長度延伸 */
@@ -874,12 +875,9 @@ function itemMenu(e: React.MouseEvent, type: ItemType, it: AnyItem, media?: Medi
     },
     {
       label: n > 1 ? $t('循環播放選取範圍') : $t('循環預覽此段'),
+      shortcut: '/',
       action: () => {
-        // 多選：從最早的開頭到最晚的結尾
-        const st = useStore.getState();
-        const its = useSession.getState().selected.map(parseKey).map(({ type: t, id }) => (st[LIST[t]] as AnyItem[]).find((x) => x.id === id)).filter((x): x is AnyItem => !!x);
-        const list = its.length ? its : [it];
-        useSession.getState().setLoop({ a: Math.min(...list.map((x) => x.start)), b: Math.max(...list.map((x) => x.start + x.duration)) });
+        useSession.getState().setLoop(selectedItemRange() ?? { a: it.start, b: it.start + it.duration });
       },
     },
     { separator: true },
@@ -1259,7 +1257,7 @@ const ClipView = React.memo(function ClipView({ c, m, la, name: label, pps, sel,
       )}
       {la && (
         <div className="av-strip" title={$t('原音')}>
-          {ok && <Waveform media={m!} inT={la.in} dur={audioSourceEnd(la) - la.in} width={Math.max(4, c.duration * pps)} gain={{ volume: la.volume, fadeIn: la.fadeIn, fadeOut: la.fadeOut, len: la.duration }} muted={!!la.muted} />}
+          {ok && <Waveform media={m!} audio={la} width={Math.max(4, c.duration * pps)} />}
           {la.fadeIn > 0 && <div className="fade in" style={{ width: la.fadeIn * pps }} />}
           {la.fadeOut > 0 && <div className="fade out" style={{ width: la.fadeOut * pps }} />}
         </div>
@@ -1388,7 +1386,7 @@ const AudioView = React.memo(function AudioView({ a, m, pps, sel }: { a: AudioCl
       onDoubleClick={() => openItemEditor('audio', a.id)}
       onContextMenu={(e) => itemMenu(e, 'audio', a, m)}
     >
-      {ok && <Waveform media={m} inT={a.in} dur={audioSourceEnd(a) - a.in} width={w} gain={{ volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, len: a.duration }} muted={!!a.muted} />}
+      {ok && <Waveform media={m} audio={a} width={w} />}
       {a.muted && <JumpBadge type="audio" item={a} section="sound" title={$t('靜音')} quick={{ label: $t('取消靜音'), action: () => useStore.getState().updateAudio(a.id, { muted: undefined }) }}><VolumeX size={10} /></JumpBadge>}
       {ok && <AudioBeats a={a} pps={pps} />}
       {+(a.rate ?? 1).toFixed(2) !== 1 && <JumpBadge type="audio" item={a} section="sound" title={$t('速率')}>{+(a.rate ?? 1).toFixed(2)}×</JumpBadge>}
@@ -1514,7 +1512,8 @@ export function Timeline() {
   const markers = useStore((s) => s.markers);
   const tracks = useStore((s) => s.tracks);
   const labelPx = useLayout((s) => s.tlLabelPx);
-  const labelW = Math.max(labelPx, 140 + Math.max(0, Math.max(...(['video', 'fx', 'audio'] as TrackKind[]).map((k) => String(tracks[k].length).length)) - 2) * 9);
+  const labelFloor = 140 + Math.max(0, Math.max(...(['video', 'fx', 'audio'] as TrackKind[]).map((k) => String(tracks[k].length).length)) - 2) * 9;
+  const labelW = Math.max(labelPx, labelFloor);
   const media = useStore((s) => s.media);
   const modules = useStore((s) => s.modules);
   const pps = useSession((s) => s.pps);
@@ -2083,11 +2082,20 @@ export function Timeline() {
     >
       <TimelineToolbar />
       <div className="tl-scroll" ref={scrollRef} style={{ '--osb-left': `${labelW}px` } as React.CSSProperties}>
-        <div className={`tl-inner ${trackDrag ? 'track-dragging' : ''}`} ref={innerRef} style={{ width: labelW + end * pps }}>
+        <div className={`tl-inner ${trackDrag ? 'track-dragging' : ''}`} ref={innerRef} style={{ width: labelW + end * pps }} onPointerDown={(e) => {
+          if (e.target === e.currentTarget && e.clientX >= scrollRef.current!.getBoundingClientRect().left + labelW) startMarquee(e);
+        }}>
           <div className="tl-row tlf-flow-row ruler-row">
             <div className="tl-label tlf-flow-label corner">
               <LabelSplit className="tlf-split-inline" width={labelW} min={140} max={360}
-                onChange={(tlLabelPx) => useLayout.getState().set({ tlLabelPx })} left={() => scrollRef.current!.getBoundingClientRect().left} />
+                onChange={(px) => {
+                  // 拖曳中只改畫面（CSS 變數 + 內容寬度），放開才存：每一格都存會整條時間軸重畫
+                  const w = Math.max(px, labelFloor), scroll = scrollRef.current, root = scroll?.closest<HTMLElement>('.timeline');
+                  root?.style.setProperty('--tl-label-w', `${w}px`); root?.style.setProperty('--tlf-label-width', `${w}px`);
+                  scroll?.style.setProperty('--osb-left', `${w}px`);
+                  if (innerRef.current) innerRef.current.style.width = `${w + end * pps}px`;
+                }}
+                onCommit={(tlLabelPx) => useLayout.getState().set({ tlLabelPx })} left={() => scrollRef.current!.getBoundingClientRect().left} />
             </div>
             <Ruler end={end} pps={pps} onPointerDown={stableScrub} />
           </div>
@@ -2191,6 +2199,7 @@ export function Timeline() {
           </div>
         </div>
       </div>
+      <div className="tl-column-cover" aria-hidden="true" />
       {marquee && (
         <div
           className="marquee"
@@ -2254,37 +2263,34 @@ function TimelineToolbar() {
   );
 }
 
-/** 波形跟著音量走：音量 × 淡入淡出（跟 audio.ts 一樣是線性），音量 0 就是一條線 */
-type Gain = { volume: number; fadeIn: number; fadeOut: number; len: number };
-const gainAt = (g: Gain | undefined, local: number) => {
-  if (!g) return 1;
-  let f = 1;
-  if (g.fadeIn > 0) f = Math.min(f, local / g.fadeIn);
-  if (g.fadeOut > 0) f = Math.min(f, (g.len - local) / g.fadeOut);
-  return g.volume * Math.min(1, Math.max(0, f));
-};
-
-function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Media; inT: number; dur: number; width: number; gain?: Gain; muted?: boolean }) {
+/** Timeline waveform uses the editor's output envelope and source timing. */
+function Waveform({ media, audio, width }: { media: Media; audio: AudioClip; width: number }) {
   const entries = useMediaCache((s) => s.entries);
   const ref = useRef<HTMLCanvasElement>(null);
   const theme = useResolvedTheme((s) => s.theme);
-  const gv = gain?.volume, gi = gain?.fadeIn, go = gain?.fadeOut, gl = gain?.len;
+  const { in: inT, duration, rate, regions, keys, volume, volL, volR, fadeIn, fadeOut, channels, muted } = audio;
   useEffect(() => {
     const c = ref.current;
     const peaks = peaksOf(media);
     if (!c) return;
-    c.width = c.width;
     const W = Math.max(1, Math.min(8192, Math.round(width)));
     const H = 40;
     c.width = W;
     c.height = H;
     const g = c.getContext('2d')!;
-    const draw = (levels: ArrayLike<number>) => {
+    const sourceTimes = audioWaveformSourceTimes(audio, 0, duration, W);
+    const gains = Array.from({ length: W }, (_, x) => audioWaveformGain(audio, ((x + 0.5) / W) * duration));
+    const draw = (left: ArrayLike<number>, right?: ArrayLike<number>) => {
       g.clearRect(0, 0, W, H);
       g.fillStyle = getComputedStyle(c).getPropertyValue('--wave').trim() || 'rgba(110, 231, 200, 0.75)';
       for (let x = 0; x < W; x++) {
-        const k = gainAt(gain, gain ? ((x + 0.5) / W) * gain.len : 0);
-        const h = Math.max(1, Math.min(1, (levels[x] ?? 0) * k) * H);
+        const gain = gains[x];
+        const level = !right || channels === 'left' ? left[x] ?? 0
+          : channels === 'right' ? right[x] ?? 0
+          : channels === 'mono' ? Math.max(left[x] ?? 0, right[x] ?? 0)
+          : channels === 'swap' ? Math.max((right[x] ?? 0) * gain.left, (left[x] ?? 0) * gain.right)
+          : Math.max((left[x] ?? 0) * gain.left, (right[x] ?? 0) * gain.right);
+        const h = Math.max(1, Math.min(1, level * gain.volume) * H);
         g.fillRect(x, (H - h) / 2, 1, h);
       }
     };
@@ -2292,23 +2298,34 @@ function Waveform({ media, inT, dur, width, gain, muted = false }: { media: Medi
       const ps = peaksPerSecOf(media);
       const levels = new Array<number>(W);
       for (let x = 0; x < W; x++) {
-        const i0 = Math.floor((inT + (x / W) * dur) * ps);
-        const i1 = Math.max(i0, Math.floor((inT + ((x + 1) / W) * dur) * ps));
+        const i0 = Math.floor(sourceTimes[x] * ps);
+        const i1 = Math.max(i0, Math.floor(sourceTimes[x + 1] * ps));
         let m = 0;
         for (let i = i0; i <= i1 && i < peaks.length; i++) m = Math.max(m, peaks[i]);
         levels[x] = m;
       }
-      draw(levels);
+      // Cached peaks combine channels; the decoded buffer below refines channel-specific levels.
+      draw(levels.map((level, x) => level * (channels === 'left' || channels === 'right' || channels === 'mono' ? 1 : Math.max(gains[x].left, gains[x].right))));
     }
     let alive = true;
     void getAudioBuffer(media.url).then((buf) => {
       if (!alive || !buf) return;
-      const channels = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
-      draw(waveformLevels(channels, buf.sampleRate, inT, dur, W, audioBufferPeak(buf)));
+      const data = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
+      const peak = audioBufferPeak(buf);
+      const stretched = regions?.some((r) => r.stretch && Math.abs(r.stretch - 1) > 1e-6);
+      const levels = (channel: number) => {
+        const samples = [data[Math.min(channel, data.length - 1)]];
+        return stretched
+          ? Array.from({ length: W }, (_, x) => waveformLevels(samples, buf.sampleRate,
+            sourceTimes[x], sourceTimes[x + 1] - sourceTimes[x], 1, peak)[0])
+          : waveformLevels(samples, buf.sampleRate, sourceTimes[0], sourceTimes[W] - sourceTimes[0], W, peak);
+      };
+      const left = levels(channels === 'right' ? 1 : 0);
+      draw(left, data.length > 1 && channels !== 'left' && channels !== 'right' ? levels(1) : undefined);
     });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media, inT, dur, width, gv, gi, go, gl, theme, entries]);
+  }, [media, inT, duration, rate, regions, keys, volume, volL, volR, fadeIn, fadeOut, channels, muted, width, theme, entries]);
   return <canvas ref={ref} className={`wave ${muted ? 'off' : ''}`} />;
 }
 
@@ -2443,17 +2460,7 @@ function Playhead({ pps, labelW, scrollRef }: { pps: number; labelW: number; scr
     // 暫停時（Home / End、方向鍵、跳剪接點…）：播放頭跑出畫面就捲到置中；滑鼠拖曳中不動，避免畫面亂跳
     else if (!pointerHeld) el.scrollLeft = x - viewW / 2;
   }, [x, pps, labelW, playing, scrollRef]);
-  // 捲到播放頭左邊時藏起來（不然會從軌道名稱欄下面的空白露出來）
-  const [sl, setSl] = useState(0);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const on = () => setSl(el.scrollLeft);
-    on();
-    el.addEventListener('scroll', on, { passive: true });
-    return () => el.removeEventListener('scroll', on);
-  }, [scrollRef]);
-  return <div className="playhead" style={{ transform: `translateX(${x}px)`, visibility: x < sl - 1 ? 'hidden' : undefined }} />;
+  return <div className="playhead" style={{ transform: `translateX(${x}px)` }} />;
 }
 
 /** 吸附時的垂直參考線（跨所有軌道） */

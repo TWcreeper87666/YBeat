@@ -2,7 +2,7 @@ import { $t } from '../../i18n';
 import { useShallow } from 'zustand/react/shallow';
 import React, { useRef, useState } from 'react';
 
-import { ChevronDown, ChevronRight, Dices, GripVertical, Layers, Lock, MoreHorizontal, Plus, Unlock } from 'lucide-react';
+import { ChevronDown, ChevronRight, Dices, Lock, MoreHorizontal, Plus, Unlock } from 'lucide-react';
 
 import { displayName } from '../../i18n';
 import { useStore } from '../../store';
@@ -15,18 +15,46 @@ import { connectBoardZones, editZoneCells, useAeBoardEdit } from '../../engine/a
 
 import { openMenu } from '../uiStore';
 
-import { CommitNumber } from '../DragNumber';
-import { Seg } from '../Toggle';
 
 import { useDrag } from '../uiStore';
 import { openBlockPicker } from './blockPicker';
 import { Piece } from './Piece';
 
-import { CanvasBlock, ResizeHandles, useFieldMins, kindIcon, pieceLabel, ZONE_TOP, CANVAS_SIZE_LIMITS, type BlockKind, type BlockToken, type DropHint, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
+import { CanvasBlock, CardHeader, CanvasField, BlockSlot, ResizeHandles, useFieldMins, pieceLabel, ZONE_TOP, CANVAS_SIZE_LIMITS, type BlockKind, type BlockToken, type DropHint, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
 import { WeightRows, num } from './WeightRows';
 import { boardClipboardRef, copyZoneSection, isZoneSection, pasteZoneSection } from './boardClipboard';
 import { clock } from './canvasShared';
-export function ZoneCard({ zone, segments, index, left, width, height, startPieceDrag, pieceDrag, position, moveBlock, draggingNode, onResize, selectedPiece, onSelectPiece, onCopyPiece, onDuplicatePiece, hoverTopPort, onStartTopLink, isMarqueeSelected, onFocusCanvas, onSelectNode, mediaSetOptions, defaultMediaSetId }: {
+import { CutsControl, RateControl } from './ZoneSettingsControls';
+export function ZoneFxPiece({ fx, label, selected, dragging, onSelect, onPointerDown, onContextMenu, onRemove, onChange, disabled = false, zoneId }: {
+  fx: AeZone['fx'][number]; label: string; selected?: boolean; dragging?: boolean;
+  onSelect?: React.MouseEventHandler<HTMLDivElement>; onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onRemove: () => void;
+  onChange: (fx: AeZone['fx'][number]) => void; disabled?: boolean; zoneId?: string;
+}) {
+  return <Piece kind="fx" value={fx.moduleId} label={label} className={`${dragging ? 'dragging' : ''} ${selected ? 'selected' : ''}`}
+    data-ae-zone={zoneId} data-ae-row={zoneId ? `fx:${fx.moduleId}` : undefined}
+    onClick={onSelect} onPointerDown={onPointerDown} onContextMenu={onContextMenu} onRemove={onRemove} controls={<>
+      <select className="select" value={fx.when} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
+        onChange={(e) => onChange({ ...fx, when: e.target.value as typeof fx.when })}>
+        {['beat', 'cut', 'accent', 'drop', 'section'].map((v) => <option key={v} value={v}>{$t(v)}</option>)}</select>
+      {num(fx.chance * 100, (v) => onChange({ ...fx, chance: v / 100 }), 100, disabled)}
+    </>} />;
+}
+export function ZoneField({ row, label, summary, children, collapsed = false, className = '', dataAttrs, onSelect, onContextMenu, onToggle, actions }: {
+  row: 'cuts' | 'shots' | BlockKind; label: string; summary?: string; children: React.ReactNode;
+  collapsed?: boolean; className?: string; dataAttrs?: Record<string, string>;
+  onSelect?: () => void; onContextMenu?: React.MouseEventHandler<HTMLElement>; onToggle?: () => void;
+  actions?: React.ReactNode;
+}) {
+  return <CanvasField row={row} label={label} summary={summary} className={`${className} ${collapsed ? 'collapsed' : ''}`}
+    dataAttrs={dataAttrs} onClick={onSelect} onContextMenu={onContextMenu}
+    headerClick={(e) => { e.stopPropagation(); onSelect?.(); }}
+    beforeIcon={onToggle && <button type="button" className="aeb-field-toggle" title={$t(collapsed ? '展開' : '收合')}
+      onClick={(e) => { e.stopPropagation(); onToggle(); onSelect?.(); }}>
+      {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}</button>}
+    actions={actions}>{!collapsed && children}</CanvasField>;
+}
+export function ZoneCard({ zone, segments, index, left, width, height, startPieceDrag, pieceDrag, position, moveBlock, draggingNode, onResize, selectedPiece, onSelectPiece, onDuplicatePiece, onSavePiece, hoverTopPort, onStartTopLink, isMarqueeSelected, onFocusCanvas, onSelectNode, mediaSetOptions, defaultMediaSetId, onSave }: {
   zone: AeZone; segments: AeZone[]; index: number; left: number; width: number; height?: number;
   startPieceDrag: (token: BlockToken, e: React.PointerEvent<HTMLElement>) => void;
   pieceDrag: PieceDrag | null;
@@ -34,8 +62,8 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
   onResize: StartResize;
   selectedPiece?: SelectedPiece | null;
   onSelectPiece?: (piece: SelectedPiece) => void;
-  onCopyPiece?: (token: BlockToken) => void;
   onDuplicatePiece?: (token: BlockToken) => void;
+  onSavePiece?: (token: BlockToken) => void;
   hoverTopPort?: boolean;
   onStartTopLink?: (e: React.PointerEvent<HTMLElement>) => void;
   isMarqueeSelected?: boolean;
@@ -43,6 +71,7 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
   onSelectNode?: (additive: boolean) => void;
   mediaSetOptions?: { id: string; name: string }[];
   defaultMediaSetId?: string;
+  onSave: (id: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [renaming, setRenaming] = useState(false);
@@ -97,8 +126,9 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
   const field = (row: BlockRow, label: string, body: React.ReactNode, summary: string, addKind?: 'tr' | 'fx' | 'speed') => {
     const isFieldSelected = selection?.kind === 'cell' && selection.zoneId === zone.id && selection.row === row;
     const isCollapsed = !!collapsed[row];
-    return <section className={`aeb-canvas-field ${locked(row) ? 'locked' : ''} ${isFieldSelected ? 'selected' : ''} ${isCollapsed ? 'collapsed' : ''} ${externalRow === row && dropFor(row as BlockKind) ? 'external-drop-over' : ''}`}
-      data-ae-zone={zone.id} data-ae-row={row} onClick={() => select({ kind: 'cell', zoneId: zone.id, row })}
+    return <ZoneField row={row as BlockKind | 'cuts' | 'shots'} label={label} summary={summary} className={`${locked(row) ? 'locked' : ''} ${isFieldSelected ? 'selected' : ''} ${externalRow === row && dropFor(row as BlockKind) ? 'external-drop-over' : ''}`}
+      collapsed={isCollapsed} dataAttrs={{ 'data-ae-zone': zone.id }} onSelect={() => select({ kind: 'cell', zoneId: zone.id, row })}
+      onToggle={() => toggleField(row)}
       onContextMenu={(e) => { if (!isZoneSection(row)) return; e.preventDefault(); e.stopPropagation();
         select({ kind: 'cell', zoneId: zone.id, row });
         openMenu(e.clientX, e.clientY, [
@@ -106,33 +136,19 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
           { label: $t('貼上設定'), shortcut: 'Ctrl+V', disabled: locked(row) || boardClipboardRef.current?.kind !== 'section' || boardClipboardRef.current.row !== row,
             action: () => { const clip = boardClipboardRef.current; if (clip?.kind === 'section' && clip.row === row) edit(row, (z) => pasteZoneSection(z, clip)); } },
         ]);
-      }}>
-      <header onClick={(e) => { e.stopPropagation(); select({ kind: 'cell', zoneId: zone.id, row }); }}>
-        <button type="button" className="aeb-field-toggle" title={$t(isCollapsed ? '展開' : '收合')}
-          onClick={(e) => { e.stopPropagation(); toggleField(row); select({ kind: 'cell', zoneId: zone.id, row }); }}>
-          {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-        </button>
-        {kindIcon(row as BlockKind | 'cuts' | 'shots', 12)}
-        <strong>{$t(label)}</strong>
-        {summary && <span className="aeb-field-summary">{summary}</span>}
-        <span className="spacer" />
+      }} actions={<>
         {addKind && <button title={$t('新增')} disabled={locked(row)} onClick={(e) => openAddMenu(addKind, e)}><Plus size={13} /></button>}
         <button className={`aeb-lock-btn ${locked(row) ? 'on' : ''}`} title={$t(locked(row) ? '解鎖' : '鎖住')} onClick={(e) => { e.stopPropagation(); lock(row); }}>{locked(row) ? <Lock size={13} /> : <Unlock size={13} />}</button>
         <button title={$t('重抽')} disabled={locked(row)} onClick={(e) => { e.stopPropagation(); roll(row, e.shiftKey); }}><Dices size={13} /></button>
-      </header>
-      {!isCollapsed && body}
-    </section>;
+      </>}>{body}</ZoneField>;
   };
 
   const name = (id: string) => pieceLabel('tr', id);
   const speedLabel = (id: string) => pieceLabel('speed', id);
   const slot = (row: BlockKind, empty: boolean, children: React.ReactNode) => {
     const hint = dropFor(row);
-    return <div className={`aeb-block-slot ${row} ${empty ? 'empty' : ''} ${hint ? (hint.locked ? 'drop-locked' : 'drop-over') : ''}`}
-      data-slot-kind={row} data-ae-zone={zone.id}>
-      {empty && <div className="aeb-block-slot-empty">{$t('拖曳項目至此')}</div>}
-      {children}
-    </div>;
+    return <BlockSlot kind={row} empty={empty} drop={hint ? hint.locked ? 'locked' : 'over' : null}
+      dataAttrs={{ 'data-ae-zone': zone.id }}>{children}</BlockSlot>;
   };
 
   const valuesFor = (row: 'tr' | 'speed') => poolWeights(st, row, zone.poolIds?.[row], block[row].w, true);
@@ -184,8 +200,8 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
       disabled={locked(row)}
       selectedPieceId={isSelPiece}
       onSelectPiece={(token) => onSelectPiece?.({ ...token, zoneId: zone.id })}
-      onCopyPiece={onCopyPiece}
       onDuplicatePiece={onDuplicatePiece}
+      onSavePiece={onSavePiece}
       change={(w) => detachPoolPatch(row, w)}
       remove={(id) => { const w = { ...curW }; delete w[id as keyof typeof w]; detachPoolPatch(row, w); }}
       dragId={dragId} dropIndex={hint && !hint.locked ? hint.index : null}
@@ -215,6 +231,7 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
   const openZoneMenuAt = (x: number, y: number) => openMenu(x, y, [
     { label: $t('重新命名'), action: () => setRenaming(true) },
     { label: $t('複製設定'), shortcut: 'Ctrl+C', action: () => { boardClipboardRef.current = { kind: 'zone', zone: { cuts: structuredClone(block.cuts), tr: structuredClone(block.tr), speed: structuredClone(block.speed), fx: structuredClone(block.fx), ...(zone.mediaSetId ? { mediaSetId: zone.mediaSetId } : {}) } }; } },
+    { label: $t('放進背包'), action: () => onSave(`zone:${zone.id}`) },
     { label: $t('貼上設定'), shortcut: 'Ctrl+V', disabled: locked('all') || boardClipboardRef.current?.kind !== 'zone', action: () => { const clip = boardClipboardRef.current; if (clip?.kind === 'zone') edit('all', (z) => ({ ...z, ...structuredClone(clip.zone) })); } },
     { separator: true },
     { label: $t('連接下一段'), disabled: locked('all') || !currentZones().list.some((z) => z.t0 > zone.t0 && (z.groupId ?? z.id) !== zone.id), action: () => merge() },
@@ -239,23 +256,17 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
       title={$t('拖曳連線到軌道，或點擊切換連線')}
       onPointerDown={onStartTopLink} />}
     resize={<ResizeHandles onStart={(dir, e) => onResize(`zone:${zone.id}`, dir, width, e)} />}>
-    <header className="aeb-canvas-card-title" title={$t('拖曳移動')} onPointerDown={(e) => { moveBlock(`zone:${zone.id}`, e); onFocusCanvas?.(); }}>
-      <GripVertical size={13} /><Layers size={13} className="aeb-kind-icon" />
-      {renaming ? <input className="text-input aeb-footage-rename" autoFocus defaultValue={zoneTitle}
+    <CardHeader variant="zone" onMove={(e) => { moveBlock(`zone:${zone.id}`, e); onFocusCanvas?.(); }} name={renaming ? <input className="text-input aeb-footage-rename" autoFocus defaultValue={zoneTitle}
         onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') setRenaming(false); }}
         onBlur={(e) => { const v = e.currentTarget.value.trim(); setRenaming(false); edit('all', (z) => ({ ...z, name: v || undefined })); }} />
-        : <strong onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>{zoneTitle}</strong>}
+        : <strong onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>{zoneTitle}</strong>}>
       <span>{segments.length > 1 ? `${segments.length} ${$t('段落')}` : `${clock(zone.t0)}–${clock(zone.t1)} · ${Math.round(b1 - b0)} ${$t('拍')}`}</span><span className="spacer" />
       <button className={`aeb-lock-btn ${locked('all') ? 'on' : ''}`} title={$t(locked('all') ? '解鎖' : '鎖住')} onClick={(e) => { e.stopPropagation(); lock('all'); }}>{locked('all') ? <Lock size={14} /> : <Unlock size={14} />}</button>
       <button title={$t('重抽')} disabled={locked('all')} onClick={(e) => { e.stopPropagation(); roll('all'); }}><Dices size={14} /></button>
-      <button title={$t('更多')} onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openZoneMenuAt(r.left, r.bottom); }}><MoreHorizontal size={16} /></button></header>
+      <button title={$t('更多')} onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openZoneMenuAt(r.left, r.bottom); }}><MoreHorizontal size={16} /></button></CardHeader>
     <div className="aeb-card-fields">
-      {field('cuts', '切點', <div className="aeb-canvas-control"><Seg value={block.cuts.mode} on={(mode) => patch('cuts', { ...block.cuts, mode })}
-        opts={[{ v: 'beats', label: $t('每 N 拍') }, { v: 'energy', label: $t('能量') }, { v: 'drum', label: $t('鼓點') }]} />
-        {block.cuts.mode === 'beats' && <CommitNumber variant="text" value={block.cuts.beats ?? 2} min={1} max={32} step={1} decimals={0} disabled={locked('cuts')}
-          onCommit={(beats) => patch('cuts', { ...block.cuts, beats })} />}
-        <label>{$t('變化')} {num(block.cuts.jitter * 100, (v) => patch('cuts', { ...block.cuts, jitter: v / 100 }), 100, locked('cuts'))}</label></div>, cutsSummary)}
+      {field('cuts', '切點', <CutsControl cuts={block.cuts} change={(cuts) => patch('cuts', cuts)} disabled={locked('cuts')} />, cutsSummary)}
       {field('shots', '鏡頭', <div className="aeb-canvas-control">
         {segmentBeats.map(({ segment, a, b }) => <div key={segment.id} className="aeb-shot-segment">
           <span>{segments.length > 1 ? `${clock(segment.t0)}–${clock(segment.t1)} · ` : ''}{plan?.shots.filter((s) => s.b0 >= a - 1e-5 && s.b0 < b - 1e-5).length ?? 0} {$t('鏡頭')}</span>
@@ -280,36 +291,33 @@ export function ZoneCard({ zone, segments, index, left, width, height, startPiec
           </select>
         </label>}
       </div>, shotsSummary)}
-      {field('tr', '轉場', <><div className="aeb-canvas-control"><label>{$t('頻率')} {num(block.tr.rate * 100, (v) => patch('tr', { ...block.tr, rate: v / 100 }), 100, locked('tr'))}</label>{poolSelect('tr')}</div>{slot('tr', trCount === 0, weights('tr'))}</>, trSummary, 'tr')}
-      {field('speed', '變速', <><div className="aeb-canvas-control"><label>{$t('頻率')} {num(block.speed.rate * 100, (v) => patch('speed', { ...block.speed, rate: v / 100 }), 100, locked('speed'))}</label>
-        <label>{$t('強度')} {num(block.speed.intensity * 100, (v) => patch('speed', { ...block.speed, intensity: v / 100 }), 100, locked('speed'))}</label>{poolSelect('speed')}</div>{slot('speed', speedCount === 0, weights('speed'))}</>, speedSummary, 'speed')}
+      {field('tr', '轉場', <><RateControl kind="tr" value={block.tr} change={(tr) => patch('tr', tr)} disabled={locked('tr')}>{poolSelect('tr')}</RateControl>{slot('tr', trCount === 0, weights('tr'))}</>, trSummary, 'tr')}
+      {field('speed', '變速', <><RateControl kind="speed" value={block.speed} change={(speed) => patch('speed', speed)} disabled={locked('speed')}>{poolSelect('speed')}</RateControl>{slot('speed', speedCount === 0, weights('speed'))}</>, speedSummary, 'speed')}
       {field('fx', '特效', slot('fx', block.fx.length === 0, <div className="aeb-canvas-fx">
         {block.fx.map((fx, i) => {
           const isDragging = pieceDrag?.token.fromZone === zone.id && pieceDrag.token.kind === 'fx' && pieceDrag.token.value === fx.moduleId;
           return <React.Fragment key={`${fx.moduleId}:${i}`}>
             {fxHint && !fxHint.locked && fxHint.index === i && <div className="aeb-drop-line" />}
-            <Piece kind="fx" value={fx.moduleId} label={name(fx.moduleId)} className={`${isDragging ? 'dragging' : ''} ${selectedPiece?.zoneId === zone.id && selectedPiece.kind === 'fx' && selectedPiece.value === fx.moduleId ? 'selected' : ''}`}
-              data-ae-zone={zone.id} data-ae-row={`fx:${fx.moduleId}`}
-              onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), zoneId: zone.id, fx }); }}
+            <ZoneFxPiece fx={fx} label={name(fx.moduleId)} dragging={isDragging} zoneId={zone.id}
+              selected={selectedPiece?.zoneId === zone.id && selectedPiece.kind === 'fx' && selectedPiece.value === fx.moduleId}
+              disabled={locked('fx')}
+              onSelect={(e) => { e.stopPropagation(); onSelectPiece?.({ kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), zoneId: zone.id, fx }); }}
               onPointerDown={(e) => startPieceDrag({ kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), fromZone: zone.id, fx }, e)}
               onContextMenu={(e) => {
                 e.preventDefault(); e.stopPropagation();
                 const token: BlockToken = { kind: 'fx', value: fx.moduleId, label: name(fx.moduleId), fx };
                 onSelectPiece?.({ ...token, zoneId: zone.id });
                 openMenu(e.clientX, e.clientY, [
-                  { label: $t('複製'), shortcut: 'Ctrl+C', action: () => onCopyPiece?.(token) },
+                  { label: $t('再製'), shortcut: 'Ctrl+D', action: () => onDuplicatePiece?.(token) },
+                  { label: $t('放進背包'), action: () => onSavePiece?.(token) },
                   { label: $t('加到所有分段'), action: () =>
                     void editZoneCells(() => editZones((list) => list.map((z) => blockLocked(z, 'fx', board?.locks) ? z :
                       { ...z, fx: [...filledZone(z, zoneTemplate(useAutoEdit.getState())).fx.filter((r) => r.moduleId !== fx.moduleId), { ...fx }] })), 'fx') },
                   { separator: true },
                   { label: $t('刪除'), shortcut: 'Del', danger: true, disabled: locked('fx'), action: () => patch('fx', block.fx.filter((r) => r !== fx)) },
                 ]);
-              }} onRemove={() => patch('fx', block.fx.filter((r) => r !== fx))} controls={<>
-              <select className="select" value={fx.when} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-                onChange={(e) => patch('fx', block.fx.map((r) => r === fx ? { ...r, when: e.target.value as typeof r.when } : r))}>
-                {['beat', 'cut', 'accent', 'drop', 'section'].map((v) => <option key={v} value={v}>{$t(v)}</option>)}</select>
-              {num(fx.chance * 100, (v) => patch('fx', block.fx.map((r) => r === fx ? { ...r, chance: v / 100 } : r)), 100, locked('fx'))}
-            </>} />
+              }} onRemove={() => patch('fx', block.fx.filter((r) => r !== fx))}
+              onChange={(next) => patch('fx', block.fx.map((r) => r === fx ? next : r))} />
           </React.Fragment>;
         })}
         {fxHint && !fxHint.locked && fxHint.index === block.fx.length && <div className="aeb-drop-line" />}

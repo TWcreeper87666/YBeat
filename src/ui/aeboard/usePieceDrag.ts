@@ -6,8 +6,10 @@ import type { AeJointCard, AeZone } from '../../engine/autoEditSettings';
 import type { AeBoard } from '../../engine/autoEditSettings';
 import { sourceLocked } from './pieceOps';
 import type { BlockKind, BlockToken, DropHint, PieceDrag } from './canvasShared';
+import { backpackDropAt, setBackpackDrop } from './fieldDrop';
+import { clearTrash, hoverTrash, overTrash } from './trash';
 
-export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelectedLoose, setPieceDrag, viewport, cameraRef, cameraChanged, insertBlock, detachBlock }: {
+export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelectedLoose, setPieceDrag, viewport, cameraRef, cameraChanged, insertBlock, detachBlock, onBackpack, onTrash }: {
   zones: AeZone[]; jointCards: AeJointCard[]; board: AeBoard | null | undefined;
   getJointCards: () => AeJointCard[];
   setSelectedLoose: React.Dispatch<React.SetStateAction<string | null>>;
@@ -17,10 +19,12 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
   cameraChanged: { current: (() => void) | null };
   insertBlock: (item: BlockToken, zoneId: string, insertIndex?: number, isJoint?: boolean, targetKind?: BlockKind, isPool?: boolean) => void;
   detachBlock: (item: BlockToken, x: number, y: number) => void;
+  onBackpack: (token: BlockToken, target: ReturnType<typeof backpackDropAt>) => void;
+  onTrash: (token: BlockToken) => void;
 }) {
   return (token: BlockToken, e: React.PointerEvent<HTMLElement>): void => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button, input, select, textarea, .dragnum')) return;
-    if (sourceLocked(token, zones, getJointCards(), board?.locks)) return;
+    const lockedSource = sourceLocked(token, zones, getJointCards(), board?.locks);
     e.stopPropagation();
     const piece = e.currentTarget;
     const rect = piece.getBoundingClientRect();
@@ -31,6 +35,11 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
     let lifted: ReturnType<typeof liftDraggedCard> = null;
     let lastPointer = { x: x0, y: y0 };
     let lastDrop: DropHint | null = null;
+    const backpack = document.querySelector<HTMLElement>('.aeb-backpack');
+    const overBackpack = (x: number, y: number) => {
+      const r = backpack?.getBoundingClientRect();
+      return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
     type CachedSlot = { zoneId: string; kind: BlockKind; locked: boolean; joint: boolean; pool: boolean; rect: DOMRect; midpoints: number[] };
     let cachedSlots: CachedSlot[] = [];
     const buildCache = () => {
@@ -40,7 +49,7 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
         : `.aeb-block-slot[data-slot-kind="${token.kind}"]`;
       for (const slot of document.querySelectorAll<HTMLElement>(selector)) {
         const zoneId = slot.dataset.aeZone;
-        if (!zoneId) continue;
+        if (!zoneId || slot.closest('[data-drag-shell]')) continue;
         const kind = slot.dataset.slotKind as BlockKind;
         const isJoint = slot.dataset.aeJoint === '1';
         const isPool = slot.dataset.aePool === '1';
@@ -98,7 +107,10 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
       if (!active) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
         active = true;
-        lifted = liftDraggedCard(piece, x0, y0, !!token.detachedId);
+        backpack?.classList.toggle('drop-target', overBackpack(ev.clientX, ev.clientY));
+        hoverTrash(ev.clientX, ev.clientY);
+        setBackpackDrop(overBackpack(ev.clientX, ev.clientY) ? backpackDropAt(token, ev.clientX, ev.clientY) : null);
+        lifted = liftDraggedCard(piece, x0, y0, !!token.detachedId, cameraRef.current.zoom);
         lifted?.setScale(cameraRef.current.zoom);
         cameraChanged.current = () => {
           lifted?.setScale(cameraRef.current.zoom);
@@ -113,6 +125,9 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
         return;
       }
       lifted?.move(ev.clientX, ev.clientY);
+      backpack?.classList.toggle('drop-target', overBackpack(ev.clientX, ev.clientY));
+      hoverTrash(ev.clientX, ev.clientY);
+      setBackpackDrop(overBackpack(ev.clientX, ev.clientY) ? backpackDropAt(token, ev.clientX, ev.clientY) : null);
       const nextDrop = hitCached(ev.clientX, ev.clientY);
       if (!sameDrop(lastDrop, nextDrop)) {
         lastDrop = nextDrop;
@@ -125,6 +140,9 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
+      backpack?.classList.remove('drop-target');
+      clearTrash();
+      setBackpackDrop(null);
       if (!active) return;
       lastPointer = { x: ev.clientX, y: ev.clientY };
       lifted?.move(ev.clientX, ev.clientY);
@@ -134,7 +152,12 @@ export function usePieceDrag({ zones, jointCards, board, getJointCards, setSelec
         flushSync(() => {
           setPieceDrag(null);
           if (ev.type === 'pointercancel') return;
-          if (lastDrop && !lastDrop.locked) {
+          if (overTrash(ev.clientX, ev.clientY)) onTrash(token);
+          else if (overBackpack(ev.clientX, ev.clientY)) {
+            const target = backpackDropAt(token, ev.clientX, ev.clientY);
+            onBackpack(token, target);
+          } else if (lockedSource) return;
+          else if (lastDrop && !lastDrop.locked) {
             insertBlock(token, lastDrop.zoneId, lastDrop.index, lastDrop.joint, lastDrop.kind, lastDrop.pool);
           } else if (!lastDrop && viewport.current) {
             const vr = viewport.current.getBoundingClientRect();

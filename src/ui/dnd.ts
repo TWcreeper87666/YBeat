@@ -32,6 +32,9 @@ import { blockLocked, filledZone, zoneTemplate } from '../engine/aeBlocks';
 import { useAutoEdit } from '../engine/autoEditSettings';
 import { isAutoAnim } from './PopPicker';
 import { beatVariantOf } from '../engine/beatRemap';
+import { libraryBlock } from './aeboard/libraryBlock';
+import { useBackpack } from './aeboard/backpack';
+import { backpackDropAt, fieldInsertIndex, setBackpackDrop } from './aeboard/fieldDrop';
 import { confirmDialog, openMenu, revealSelection, toast, useDrag, useSnapLine, type DragPayload, type DragState, type DropTarget } from './uiStore';
 
 const SNAP_PX = 10;
@@ -94,6 +97,9 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const s = useStore.getState();
   const cover = els.findIndex((e) => !!e.closest?.('.picker-win, .float-win, .ctxmenu, .overlay'));
   const visibleAe = (index: number) => index >= 0 && (cover < 0 || index < cover);
+  const backpackIndex = els.findIndex((e) => !!e.closest('.aeb-backpack'));
+  if (visibleAe(backpackIndex))
+    return libraryBlock(payload) ? { kind: 'aeBackpack' } : null;
   const jointMask = els.find((e) => e.dataset.aeJointMask);
   if (jointMask && visibleAe(els.indexOf(jointMask)) && (payload.kind === 'media' || payload.kind === 'mediaBatch')) {
     if (payload.kind !== 'media' || jointMask.dataset.aeMaskLocked === '1') return null;
@@ -107,8 +113,7 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
   const aeJointEl = els.find((e) => e.dataset.aeJointId || (e.dataset.aeJoint === '1' && e.dataset.aeZone));
   const aeInsertIndex = () => {
     const slot = els.find((e) => e.classList.contains('aeb-block-slot'));
-    return slot ? Array.from(slot.querySelectorAll<HTMLElement>('.aeb-piece[data-piece-id]'))
-      .filter((piece) => { const rect = piece.getBoundingClientRect(); return y > rect.top + rect.height / 2; }).length : undefined;
+    return slot ? fieldInsertIndex(slot, y) : undefined;
   };
   const aePool = els.find((e) => e.classList.contains('aeb-block-slot') && e.dataset.aePool === '1');
   if (aePool && visibleAe(els.indexOf(aePool))) {
@@ -400,6 +405,15 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
   }
   if (target.kind === 'aeCanvas') {
     if (point) window.dispatchEvent(new CustomEvent('aeb-external-block-drop', { detail: { payload, point } }));
+    return;
+  }
+  if (target.kind === 'aeBackpack') {
+    const block = libraryBlock(payload);
+    if (block) {
+      const drop = backpackDropAt(block, point?.x ?? 0, point?.y ?? 0);
+      if (drop) useBackpack.getState().insertPiece(drop.itemId, block, drop.cardId, drop.index);
+      else useBackpack.getState().add(block.label, { kind: 'piece', piece: block });
+    }
     return;
   }
   if (target.kind === 'aePool') {
@@ -753,6 +767,7 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
       sortAt = inside ? sortIndex(sort.container, last.x, last.y) : null;
       showSortMark(sort.container, sortAt);
       if (inside) {
+        setBackpackDrop(null);
         document.body.classList.remove('drag-no');
         document.body.classList.add('drag-ok');
         useDrag.setState({ drag: { payload, label, thumb, x: last.x, y: last.y, target: null } as DragState });
@@ -760,6 +775,8 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
       }
     }
     const target = computeTarget(payload, last.x, last.y, last.alt);
+    document.querySelector('.aeb-backpack')?.classList.toggle('drop-target', target?.kind === 'aeBackpack');
+    setBackpackDrop(target?.kind === 'aeBackpack' ? (() => { const block = libraryBlock(payload); return block ? backpackDropAt(block, last.x, last.y) : null; })() : null);
     const overAutoEdit = !!document.elementFromPoint(last.x, last.y)?.closest('.ae-tab, [data-dock-tab="auto"]');
     const visual = (payload.kind === 'module' || payload.kind === 'anim') && overAutoEdit ? 'aeb' : undefined;
     document.body.classList.toggle('drag-ok', !!target);
@@ -790,6 +807,8 @@ export function startLibraryDrag(e: React.PointerEvent, payload: DragPayload, la
     useDrag.setState({ drag: null });
     useSnapLine.setState({ t: null });
     document.body.classList.remove('drag-ok', 'drag-no');
+    document.querySelector('.aeb-backpack')?.classList.remove('drop-target');
+    setBackpackDrop(null);
     document.querySelector('.panel-inspector')?.classList.remove('drop-here');
     markAnimLayer(null, null);
     showSortMark(null, null);

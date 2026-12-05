@@ -11,6 +11,9 @@ import { psola, psolaPatch, type PitchMark } from './psola';
 import type { PitchResponse } from './pitchWorker';
 import type { Note } from './pitchNotes';
 import { audioSourceEnd } from './audioFx';
+import { audioFxSourceTime, type AudioFx } from './audioEffects';
+import { fxWindow } from './trigger';
+import { mediaBeats } from './beats';
 
 export const SAMPLE_RATE = 48000;
 
@@ -98,6 +101,17 @@ export function fadeGain(a: AudioClip, local: number) {
   return Math.min(1, Math.max(0, g));
 }
 
+/** Output envelope at a clip-local time. Channel gains apply to stereo output lanes. */
+export function audioWaveformGain(a: AudioClip, local: number): { volume: number; left: number; right: number } {
+  const value = (ch: 'volume' | 'volL' | 'volR', base: number) =>
+    Math.max(0, a.keys?.[ch]?.length ? evalKeys(a.keys[ch]!, local) : base);
+  return {
+    volume: a.muted ? 0 : value('volume', a.volume) * fadeGain(a, local),
+    left: value('volL', a.volL ?? 1),
+    right: value('volR', a.volR ?? 1),
+  };
+}
+
 // ───────────── 要播放的聲音（預覽與匯出共用）─────────────
 
 /** 一段要播放的聲音：時間軸 start 起播放素材 in 秒處，長 duration（時間軸秒），速率 rate */
@@ -119,6 +133,8 @@ export interface AudioPlanItem {
   pitch?: number;
   regions?: AudioClip['regions'];
   keys?: AudioClip['keys'];
+  fx?: AudioFx[];
+  bpm?: number;
   remap?: { clip: Clip; media: Media; modules: Map<string, Module>; localOffset: number };
 }
 
@@ -149,7 +165,7 @@ export function audioPlan(s: PlanInput, modules: Map<string, Module>): AudioPlan
     const remap = origin && followsPictureTiming(origin.clip, modules) ? { ...origin, media: m, modules } : undefined;
     out.push({ url: m.url, start: a.start, duration: a.duration, in: a.in, rate: remap ? 1 : a.rate ?? 1, volume: a.volume,
       fadeIn: a.fadeIn, fadeOut: a.fadeOut, keepPitch: a.keepPitch !== false, pan: a.pan, volL: a.volL, volR: a.volR,
-      channels: a.channels, pitch: a.pitch, regions: remap ? undefined : a.regions, keys: a.keys, remap });
+      channels: a.channels, pitch: a.pitch, regions: remap ? undefined : a.regions, keys: a.keys, fx: a.fx, bpm: mediaBeats(m)?.bpm, remap });
   }
   return out;
 }
@@ -204,8 +220,9 @@ function mappedBuffer(p: AudioPlanItem): Promise<AudioBuffer | null> {
 const needsStretch = (p: AudioPlanItem) => !p.remap && p.keepPitch && Math.abs(p.rate - 1) > 1e-3;
 const needsPitch = (p: AudioPlanItem) => !!p.pitch || !!p.regions?.some((r) => !!r.pitch);
 const needsRegionStretch = (p: AudioPlanItem) => !!p.regions?.some((r) => Math.abs((r.stretch ?? 1) - 1) > 1e-3);
-const needsProcess = (p: AudioPlanItem) => !!p.remap || needsStretch(p) || needsPitch(p) || needsRegionStretch(p);
-const stretchKey = (p: AudioPlanItem) => `${p.remap ? remapKey(p) : `${p.url}|${p.in.toFixed(4)}|${audioSourceEnd(p).toFixed(4)}`}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}`;
+const timeFx = (p: AudioPlanItem) => p.fx?.filter((f) => f.enabled !== false && (f.type === 'tapeStop' || f.type === 'stutter')) ?? [];
+const needsProcess = (p: AudioPlanItem) => !!p.remap || needsStretch(p) || needsPitch(p) || needsRegionStretch(p) || !!timeFx(p).length;
+const stretchKey = (p: AudioPlanItem) => `${p.remap ? remapKey(p) : `${p.url}|${p.in.toFixed(4)}|${audioSourceEnd(p).toFixed(4)}`}|${p.rate.toFixed(5)}|${p.keepPitch}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}|${JSON.stringify(timeFx(p))}|${p.bpm ?? 120}`;
 export type PitchAnalysis = { f0: Float32Array; hop: number; marks: PitchMark[]; notes: Note[]; sr: number };
 const markCache = new Map<string, Promise<PitchAnalysis | null>>();
 export const usePitchAnalysis = create<{ version: number }>(() => ({ version: 0 }));
@@ -331,7 +348,22 @@ function sourceFor(p: AudioPlanItem): Promise<{ buf: AudioBuffer; p: AudioPlanIt
   const key = stretchKey(p);
   let job = stretched.get(key);
   if (!job) {
-    job = p.remap ? mappedBuffer(p).then((buf) => { if (buf && stretched.has(key)) processedReady.set(key, buf); return buf; }) : getAudioBuffer(p.url).then(async (src) => {
+    job = timeFx(p).length ? sourceFor({ ...p, fx: p.fx?.filter((f) => f.type !== 'tapeStop' && f.type !== 'stutter') }).then((result) => {
+      if (!result) return null;
+      const { buf, p: base } = result, sr = buf.sampleRate;
+      const out = new AudioBuffer({ length: Math.max(1, Math.ceil(p.duration * sr)), numberOfChannels: buf.numberOfChannels, sampleRate: sr });
+      const fx = timeFx(p), pos = new Float64Array(out.length);
+      for (let i = 0; i < pos.length; i++) pos[i] = (base.in + audioFxSourceTime(i / sr, fx, p.duration, p.start, p.bpm) * base.rate) * sr;
+      for (let ch = 0; ch < out.numberOfChannels; ch++) {
+        const src = buf.getChannelData(ch), dst = out.getChannelData(ch);
+        for (let i = 0; i < dst.length; i++) {
+          const at = pos[i], lo = Math.floor(at), frac = at - lo;
+          dst[i] = (src[lo] ?? 0) * (1 - frac) + (src[lo + 1] ?? 0) * frac;
+        }
+      }
+      processedReady.set(key, out);
+      return out;
+    }) : p.remap ? mappedBuffer(p).then((buf) => { if (buf && stretched.has(key)) processedReady.set(key, buf); return buf; }) : getAudioBuffer(p.url).then(async (src) => {
       if (!src) return null;
       const a = Math.max(0, Math.floor(p.in * src.sampleRate));
       const b = Math.min(src.length, Math.ceil(audioSourceEnd(p) * src.sampleRate));
@@ -380,7 +412,7 @@ function sourceFor(p: AudioPlanItem): Promise<{ buf: AudioBuffer; p: AudioPlanIt
       processedReady.delete(old);
     }
   }
-  return job.then((buf) => (buf ? { buf, p: { ...p, in: 0, rate: p.keepPitch ? 1 : p.rate } } : null));
+  return job.then((buf) => (buf ? { buf, p: { ...p, in: 0, rate: timeFx(p).length || p.keepPitch ? 1 : p.rate } } : null));
 }
 
 function connectChannels(ctx: BaseAudioContext, src: AudioBufferSourceNode, buf: AudioBuffer, mode: AudioPlanItem['channels']): AudioNode {
@@ -438,6 +470,85 @@ function sideStage(ctx: BaseAudioContext, input: AudioNode, buf: AudioBuffer, p:
   return merge;
 }
 
+function effectStage(ctx: BaseAudioContext, input: AudioNode, p: AudioPlanItem, s: Sched): AudioNode {
+  let stage = input;
+  const active = (fx: AudioFx, local: number) => fxWindow(fx.timing, local, p.duration, p.start) ? 1 : 0;
+  const value = (fx: AudioFx, name: string) => fx.params[name] ?? 0;
+  const automate = (param: AudioParam, fx: AudioFx, name: string, range: [number, number], fallback: number) =>
+    setParam(param, fx.keys?.[name], fx.params[name] ?? fallback, (v) => Math.max(range[0], Math.min(range[1], v)), s);
+  /** 依時間設定 AudioParam：拖播放頭時是定值，播放時是曲線 */
+  const drive = (param: AudioParam, fn: (local: number) => number) => {
+    if ('local' in s) param.value = fn(s.local);
+    else param.setValueCurveAtTime(curve(s.local0, s.dur, fn), s.when, s.dur);
+  };
+  for (const fx of p.fx ?? []) {
+    if (fx.enabled === false || fx.type === 'duck' || fx.type === 'tapeStop' || fx.type === 'stutter') continue;
+    // 回聲 / 殘響：作用範圍控制「送進去的聲音」，範圍結束後尾音照樣響完；濾波類直接切換乾 / 濕
+    const tail = fx.type === 'echo' || fx.type === 'reverb';
+    const send = ctx.createGain(), dry = ctx.createGain(), wet = ctx.createGain(), sum = ctx.createGain();
+    stage.connect(dry).connect(sum);
+    stage.connect(send);
+    let processed: AudioNode = send;
+    if (fx.type === 'lowpass' || fx.type === 'highpass') {
+      const filter = ctx.createBiquadFilter();
+      filter.type = fx.type;
+      automate(filter.frequency, fx, 'frequency', [20, 20000], fx.type === 'lowpass' ? 1200 : 200);
+      automate(filter.Q, fx, 'resonance', [0.1, 20], 0.7);
+      processed.connect(filter); processed = filter;
+    } else if (fx.type === 'eq') {
+      const bands: [BiquadFilterType, number, string][] = [['lowshelf', 200, 'low'], ['peaking', 1000, 'mid'], ['highshelf', 5000, 'high']];
+      for (const [type, freq, name] of bands) {
+        const band = ctx.createBiquadFilter(); band.type = type; band.frequency.value = freq;
+        automate(band.gain, fx, name, [-24, 24], 0);
+        processed.connect(band); processed = band;
+      }
+    } else if (fx.type === 'echo') {
+      const delay = ctx.createDelay(2.1), feedback = ctx.createGain();
+      automate(delay.delayTime, fx, 'time', [0.05, 2], 0.5);
+      automate(feedback.gain, fx, 'feedback', [0, 0.85], 0.4);
+      processed.connect(delay); delay.connect(feedback).connect(delay); processed = delay;
+    } else if (fx.type === 'reverb') {
+      const convolver = ctx.createConvolver();
+      convolver.buffer = reverbImpulse(ctx, Math.max(0.1, Math.min(5, value(fx, 'length') || 1.5)));
+      processed.connect(convolver); processed = convolver;
+    }
+    processed.connect(wet).connect(sum);
+    const mix = (local: number) => tail ? Math.max(0, Math.min(1, fx.keys?.mix?.length ? evalKeys(fx.keys.mix, local) : value(fx, 'mix'))) : 1;
+    if (!fx.timing && !fx.keys?.mix?.length) {
+      dry.gain.value = 1 - mix(0); wet.gain.value = mix(0);
+    } else if (tail) {
+      drive(send.gain, (local) => active(fx, local));
+      drive(wet.gain, mix);
+      drive(dry.gain, (local) => 1 - mix(local) * active(fx, local));
+    } else {
+      drive(wet.gain, (local) => active(fx, local));
+      drive(dry.gain, (local) => 1 - active(fx, local));
+    }
+    stage = sum;
+  }
+  return stage;
+}
+
+/** 殘響用的合成脈衝響應（固定種子的雜訊 × 衰減），同一個長度只算一次 */
+const impulses = new WeakMap<BaseAudioContext, Map<number, AudioBuffer>>();
+function reverbImpulse(ctx: BaseAudioContext, seconds: number): AudioBuffer {
+  let byLen = impulses.get(ctx);
+  if (!byLen) impulses.set(ctx, byLen = new Map());
+  const key = Math.round(seconds * 100);
+  let buf = byLen.get(key);
+  if (buf) return buf;
+  buf = ctx.createBuffer(2, Math.ceil(seconds * ctx.sampleRate), ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      const noise = Math.sin(i * 12.9898 + ch * 78.233) * 43758.5453;
+      data[i] = ((noise - Math.floor(noise)) * 2 - 1) * (1 - i / data.length) ** 2;
+    }
+  }
+  byLen.set(key, buf);
+  return buf;
+}
+
 function curve(from: number, duration: number, fn: (local: number) => number): Float32Array {
   const n = Math.max(2, Math.ceil(duration / 0.01) + 1);
   const values = new Float32Array(n);
@@ -492,16 +603,18 @@ function schedule(ctx: BaseAudioContext, dest: AudioNode, buf: AudioBuffer, p: A
     }
   }
   connectChannels(ctx, src, buf, p.channels).connect(g);
-  sideStage(ctx, g, buf, p, { local0, when, dur }).connect(dest);
+  const out = effectStage(ctx, sideStage(ctx, g, buf, p, { local0, when, dur }), p, { local0, when, dur });
+  out.connect(dest);
   src.start(when, offset, dur * p.rate);
-  return src;
+  return { src, out };
 }
 
 // ───────────── 預覽播放（Web Audio：用 AudioContext 的時鐘排程，不會因為 <audio> 元素對時而卡頓）─────────────
 
 let actx: AudioContext | null = null;
 /** 正在播放 / 排程中的聲音：key = 這段聲音的所有參數；內容改了只換掉變動的那幾段，其他繼續播（不會卡頓） */
-type LiveItem = { node: AudioBufferSourceNode | null; dead: boolean };
+/** out = 特效鏈的出口（回聲 / 殘響尾音在片段結束後還會響，停止時要一起斷開） */
+type LiveItem = { node: AudioBufferSourceNode | null; out?: AudioNode; dead: boolean };
 let live = new Map<string, LiveItem>();
 /** 目前排程對應的時間軸起點與 context 時間 */
 let anchor: { t0: number; c0: number } | null = null;
@@ -512,7 +625,7 @@ let modMap: { src: Module[] | null; map: Map<string, Module> } = { src: null, ma
 let prepTimer: ReturnType<typeof setTimeout> | undefined;
 
 const planKey = (p: AudioPlanItem) =>
-  `${p.url}|${p.start}|${p.duration}|${p.in}|${p.rate}|${p.volume}|${p.fadeIn}|${p.fadeOut}|${p.keepPitch}|${p.pan ?? 0}|${p.volL ?? 1}|${p.volR ?? 1}|${p.channels ?? ''}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}|${JSON.stringify(p.keys ?? {})}`;
+  `${p.url}|${p.start}|${p.duration}|${p.in}|${p.rate}|${p.volume}|${p.fadeIn}|${p.fadeOut}|${p.keepPitch}|${p.pan ?? 0}|${p.volL ?? 1}|${p.volR ?? 1}|${p.channels ?? ''}|${p.pitch ?? 0}|${JSON.stringify(p.regions ?? [])}|${JSON.stringify(p.keys ?? {})}|${JSON.stringify(p.fx ?? [])}|${p.bpm ?? 120}`;
 
 /** 拖曳編輯中（例如拉音符長度）：不重算聲音，先繼續播上一個結果，放開再更新 */
 let holding = false;
@@ -530,6 +643,7 @@ function killItem(it: LiveItem) {
   if (!it.node) return;
   try { it.node.stop(); } catch { /* 還沒開始 */ }
   it.node.disconnect();
+  it.out?.disconnect();
 }
 
 // ───────────── 預覽音量：只影響播放 / 拖播放頭時聽到的聲音，匯出不受影響 ─────────────
@@ -585,7 +699,8 @@ function reconcile(ctx: AudioContext, plan: AudioPlanItem[]) {
     next.set(key, it);
     void sourceFor(p).then((r) => {
       if (!r || it.dead) return;
-      it.node = schedule(ctx, monitorOut(ctx), r.buf, r.p, t0, c0);
+      const s = schedule(ctx, monitorOut(ctx), r.buf, r.p, t0, c0);
+      if (s) { it.node = s.src; it.out = s.out; }
     });
   }
   const kept = new Set(next.values());
@@ -649,7 +764,7 @@ function scrubGrain(ctx: AudioContext, plan: AudioPlanItem[], t: number) {
     g.gain.setValueAtTime(vol, now + GRAIN - 0.015);
     g.gain.linearRampToValueAtTime(0, now + GRAIN);
     connectChannels(ctx, src, buf, p.channels).connect(g);
-    sideStage(ctx, g, buf, p, { local }).connect(monitorOut(ctx));
+    effectStage(ctx, sideStage(ctx, g, buf, p, { local }), p, { local }).connect(monitorOut(ctx));
     src.start(now, offset);
     src.stop(now + GRAIN + 0.01);
     src.onended = () => g.disconnect();

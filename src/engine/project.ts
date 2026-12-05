@@ -10,7 +10,7 @@ import { colorBlob } from './colorBlob';
 import { usePrefs } from '../prefs';
 import { PackError, readPack, writePack, type PackProgress } from './ybeatPack';
 import { pruneCaches } from './storageUsage';
-import { useAutoEdit } from './autoEditSettings';
+import { emptyTakeSets, useAutoEdit } from './autoEditSettings';
 import { clearProxyBlobs, deleteProxyBlob, proxyBlobIds } from './proxyStore';
 import { validateProject } from './projectValidate';
 import { loadUpgradedLocalProject } from './localUpgrade';
@@ -76,26 +76,23 @@ interface Saved extends Omit<ProjectDoc, 'anims' | 'markers' | 'format'> {
 
 export const projectAnims = (data: { anims?: AnimItem[] }): AnimItem[] => data.anims ?? [];
 
-type AutoEditPart = Pick<AeDoc, 'pick' | 'segs'> & Partial<Omit<AeDoc, 'pick' | 'segs'>>;
+type AutoEditPart = Partial<AeDoc>;
 const autoEditPart = (): AutoEditPart => aeDocOf(useAutoEdit.getState());
 /** 載入 / 開新專案：素材清單換成這個專案的（不存在的素材拿掉） */
 function setAutoEditPart(p: AutoEditPart | undefined, media: { id: string }[]) {
   const ids = new Set(media.map((m) => m.id));
-  const mediaSets = p?.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.filter((g) => ids.has(g.mediaId)) }));
-  const hasDefaultSet = !!p?.defaultMediaSetId && (p.defaultMediaSetId === 'default' || mediaSets?.some((ms) => ms.id === p.defaultMediaSetId));
-  const poolIds = new Set(p?.pools?.map((pool) => pool.id) ?? []);
-  const defaultPools = p?.defaultPools && Object.fromEntries(Object.entries(p.defaultPools).filter(([, id]) => id && poolIds.has(id))) as AutoEditPart['defaultPools'];
+  const takes = (p?.takes ?? []).map((take) => ({ ...take, sets: take.sets && { ...take.sets,
+    segs: take.sets.segs.filter((g) => ids.has(g.mediaId)),
+    mediaSets: take.sets.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.filter((g) => ids.has(g.mediaId)) })),
+  } }));
+  const openSets = takes.find((t) => t.id === p?.lastTake?.id)?.sets ?? emptyTakeSets();
   const values = aeDocOf({ ...useAutoEdit.getState(), ...p,
-    pick: p?.pick ?? 'all', segs: p?.segs ?? [], lead: p?.lead ?? null,
-    mediaSets,
-    defaultMediaSetId: hasDefaultSet ? p!.defaultMediaSetId : undefined,
-    defaultMediaSetName: p?.defaultMediaSetName,
-    pools: p?.pools, defaultPools: defaultPools && Object.keys(defaultPools).length ? defaultPools : undefined,
+    lead: p?.lead ?? null,
     canvas: p?.canvas,
-    song: p?.song ?? null, lastTake: p?.lastTake ?? null, takes: p?.takes ?? [],
+    song: p?.song ?? null, lastTake: p?.lastTake ?? null, takes,
   });
   useAutoEdit.setState({
-    ...values, segs: values.segs.filter((g) => ids.has(g.mediaId)),
+    ...values, ...openSets,
     song: values.song && ids.has(values.song.mediaId) ? values.song : null,
   });
 }

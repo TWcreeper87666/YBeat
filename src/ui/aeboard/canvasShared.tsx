@@ -1,7 +1,7 @@
 import { $t } from '../../i18n';
 import React, { useContext, useLayoutEffect } from 'react';
 
-import { ArrowLeftRight, Camera, Clapperboard, Gauge, Scissors, Sparkles } from 'lucide-react';
+import { ArrowLeftRight, Camera, Clapperboard, Gauge, GripVertical, Layers, Layers3, Scissors, Sparkles, Zap } from 'lucide-react';
 
 import { displayName } from '../../i18n';
 import { useStore } from '../../store';
@@ -64,6 +64,41 @@ export const kindIcon = (kind: BlockKind | 'cuts' | 'shots', size = 11) => {
   if (kind === 'cuts') return <Scissors size={size} className="aeb-kind-icon" />;
   return <Camera size={size} className="aeb-kind-icon" />;
 };
+export function CardHeader({ variant, name, onMove, children }: {
+  variant: 'pool' | 'joint' | 'zone' | 'group'; name: React.ReactNode;
+  onMove?: (e: React.PointerEvent<HTMLElement>) => void; children?: React.ReactNode;
+}) {
+  return <header className={variant === 'pool' ? 'aeb-settings-title' : 'aeb-canvas-card-title'}
+    title={$t('拖曳移動')} onPointerDown={onMove}>
+    <GripVertical size={13} />
+    {variant === 'pool' ? null : variant === 'joint' ? <Zap size={13} className="aeb-kind-icon" />
+      : variant === 'zone' ? <Layers size={13} className="aeb-kind-icon" /> : <Layers3 size={13} className="aeb-kind-icon" />}
+    {name}{children}
+  </header>;
+}
+export function CanvasField({ row, label, summary, children, className = '', onClick, onContextMenu, headerClick,
+  beforeIcon, actions, dataAttrs }: {
+  row: BlockKind | 'cuts' | 'shots'; label: string; summary?: string; children: React.ReactNode;
+  className?: string; onClick?: React.MouseEventHandler<HTMLElement>; onContextMenu?: React.MouseEventHandler<HTMLElement>;
+  headerClick?: React.MouseEventHandler<HTMLElement>; beforeIcon?: React.ReactNode; actions?: React.ReactNode;
+  dataAttrs?: Record<string, string>;
+}) {
+  return <section className={`aeb-canvas-field ${className}`} data-ae-row={row} {...dataAttrs}
+    onClick={onClick} onContextMenu={onContextMenu}>
+    <header onClick={headerClick}>{beforeIcon}{kindIcon(row, 12)}<strong>{$t(label)}</strong>
+      {summary && <span className="aeb-field-summary">{summary}</span>}<span className="spacer" />{actions}</header>
+    {children}
+  </section>;
+}
+export function BlockSlot({ kind, empty, drop, dataAttrs, children, emptyLabel = '拖曳項目至此' }: {
+  kind: BlockKind; empty?: boolean; drop?: 'over' | 'locked' | null; dataAttrs?: Record<string, string>;
+  children: React.ReactNode; emptyLabel?: string;
+}) {
+  return <div className={`aeb-block-slot ${kind} ${empty ? 'empty' : ''} ${drop ? `drop-${drop}` : ''}`}
+    data-slot-kind={kind} {...dataAttrs}>
+    {empty && <div className="aeb-block-slot-empty">{$t(emptyLabel)}</div>}{children}
+  </div>;
+}
 /** 畫布物件（data-node）的 z-index；沒點過的回 undefined，照 CSS 預設 */
 export const NodeZ = React.createContext<(node: string) => number | undefined>(() => undefined);
 /** Shift / Ctrl / Cmd：加入或移出多選 */
@@ -71,7 +106,7 @@ export const multiKey = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: bool
 export type StartResize = (id: string, dir: ResizeDir, startWidth: number, e: React.PointerEvent<HTMLElement>) => void;
 export function CanvasBlock({
   className, style, dataAttrs, cardRef, selected, dragging, locked,
-  onSelect, onMove, onContextMenu, onFocusCanvas, children, ports, resize,
+  onSelect, onMove, onContextMenu, onFocusCanvas, children, ports, resize, bubbleEvents = false,
 }: {
   className: string;
   style: React.CSSProperties;
@@ -88,6 +123,7 @@ export function CanvasBlock({
   children: React.ReactNode;
   ports?: React.ReactNode;
   resize?: React.ReactNode;
+  bubbleEvents?: boolean;
 }) {
   const zFor = useContext(NodeZ);
   const node = dataAttrs?.['data-node'];
@@ -97,7 +133,7 @@ export function CanvasBlock({
     style={z == null ? style : { ...style, zIndex: z }}
     {...dataAttrs}
     onPointerDown={(e) => {
-      e.stopPropagation();
+      if (!bubbleEvents) e.stopPropagation();
       const target = e.target as HTMLElement;
       if (locked && onMove && !e.currentTarget.querySelector(':scope > header')?.contains(target) && !target.closest('.aeb-link-port, .aeb-resize-handle')) {
         if (!(selected && !multiKey(e))) onSelect?.(multiKey(e));
@@ -111,7 +147,7 @@ export function CanvasBlock({
       onFocusCanvas?.();
     }}
     onClick={(e) => {
-      e.stopPropagation();
+      if (!bubbleEvents) e.stopPropagation();
       if (!(e.target as HTMLElement).closest('input, textarea, select, button, [contenteditable]')) onFocusCanvas?.();
     }}
     onContextMenu={(e) => {
@@ -125,7 +161,7 @@ export function CanvasBlock({
       }
       e.preventDefault();
       e.stopPropagation();
-      onSelect?.(false);
+      if (!selected) onSelect?.(false);
       onFocusCanvas?.();
       onContextMenu(e);
     }}>

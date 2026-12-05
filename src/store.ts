@@ -15,6 +15,7 @@ import { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, newTrack, trackAt, track
 import { audioLocalTime, audioSourceEnd, audioSourceTime, audioStretchDelta, linkedVideoKeys, retimeAudioKeys } from './engine/audioFx';
 export { DEFAULT_TRACKS, TRACK_H, displayRows, fxLevel, newTrack, trackAt, trackIndex, tracksFromOrder, visualRows, type TrackKind, type TrackState, type Tracks };
 import { splitTiming, type FxTiming, type FxTrigger } from './engine/trigger';
+import { newAudioFx, splitAudioFx, retimeAudioFx, scaleAudioFx, type AudioFx, type AudioFxType } from './engine/audioEffects';
 import { ANIM_PROPS, newKey, scaleKeyList, scaleKeyMap, splitKeys, type Ease, type Keyframe, type Keys } from './engine/keyframes';
 import { CURVE_ID, curveToKeys, parseCurve } from './engine/remapCurve';
 import { fitStart, groupFits, resolveShift, overwriteParts, insertParts, type Span } from './engine/overlap';
@@ -229,11 +230,12 @@ export interface AudioClip extends ItemBase {
   regions?: { id: string; a: number; b: number; pitch?: number; stretch?: number; gain?: number }[];
   /** 片段內秒數的關鍵影格：音量、平衡、左 / 右聲道音量 */
   keys?: Partial<Record<'volume' | 'pan' | 'volL' | 'volR', Keyframe[]>>;
+  fx?: AudioFx[];
   /** false = 不提供時間軸的節拍格線（音效之類的） */
   beats?: boolean;
 }
 
-export type ClipAudio = Pick<AudioClip, 'volume' | 'muted' | 'fadeIn' | 'fadeOut' | 'keepPitch' | 'channels' | 'pan' | 'volL' | 'volR' | 'pitch' | 'regions' | 'keys' | 'beats'>;
+export type ClipAudio = Pick<AudioClip, 'volume' | 'muted' | 'fadeIn' | 'fadeOut' | 'keepPitch' | 'channels' | 'pan' | 'volL' | 'volR' | 'pitch' | 'regions' | 'keys' | 'beats' | 'fx'>;
 
 export function clipAudioInput(c: Clip): AudioClip | undefined {
   const speed = c.remap.moduleId === 'remap-speed' ? Number(c.remap.params.speed ?? 1) : 1;
@@ -366,6 +368,10 @@ interface State {
   updateClipFx(clipId: string, fxId: string, patch: Partial<ClipFx>): void;
   removeClipFx(clipId: string, fxId: string): void;
   moveClipFx(clipId: string, fxId: string, dir: -1 | 1): void;
+  addAudioFx(id: string, type: AudioFxType): void;
+  updateAudioFx(id: string, fxId: string, patch: Partial<AudioFx>): void;
+  removeAudioFx(id: string, fxId: string): void;
+  moveAudioFx(id: string, fxId: string, dir: -1 | 1): void;
   /** 選取的影片 + 音訊建立連結 */
   linkSelected(): boolean;
   /** 取消選取項目的影音連結 */
@@ -515,7 +521,7 @@ export function stretchPatch(type: ItemType, it: AnyItem, anchor: number, s: num
   }
   if (type === 'clip') {
     const c = it as Clip;
-    const patch: Partial<Clip> = { ...base, keys: scaleKeyMap(c.keys, s), ...(c.audio ? { audio: { ...c.audio, keys: scaleKeyMap(c.audio.keys, s) } } : {}) };
+    const patch: Partial<Clip> = { ...base, keys: scaleKeyMap(c.keys, s), ...(c.audio ? { audio: { ...c.audio, keys: scaleKeyMap(c.audio.keys, s), fx: scaleAudioFx(c.audio.fx, s) } } : {}) };
     if (c.remap.moduleId === 'remap-beat' && c.remap.beat) {
       patch.remap = { ...c.remap, beat: { ...c.remap.beat, beatTimes: c.remap.beat.beatTimes.map((b) => b * s) } };
     } else if (c.remap.moduleId === CURVE_ID && c.remap.keys) {
@@ -532,7 +538,7 @@ export function stretchPatch(type: ItemType, it: AnyItem, anchor: number, s: num
     if (c.effects?.length) patch.effects = c.effects.map((f) => (f.keys ? { ...f, keys: scaleKeyMap(f.keys, s) as Record<string, Keyframe[]> } : f));
     return patch;
   }
-  if (type === 'audio') return { ...base, rate: ((it as AudioClip).rate ?? 1) / s, keys: scaleKeyMap((it as AudioClip).keys, s), regions: (it as AudioClip).regions } as Partial<AudioClip>;
+  if (type === 'audio') { const a = it as AudioClip; return { ...base, rate: (a.rate ?? 1) / s, keys: scaleKeyMap(a.keys, s), fx: scaleAudioFx(a.fx, s), regions: a.regions } as Partial<AudioClip>; }
   const f = it as FxItem;
   if (f.kind === 'remap' && f.remap) return { ...base,
     remap: f.remap.moduleId === 'remap-beat' && f.remap.beat
@@ -674,8 +680,9 @@ export const useStore = create<State>()(
           const [ka, kb] = splitKeys(c.keys ?? {}, local);
           const input = clipAudioInput(c);
           const [audioKeysA, audioKeysB] = splitKeys(c.audio?.keys ?? {}, local);
-          const audioA = c.audio && { ...c.audio, fadeOut: 0, keys: audioKeysA };
-          const audioB = c.audio && { ...c.audio, fadeIn: 0, keys: audioKeysB };
+          const [audioFxA, audioFxB] = splitAudioFx(c.audio?.fx, local, uid);
+          const audioA = c.audio && { ...c.audio, fadeOut: 0, keys: audioKeysA, fx: audioFxA };
+          const audioB = c.audio && { ...c.audio, fadeIn: 0, keys: audioKeysB, fx: audioFxB };
           const soundInB = input ? audioSourceTime(input, local) : inB;
           // 曲線模式：曲線也切兩段；後段的 in 變了，素材時間要扣回來
           let remapA = c.remap, remapB = c.remap;
@@ -710,7 +717,8 @@ export const useStore = create<State>()(
         if (type === 'audio') {
           const a = it as AudioClip;
           const [ka, kb] = splitKeys(a.keys ?? {}, local);
-          return [{ ...a, duration: local, fadeOut: 0, keys: ka, regions: a.regions }, { ...a, id: uid(), start: t, duration: a.duration - local, in: audioSourceTime(a, local), fadeIn: 0, keys: kb, regions: a.regions }];
+          const [fa, fb] = splitAudioFx(a.fx, local, uid);
+          return [{ ...a, duration: local, fadeOut: 0, keys: ka, fx: fa, regions: a.regions }, { ...a, id: uid(), start: t, duration: a.duration - local, in: audioSourceTime(a, local), fadeIn: 0, keys: kb, fx: fb, regions: a.regions }];
         }
         const f = it as FxItem;
         // 有觸發的方塊：關鍵影格是「每次觸發」的時間，兩半都照原樣保留；手動的 Hit 分到兩段
@@ -1010,6 +1018,29 @@ export const useStore = create<State>()(
         updateClip: (id, patch) => set((s) => ({ clips: s.clips.map((c) => (c.id === id && !trackLocked(s, 'clip', c.trackId) && !trackLocked(s, 'clip', patch.trackId ?? c.trackId) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
         updateClipAudio: (id, patch) => set((s) => ({ clips: s.clips.map((c) => c.id === id && c.audio && !trackLocked(s, 'clip', c.trackId) ? { ...c, audio: { ...c.audio, ...patch } } : c) })),
         updateAudio: (id, patch) => set((s) => ({ audios: s.audios.map((c) => (c.id === id && !trackLocked(s, 'audio', c.trackId) && !trackLocked(s, 'audio', patch.trackId ?? c.trackId) ? { ...c, ...(c.locked ? unGeo(patch) : patch) } : c)) })),
+        addAudioFx: (id, type) => {
+          if (type === 'duck') return;
+          const fx = newAudioFx(uid(), type);
+          const a = audioInputOf(get(), id);
+          if (a) get().updateAudioFx(id, fx.id, { ...fx });
+        },
+        updateAudioFx: (id, fxId, patch) => set((s) => {
+          const edit = (fx: AudioFx[] = []) => fx.some((f) => f.id === fxId)
+            ? fx.map((f) => f.id === fxId ? { ...f, ...patch } : f)
+            : 'type' in patch && patch.type ? [...fx, patch as AudioFx] : fx;
+          return {
+            audios: s.audios.map((a) => a.id === id && !a.locked && !trackLocked(s, 'audio', a.trackId) ? { ...a, fx: edit(a.fx) } : a),
+            clips: s.clips.map((c) => c.id === id && c.audio && !c.locked && !trackLocked(s, 'clip', c.trackId) ? { ...c, audio: { ...c.audio, fx: edit(c.audio.fx) } } : c),
+          };
+        }),
+        removeAudioFx: (id, fxId) => set((s) => ({
+          audios: s.audios.map((a) => a.id === id && !a.locked && !trackLocked(s, 'audio', a.trackId) ? { ...a, fx: a.fx?.filter((f) => f.id !== fxId) } : a),
+          clips: s.clips.map((c) => c.id === id && c.audio && !c.locked && !trackLocked(s, 'clip', c.trackId) ? { ...c, audio: { ...c.audio, fx: c.audio.fx?.filter((f) => f.id !== fxId) } } : c),
+        })),
+        moveAudioFx: (id, fxId, dir) => set((s) => {
+          const move = (fx: AudioFx[] | undefined) => { if (!fx) return fx; const out = [...fx], i = out.findIndex((f) => f.id === fxId), j = i + dir; if (i >= 0 && j >= 0 && j < out.length) [out[i], out[j]] = [out[j], out[i]]; return out; };
+          return { audios: s.audios.map((a) => a.id === id && !a.locked && !trackLocked(s, 'audio', a.trackId) ? { ...a, fx: move(a.fx) } : a), clips: s.clips.map((c) => c.id === id && c.audio && !c.locked && !trackLocked(s, 'clip', c.trackId) ? { ...c, audio: { ...c.audio, fx: move(c.audio.fx) } } : c) };
+        }),
         stretchAudioNote: (id, sourceA, sourceB, amount, edge = 'right') => set((s) => {
           const owner = s.clips.find((c) => c.id === id && c.audio);
           const clip = owner ? clipAudioInput(owner) : s.audios.find((c) => c.id === id);
@@ -1053,11 +1084,11 @@ export const useStore = create<State>()(
           };
           const hasStretch = nextRegions.some((r) => Math.abs((r.stretch ?? 1) - 1) > 1e-6);
           return { audios: s.audios.map((c) => c.id === id && !owner
-            ? { ...c, start: c.start + leftShift, duration: c.duration + delta, regions: nextRegions, keys: retimeAudioKeys(c.keys, from, to, delta) }
+            ? { ...c, start: c.start + leftShift, duration: c.duration + delta, regions: nextRegions, keys: retimeAudioKeys(c.keys, from, to, delta), fx: retimeAudioFx(c.fx, from, to, delta) }
             : shift.has(c.id) || linkedAudioShift.has(c.id) ? { ...c, start: c.start + delta } : c),
           ...(video ? { clips: s.clips.map((c) => c.id === video.id ? { ...c, start: c.start + leftShift, duration: c.duration + delta, rate: clip.rate,
               keys: retimeKeys(c.keys), effects: c.effects?.map((f) => f.keys ? { ...f, keys: retimeKeys(f.keys) as Record<string, Keyframe[]> } : f),
-              ...(owner ? { audio: { ...c.audio!, regions: nextRegions, keys: retimeAudioKeys(c.audio?.keys, from, to, delta) } } : {}), remap: hasStretch
+              ...(owner ? { audio: { ...c.audio!, regions: nextRegions, keys: retimeAudioKeys(c.audio?.keys, from, to, delta), fx: retimeAudioFx(c.audio?.fx, from, to, delta) } } : {}), remap: hasStretch
                 ? { moduleId: CURVE_ID, params: {}, keys: linkedVideoKeys(nextAudio, c.in) }
                 : Math.abs(clip.rate / (c.rate ?? 1) - 1) < 1e-6
                   ? { moduleId: 'remap-none', params: {} }

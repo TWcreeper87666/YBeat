@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect } from 'react';
-import { ChevronDown, Minus, Plus, Redo2, Undo2 } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { Backpack, ChevronDown, Minus, Plus, Redo2, Undo2 } from 'lucide-react';
 import { $t } from '../../i18n';
 import { useSession } from '../../sessionStore';
 import { makeClip, projectDuration, useStore } from '../../store';
 import { blocksOf } from '../../engine/takes';
 import { generateAutoEdit, songSource, useAutoEditRun, editZones } from '../../engine/autoEditApply';
-import { openTake, useAutoEdit } from '../../engine/autoEditSettings';
+import { emptyTakeSets, openTake, useAutoEdit } from '../../engine/autoEditSettings';
 import { ensurePrep, loadBoardMusic, useAeBoardEdit } from '../../engine/aeBoardEdit';
 import { redo, undo, useHistory } from '../../engine/history';
 import { groupsIn } from '../dockTree';
@@ -18,6 +18,7 @@ import { closeSource } from '../SourcePanel';
 import { AeStylePanel } from '../AutoEditPanel';
 
 export function AeBoardPanel() {
+  const backpackOpen = useLayout((s) => s.aebBackpackOpen);
   const visible = useDock((s) => groupsIn(s.layout).some((g) => g.active === 'auto'));
   const { view, board, plan, preparing, error } = useAeBoardEdit();
   const take = useAutoEdit((s) => s.lastTake);
@@ -70,8 +71,15 @@ export function AeBoardPanel() {
           loose: st.canvas.loose && Object.fromEntries(Object.entries(st.canvas.loose).filter(([key]) => key !== t.id)),
           order: st.canvas.order && Object.fromEntries(Object.entries(st.canvas.order).filter(([key]) => !key.startsWith(`${t.id}:`))),
         };
-        st.set({ takes: st.takes.filter((x) => x.id !== t.id), canvas,
-          ...(st.lastTake?.id === t.id ? { lastTake: null } : {}) });
+        const idx = st.takes.findIndex((x) => x.id === t.id);
+        const rest = st.takes.filter((x) => x.id !== t.id);
+        const wasOpen = st.lastTake?.id === t.id;
+        // 刪掉正在編輯的版本：換到旁邊那一版
+        const next = wasOpen ? rest[Math.min(idx, rest.length - 1)] : undefined;
+        // 刪光了：歌只留素材和範圍，分段、段落進場、編排都清掉，新的一版從頭來
+        st.set({ takes: rest, canvas,
+          ...(wasOpen && !next ? { lastTake: null, song: st.song && { mediaId: st.song.mediaId, a: st.song.a, b: st.song.b }, ...emptyTakeSets() } : {}) });
+        if (next) openTake(next.id);
       } },
     ] }))); };
   return <div className="aeb-panel" data-key-scope="aeboard">
@@ -80,6 +88,7 @@ export function AeBoardPanel() {
       <button className="tbtn" disabled={!takes.length} onClick={versions}>{takes.find((t) => t.id === take?.id)?.name ?? $t('版本')}<ChevronDown size={12} /></button>
       <span className="sep" /><button className="tbtn" disabled={!canUndo} title={$t('復原')} onClick={undo}><Undo2 size={14} /></button>
       <button className="tbtn" disabled={!canRedo} title={$t('重做')} onClick={redo}><Redo2 size={14} /></button>
+      <button className={`tbtn ${backpackOpen ? 'on' : ''}`} title={$t('背包')} onClick={() => useLayout.getState().set({ aebBackpackOpen: !backpackOpen })}><Backpack size={14} /></button>
       {preparing && <span className="aeb-preparing">{$t('準備中…')}</span>}
       <span className="spacer" />
       <AeStylePanel compact />
@@ -90,6 +99,6 @@ export function AeBoardPanel() {
         <button title={$t('放大')} onClick={() => window.dispatchEvent(new CustomEvent('ae-board-zoom', { detail: 1.2 }))}><Plus size={12} /></button>
       </div>
     </div>
-    <BlockCanvas start={start} seek={seek} emptyMessage={view && board && plan ? null : (error ?? (preparing ? $t('準備編排…') : $t('還沒產生')))} />
+    <BlockCanvas start={start} seek={seek} backpackOpen={backpackOpen} emptyMessage={!takes.length ? $t('還沒產生') : view && board && plan ? null : (error ?? (preparing ? $t('準備編排…') : $t('還沒產生')))} />
   </div>;
 }

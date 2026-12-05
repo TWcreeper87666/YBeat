@@ -38,6 +38,31 @@ export function audioSourceTime(a: Timing, local: number, sourceEnd = audioSourc
   return (lo + hi) / 2;
 }
 
+/** Source time at each displayed column edge, walking stretched regions once. */
+export function audioWaveformSourceTimes(a: Timing, localStart: number, localSpan: number, width: number): Float64Array {
+  const end = audioSourceEnd(a);
+  const times = new Float64Array(width + 1);
+  if (!a.regions?.some((r) => Math.abs(stretch(r) - 1) > 1e-6)) {
+    for (let x = 0; x <= width; x++)
+      times[x] = Math.max(a.in, Math.min(end, a.in + (localStart + (x / width) * localSpan) * speed(a)));
+    return times;
+  }
+  const sources = [a.in, end, ...(a.regions ?? []).flatMap((r) => [r.a, r.b])]
+    .filter((t) => t >= a.in && t <= end).sort((x, y) => x - y)
+    .filter((t, i, list) => i === 0 || t > list[i - 1]);
+  const locals = sources.map((t) => audioLocalTime(a, t));
+  if (sources.length < 2) { times.fill(a.in); return times; }
+  let segment = 0;
+  for (let x = 0; x <= width; x++) {
+    const local = localStart + (x / width) * localSpan;
+    while (segment < locals.length - 2 && local > locals[segment + 1]) segment++;
+    const length = locals[segment + 1] - locals[segment];
+    times[x] = local <= 0 ? a.in : local >= a.duration ? end
+      : length > 0 ? sources[segment] + (local - locals[segment]) * (sources[segment + 1] - sources[segment]) / length : sources[segment];
+  }
+  return times;
+}
+
 /** 片段開頭往後移 shift 秒（時間軸秒；負的 = 往前拉長）之後的素材起點 */
 export function audioShiftIn(a: Timing, shift: number): number {
   if (shift >= 0) return Math.max(0, audioSourceTime(a, shift));

@@ -4,11 +4,12 @@ import type { Module } from '../modules/builtin';
 import type { AeDoc } from './projectDoc';
 import { TIMELINE_KEYS, type ProjectDoc, type Timeline } from './projectDoc';
 import { ITEM_ORDER, ITEM_TYPES, LIST, type ValidationContext } from './itemTypes';
+import { AUDIO_EFFECTS } from './audioEffects';
 
 export interface ValidProject extends Omit<ProjectDoc, 'anims' | 'markers' | 'format'> {
   anims?: ProjectDoc['anims']; markers?: ProjectDoc['markers']; format?: ProjectDoc['format'];
   modules?: Module[];
-  autoEdit?: Pick<AeDoc, 'pick' | 'segs'> & Partial<Omit<AeDoc, 'pick' | 'segs'>>;
+  autoEdit?: Partial<AeDoc>;
 }
 
 /** Throws with the path of the first invalid field. No store or browser state is touched. */
@@ -188,6 +189,20 @@ export function validateProject(input: unknown): ValidProject {
       const list = value[LIST[type]];
       list.forEach((item, i) => ITEM_TYPES[type].validate(item, `${base}${LIST[type]}[${i}]`, ctx));
     }
+    const checkAudioFx = (raw: unknown, path: string) => {
+      if (raw === undefined) return;
+      const list = arr(raw, path); unique(list, path);
+      list.forEach((item, i) => {
+        const at = `${path}[${i}]`, fx = obj(item, at);
+        if (!(String(fx.type) in AUDIO_EFFECTS) && fx.type !== 'duck') fail(`${at}.type`);
+        for (const [name, value] of Object.entries(obj(fx.params, `${at}.params`))) finite(value, `${at}.params.${name}`);
+        if (fx.enabled !== undefined && typeof fx.enabled !== 'boolean') fail(`${at}.enabled`);
+        if (fx.keys !== undefined) for (const [name, rawKeys] of Object.entries(obj(fx.keys, `${at}.keys`))) arr(rawKeys, `${at}.keys.${name}`).forEach((key, j) => { const k = obj(key, `${at}.keys.${name}[${j}]`); id(k.id, `${at}.keys.${name}[${j}].id`); num(k.t, `${at}.keys.${name}[${j}].t`); finite(k.v, `${at}.keys.${name}[${j}].v`); });
+        if (fx.timing !== undefined) { const timing = obj(fx.timing, `${at}.timing`); if (timing.kind === 'hits') arr(timing.hits, `${at}.timing.hits`).forEach((h, j) => { const hit = obj(h, `${at}.timing.hits[${j}]`); num(hit.t, `${at}.timing.hits[${j}].t`); num(hit.d, `${at}.timing.hits[${j}].d`); }); else if (timing.kind === 'beat') { num(timing.every, `${at}.timing.every`); num(timing.d, `${at}.timing.d`); } else fail(`${at}.timing.kind`); }
+      });
+    };
+    value.audios.forEach((a, i) => checkAudioFx(a.fx, `${base}audios[${i}].fx`));
+    value.clips.forEach((c, i) => checkAudioFx(c.audio?.fx, `${base}clips[${i}].audio.fx`));
     const drive = (effect: unknown, path: string) => {
       const fx = obj(effect, path);
       if (fx.audio === undefined) return;
@@ -215,7 +230,7 @@ export function validateProject(input: unknown): ValidProject {
   markers.forEach((x, i) => { const v = obj(x, `markers[${i}]`); num(v.t, `markers[${i}].t`); str(v.name, `markers[${i}].name`); });
   if (p.format !== undefined) { const f = obj(p.format, 'format'); num(f.w, 'format.w'); num(f.h, 'format.h'); }
   if (p.autoEdit !== undefined) {
-    const ae = obj(p.autoEdit, 'autoEdit'); if (ae.pick !== 'all' && ae.pick !== 'list') fail('autoEdit.pick');
+    const ae = obj(p.autoEdit, 'autoEdit'); if (ae.pick !== undefined && ae.pick !== 'all' && ae.pick !== 'list') fail('autoEdit.pick');
     const validateFocuses = (seg: Record<string, unknown>, path: string) => {
       if (seg.focuses === undefined) return;
       arr(seg.focuses, `${path}.focuses`).forEach((entry, index) => {
@@ -226,7 +241,7 @@ export function validateProject(input: unknown): ValidProject {
           x - w / 2 < -.000001 || y - h / 2 < -.000001 || x + w / 2 > 1.000001 || y + h / 2 > 1.000001) fail(at);
       });
     };
-    const segs = arr(ae.segs, 'autoEdit.segs'); unique(segs, 'autoEdit.segs');
+    const segs = ae.segs === undefined ? [] : arr(ae.segs, 'autoEdit.segs'); unique(segs, 'autoEdit.segs');
     segs.forEach((x, i) => { const path = `autoEdit.segs[${i}]`, v = obj(x, path); ref(v.mediaId, mediaIds, `${path}.mediaId`); time(v, path, ['a', 'b']); validateFocuses(v, path); });
     if (ae.mediaSets !== undefined) {
       const sets = arr(ae.mediaSets, 'autoEdit.mediaSets'); unique(sets, 'autoEdit.mediaSets');
@@ -250,6 +265,30 @@ export function validateProject(input: unknown): ValidProject {
       for (const [kind, list] of Object.entries({ clips: cs, effects: es, audios: as, anims: ans })) unique(list, `${path}.${kind}`);
       timeline({ clips: cs, effects: es, audios: as, anims: ans, tracks: tt } as unknown as Timeline, `${path}.`);
       validateSong(t.song, `${path}.song`);
+      if (t.sets !== undefined) {
+        const sets = obj(t.sets, `${path}.sets`);
+        if (sets.pick !== 'all' && sets.pick !== 'list') fail(`${path}.sets.pick`);
+        const ownSegs = arr(sets.segs, `${path}.sets.segs`); unique(ownSegs, `${path}.sets.segs`);
+        ownSegs.forEach((g, j) => { const sp = `${path}.sets.segs[${j}]`, v = obj(g, sp); ref(v.mediaId, mediaIds, `${sp}.mediaId`); time(v, sp, ['a', 'b']); validateFocuses(v, sp); });
+        if (sets.mediaSets !== undefined) {
+          const ownMediaSets = arr(sets.mediaSets, `${path}.sets.mediaSets`); unique(ownMediaSets, `${path}.sets.mediaSets`);
+          ownMediaSets.forEach((g, j) => { const sp = `${path}.sets.mediaSets[${j}]`, v = obj(g, sp);
+            str(v.name, `${sp}.name`); if (v.pick !== 'all' && v.pick !== 'list') fail(`${sp}.pick`);
+            const list = arr(v.segs, `${sp}.segs`); unique(list, `${sp}.segs`);
+            list.forEach((entry, k) => { const ep = `${sp}.segs[${k}]`, seg = obj(entry, ep); ref(seg.mediaId, mediaIds, `${ep}.mediaId`); time(seg, ep, ['a', 'b']); validateFocuses(seg, ep); });
+          });
+        }
+        if (sets.defaultMediaSetId !== undefined) id(sets.defaultMediaSetId, `${path}.sets.defaultMediaSetId`);
+        if (sets.defaultMediaSetName !== undefined) str(sets.defaultMediaSetName, `${path}.sets.defaultMediaSetName`);
+        if (sets.pools !== undefined) {
+          const pools = arr(sets.pools, `${path}.sets.pools`); unique(pools, `${path}.sets.pools`);
+          pools.forEach((entry, j) => { const pp = `${path}.sets.pools[${j}]`, pool = obj(entry, pp);
+            str(pool.name, `${pp}.name`); if (!['tr', 'speed', 'pop'].includes(String(pool.kind))) fail(`${pp}.kind`);
+            obj(pool.w, `${pp}.w`);
+          });
+        }
+        if (sets.defaultPools !== undefined) obj(sets.defaultPools, `${path}.sets.defaultPools`);
+      }
     });
   }
   return input as ValidProject;

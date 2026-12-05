@@ -1,6 +1,11 @@
 import { $t, keyLabel } from '../i18n';
-import { ArrowLeftRight, Check, ChevronRight, Clapperboard, Gauge, GripVertical, Sparkles } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCanvasZoom } from './aeboard/canvasZoom';
+import { libraryBlock } from './aeboard/libraryBlock';
+import { Piece } from './aeboard/Piece';
+import { PieceControls } from './aeboard/PieceControls';
+import { clampCanvasWidth, pieceLabel } from './aeboard/canvasShared';
 import { closeMenu, openMenu, useConfirm, useDrag, useMenu, useToast, type MenuItem } from './uiStore';
 import { installFocusGuard, isTextField } from './focus';
 import { Check as ToggleCheck } from './Toggle';
@@ -153,17 +158,18 @@ export function MenuBar({ menus }: { menus: { label: string; items: () => MenuIt
 
 export function DragGhost() {
   const drag = useDrag((s) => s.drag);
+  const canvasZoom = useCanvasZoom();
   if (!drag || drag.payload.kind === 'files') return null;
   if (drag.visual === 'aeb') {
-    const kind = drag.payload.kind === 'anim' ? 'pop' : drag.payload.kind === 'module'
-      ? drag.payload.moduleKind === 'effect' ? 'fx' : drag.payload.moduleKind === 'transition' ? 'tr' : 'speed' : 'fx';
-    const content = document.querySelector<HTMLElement>('.ae-tab .aeb-canvas-content');
-    const zoom = content ? new DOMMatrixReadOnly(getComputedStyle(content).transform).a : 1;
-    return <div className={`aeb-pointer-block ${kind}`} style={{ left: drag.x, top: drag.y, transform: `translate(-50%, -50%) scale(${zoom})` }}>
-      <GripVertical size={12} />
-      {kind === 'tr' ? <ArrowLeftRight size={12} /> : kind === 'speed' ? <Gauge size={12} />
-        : kind === 'pop' ? <Clapperboard size={12} /> : <Sparkles size={12} />}
-      <span>{drag.label}</span>
+    // 拖曳中就是放下後的那塊散落方塊（同一個元件、同一個名稱）
+    const block = libraryBlock(drag.payload);
+    if (!block) return null;
+    const zoom = document.querySelector('.ae-tab .aeb-canvas-content') ? canvasZoom : 1;
+    const width = clampCanvasWidth('loose', 320);
+    const loose = { ...block, id: 'drag', x: 0, y: 0, width };
+    return <div className="aeb-drag-piece" style={{ left: drag.x, top: drag.y, width, transform: `translate(-50%, -50%) scale(${zoom})` }}>
+      <Piece kind={block.kind} value={block.value} label={pieceLabel(block.kind, block.value)} className={`aeb-loose-block ${block.kind}`}
+        controls={<PieceControls block={loose} change={() => {}} />} />
     </div>;
   }
   const ok = !!drag.target && !(drag.target.kind === 'clip' && !drag.target.valid);

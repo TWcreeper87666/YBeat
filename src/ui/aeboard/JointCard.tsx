@@ -2,9 +2,8 @@ import { $t } from '../../i18n';
 import { useShallow } from 'zustand/react/shallow';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { Dices, GripVertical, ImagePlus, Lock, Plus, Unlock, X, Zap } from 'lucide-react';
+import { Dices, ImagePlus, Lock, Plus, Unlock, X } from 'lucide-react';
 
-import { displayName } from '../../i18n';
 import { useStore, type Media } from '../../store';
 import { captureVideoFrameImage } from '../../engine/media';
 
@@ -23,8 +22,7 @@ import { matteDataId } from '../../engine/finalMatte';
 
 import { AnimMediaPicker } from '../AnimMediaPicker';
 
-import { SPEED_NAMES, type SpeedVariant } from '../../engine/speedRamp';
-import { ALL_ANIM_TEMPLATES, animDisplayName } from '../PopPicker';
+import { ALL_ANIM_TEMPLATES } from '../PopPicker';
 
 import { usePrefs } from '../../prefs';
 
@@ -35,7 +33,48 @@ import { speedOptionIds } from '../../engine/beatRemap';
 import { openBlockPicker } from './blockPicker';
 import { Piece } from './Piece';
 
-import { CanvasBlock, ResizeHandles, useFieldMins, kindIcon, JOINT_TOP, CANVAS_SIZE_LIMITS, type BlockToken, type DropHint, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
+import { CanvasBlock, CardHeader, BlockSlot, ResizeHandles, useFieldMins, kindIcon, pieceLabel, JOINT_TOP, CANVAS_SIZE_LIMITS, type BlockToken, type DropHint, type PieceDrag, type Point, type MoveBlock, type StartResize, type SelectedPiece } from './canvasShared';
+
+export function JointChoiceField({ kind, poolSelect, slot, onPick, locked = false }: {
+  kind: 'pop' | 'speed'; poolSelect?: React.ReactNode; slot: React.ReactNode;
+  onPick: (e: React.MouseEvent<HTMLButtonElement>) => void; locked?: boolean;
+}) {
+  return <section className="aeb-canvas-field" data-ae-row={kind}>
+    <header>{kindIcon(kind, 12)}<strong>{$t(kind === 'pop' ? '跳出動畫' : '進場變速')}</strong><span className="spacer" />
+      <button title={$t('選擇')} disabled={locked} onClick={onPick}><Plus size={13} /></button></header>
+    {poolSelect}{slot}
+  </section>;
+}
+
+export function JointChoiceSlot({ kind, cardId, id, label, selected, dragging, drop, dataAttrs, onSelect,
+  onPointerDown, onContextMenu, onRemove, removeDisabled }: {
+  kind: 'pop' | 'speed'; cardId: string; id?: string; label: string; selected?: boolean; dragging?: boolean;
+  drop?: 'over' | 'locked' | null; dataAttrs?: Record<string, string>;
+  onSelect?: React.MouseEventHandler<HTMLDivElement>; onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onContextMenu?: React.MouseEventHandler<HTMLDivElement>; onRemove?: () => void; removeDisabled?: boolean;
+}) {
+  return <BlockSlot kind={kind} empty={!id} emptyLabel="拖曳取代" drop={drop} dataAttrs={dataAttrs ?? { 'data-ae-zone': cardId, 'data-ae-joint': '1' }}>
+    {id && <Piece kind={kind} value={id} label={label} className={`aeb-canvas-weight ${dragging ? 'dragging' : ''} ${selected ? 'selected' : ''}`}
+      onClick={onSelect} onPointerDown={onPointerDown} onContextMenu={onContextMenu}
+      onRemove={onRemove} removeDisabled={removeDisabled} />}
+  </BlockSlot>;
+}
+export function JointPoolSelect({ pools, defaultId, value, disabled, onChange }: {
+  pools: AeBlockPool[]; defaultId?: string; value?: string; disabled?: boolean;
+  onChange: (id?: string) => void;
+}) {
+  if (pools.length <= 1) return null;
+  const defId = defaultId && pools.some((p) => p.id === defaultId) ? defaultId : pools[0].id;
+  return <label className="aeb-zone-pool-row"><span>{$t('集合')}</span>
+    <select className="select aeb-zone-pool-select" disabled={disabled}
+      value={value && pools.some((p) => p.id === value) ? value : 'custom'}
+      onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
+      onChange={(e) => onChange(e.target.value === 'custom' ? undefined : e.target.value)}>
+      {pools.map((p) => <option key={p.id} value={p.id}>{p.id === defId ? `${p.name} (${$t('預設')})` : p.name}</option>)}
+      <option value="custom">{$t('自訂')}</option>
+    </select>
+  </label>;
+}
 
 const EMPTY_FIX: CutoutFix[] = [];
 const jointFrames = new Map<string, HTMLCanvasElement>();
@@ -156,7 +195,7 @@ const JointMaskPreview = React.memo(function JointMaskPreview({ media, time, fix
 
 export type EditingJointMask = { cardId: string; slotIdx: number; mediaId: string; time: number; fix: CutoutFix[]; commitOnClean?: boolean };
 
-export function JointCard({ card, left, width, height, position, moveBlock, draggingNode, onHeight, startPieceDrag, pieceDrag, onResize, onStartLink, hoverPort, linkIssue, selectedPiece, onSelectPiece, onCopyPiece, onDuplicatePiece, isMarqueeSelected, onFocusCanvas, onSelectNode, onEditMask, onChange, onCopy, onDelete }: {
+export function JointCard({ card, left, width, height, position, moveBlock, draggingNode, onHeight, startPieceDrag, pieceDrag, onResize, onStartLink, hoverPort, linkIssue, selectedPiece, onSelectPiece, onDuplicatePiece, onSavePiece, isMarqueeSelected, onFocusCanvas, onSelectNode, onEditMask, onChange, onCopy, onDelete, onSave }: {
   card: AeJointCard; left: number; width: number; height?: number; position: (id: string) => Point;
   moveBlock: MoveBlock; draggingNode: string | null; onHeight: (id: string, height: number) => void;
   startPieceDrag: (token: BlockToken, e: React.PointerEvent<HTMLElement>) => void;
@@ -167,8 +206,8 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
   linkIssue?: { status: 'ok' | 'warn' | 'error'; reason: string | null };
   selectedPiece?: SelectedPiece | null;
   onSelectPiece?: (piece: SelectedPiece) => void;
-  onCopyPiece?: (token: BlockToken) => void;
   onDuplicatePiece?: (token: BlockToken) => void;
+  onSavePiece?: (token: BlockToken) => void;
   isMarqueeSelected?: boolean;
   onFocusCanvas?: () => void;
   onSelectNode?: (additive: boolean) => void;
@@ -176,6 +215,7 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
   onChange: (next: AeJointCard) => void;
   onCopy: () => void;
   onDelete: () => void;
+  onSave: (id: string) => void;
 }) {
   const cardRef = useRef<HTMLElement>(null);
   const [renaming, setRenaming] = useState(false);
@@ -259,27 +299,24 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
     const hint = hintFor(kind);
     const isDragging = pieceDrag?.token.fromJoint === card.id && pieceDrag.token.kind === kind && pieceDrag.token.value === id;
     const isSel = selectedPiece?.jointId === card.id && selectedPiece.kind === kind && selectedPiece.value === id;
-    return <div className={`aeb-block-slot ${kind} ${!id ? 'empty' : ''} ${hint ? (hint.locked ? 'drop-locked' : 'drop-over') : ''}`}
-      data-slot-kind={kind} data-ae-zone={card.id} data-ae-joint="1">
-      {!id ? <div className="aeb-block-slot-empty">{$t('拖曳取代')}</div> : (
-        <Piece kind={kind} value={id} label={label} className={`aeb-canvas-weight ${isDragging ? 'dragging' : ''} ${isSel ? 'selected' : ''}`}
-          onClick={(e) => { e.stopPropagation(); onSelectPiece?.({ kind, value: id, label, jointId: card.id }); }}
-          onPointerDown={(e) => startPieceDrag({ kind, value: id, label, fromJoint: card.id }, e)}
+    return <JointChoiceSlot kind={kind} cardId={card.id} id={id} label={label} selected={isSel} dragging={isDragging}
+      drop={hint ? hint.locked ? 'locked' : 'over' : null} removeDisabled={!!card.locked}
+          onSelect={(e) => { e.stopPropagation(); if (id) onSelectPiece?.({ kind, value: id, label, jointId: card.id }); }}
+          onPointerDown={(e) => { if (id) startPieceDrag({ kind, value: id, label, fromJoint: card.id }, e); }}
           onContextMenu={(e) => {
             e.preventDefault(); e.stopPropagation();
+            if (!id) return;
             const token: BlockToken = { kind, value: id, label };
             onSelectPiece?.({ ...token, jointId: card.id });
             openMenu(e.clientX, e.clientY, [
-              { label: $t('複製'), shortcut: 'Ctrl+C', action: () => onCopyPiece?.(token) },
+              { label: $t('再製'), shortcut: 'Ctrl+D', action: () => onDuplicatePiece?.(token) },
+              { label: $t('放進背包'), action: () => onSavePiece?.(token) },
               { separator: true },
               { label: $t('移除'), shortcut: 'Del', danger: true, disabled: !!card.locked, action: () => change(kind === 'pop' ? { ...card, pop: {} } : { ...card, speed: {} }) },
             ]);
-          }} removeDisabled={!!card.locked} onRemove={(e) => {
-            e.stopPropagation();
+          }} onRemove={() => {
             change(kind === 'pop' ? { ...card, pop: {} } : { ...card, speed: {} });
-          }} />
-      )}
-    </div>;
+          }} />;
   };
   const st = useAutoEdit(useShallow((s) => ({ pools: s.pools, defaultPools: s.defaultPools })));
   const popPools = poolsOfKind(st, 'pop');
@@ -294,23 +331,9 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
     change(rerollJointCard(card, pops, speeds));
   };
   const jointPoolSelect = (kind: 'pop' | 'speed', list: AeBlockPool[]) => {
-    if (list.length <= 1) return null;
-    const defId = st.defaultPools?.[kind] && list.some((p) => p.id === st.defaultPools?.[kind]) ? st.defaultPools[kind] : list[0].id;
-    const cur = kind === 'pop' ? card.popPoolId : card.speedPoolId;
-    const value = cur && list.some((p) => p.id === cur) ? cur : 'custom';
-    return <label className="aeb-zone-pool-row">
-      <span>{$t('集合')}</span>
-      <select className="select aeb-zone-pool-select" disabled={!!card.locked} value={value}
-        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-        onChange={(e) => {
-          const nextId = e.target.value;
-          const key = kind === 'pop' ? 'popPoolId' : 'speedPoolId';
-          change({ ...card, [key]: nextId === 'custom' ? undefined : nextId });
-        }}>
-        {list.map((p) => <option key={p.id} value={p.id}>{p.id === defId ? `${p.name} (${$t('預設')})` : p.name}</option>)}
-        <option value="custom">{$t('自訂')}</option>
-      </select>
-    </label>;
+    const key = kind === 'pop' ? 'popPoolId' : 'speedPoolId';
+    return <JointPoolSelect pools={list} defaultId={st.defaultPools?.[kind]} value={card[key]} disabled={!!card.locked}
+      onChange={(id) => change({ ...card, [key]: id })} />;
   };
   useFieldMins(cardRef, !!height);
   const shift = position(`joint:${card.id}`);
@@ -326,34 +349,27 @@ export function JointCard({ card, left, width, height, position, moveBlock, drag
       openMenu(e.clientX, e.clientY, [
         { label: $t('重新命名'), action: () => setRenaming(true) },
         { label: $t('複製'), shortcut: 'Ctrl+C', action: onCopy },
+        { label: $t('放進背包'), action: () => onSave(`joint:${card.id}`) },
         { separator: true },
         { label: $t('刪除'), shortcut: 'Del', danger: true, action: onDelete },
       ]);
     }}
     ports={onStartLink && <button type="button" className={`aeb-link-port bottom aeb-joint-port ${hoverPort ? 'active' : ''} ${linkIssue && linkIssue.status !== 'ok' ? `is-${linkIssue.status}` : ''}`} title={linkIssue?.reason ?? $t('拖曳連線到軌道以啟用')} onPointerDown={onStartLink} />}
     resize={<ResizeHandles onStart={(dir, e) => onResize(`joint:${card.id}`, dir, width, e)} />}>
-    <header className="aeb-canvas-card-title" title={$t('拖曳移動')} onPointerDown={(e) => { moveBlock(`joint:${card.id}`, e); onFocusCanvas?.(); }}>
-      <GripVertical size={13} /><Zap size={13} className="aeb-kind-icon" />
-      {renaming ? <input className="text-input aeb-footage-rename" autoFocus defaultValue={title}
+    <CardHeader variant="joint" onMove={(e) => { moveBlock(`joint:${card.id}`, e); onFocusCanvas?.(); }} name={renaming ? <input className="text-input aeb-footage-rename" autoFocus defaultValue={title}
         onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') setRenaming(false); }}
         onBlur={(e) => { const v = e.currentTarget.value.trim(); setRenaming(false); onChange({ ...card, name: v || undefined }); }} />
-        : <strong onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>{title}</strong>}
+        : <strong onDoubleClick={(e) => { e.stopPropagation(); setRenaming(true); }}>{title}</strong>}>
       <span className="spacer" />
       <button className={`aeb-lock-btn ${card.locked ? 'on' : ''}`} title={$t(card.locked ? '解鎖' : '鎖定')} onClick={(e) => { e.stopPropagation(); lock(); }}>{card.locked ? <Lock size={14} /> : <Unlock size={14} />}</button>
       <button title={$t('重骰')} disabled={card.locked} onClick={(e) => { e.stopPropagation(); rerollJoint(); }}><Dices size={14} /></button>
-    </header>
+    </CardHeader>
     <div className="aeb-card-fields aeb-joint-body">
-      <section className="aeb-canvas-field" data-ae-row="pop">
-        <header>{kindIcon('pop', 12)}<strong>{$t('跳出動畫')}</strong><span className="spacer" /><button title={$t('選擇')} disabled={!!card.locked} onClick={(e) => pickMenu('pop', e)}><Plus size={13} /></button></header>
-        {jointPoolSelect('pop', popPools)}
-        {singleSlot('pop', popId, popId ? animDisplayName(popId) : '')}
-      </section>
-      <section className="aeb-canvas-field" data-ae-row="speed">
-        <header>{kindIcon('speed', 12)}<strong>{$t('進場變速')}</strong><span className="spacer" /><button title={$t('選擇')} disabled={!!card.locked} onClick={(e) => pickMenu('speed', e)}><Plus size={13} /></button></header>
-        {jointPoolSelect('speed', speedPools)}
-        {singleSlot('speed', speedId, speedId ? (SPEED_NAMES[speedId as SpeedVariant] ? $t(SPEED_NAMES[speedId as SpeedVariant]) : displayName(useStore.getState().modules.find((m) => m.id === speedId)?.name ?? speedId)) : '')}
-      </section>
+      <JointChoiceField kind="pop" locked={!!card.locked} onPick={(e) => pickMenu('pop', e)}
+        poolSelect={jointPoolSelect('pop', popPools)} slot={singleSlot('pop', popId, popId ? pieceLabel('pop', popId) : '')} />
+      <JointChoiceField kind="speed" locked={!!card.locked} onPick={(e) => pickMenu('speed', e)}
+        poolSelect={jointPoolSelect('speed', speedPools)} slot={singleSlot('speed', speedId, speedId ? pieceLabel('speed', speedId) : '')} />
       {!!maskSlots.length && (() => {
         const activeIdx = Math.min(maskTab, maskSlots.length - 1);
         const { cutout, media, time, fix } = maskAt(activeIdx);
