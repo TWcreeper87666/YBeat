@@ -110,6 +110,14 @@ export function computeTarget(payload: DragPayload, x: number, y: number, alt = 
     return slot ? Array.from(slot.querySelectorAll<HTMLElement>('.aeb-piece[data-piece-id]'))
       .filter((piece) => { const rect = piece.getBoundingClientRect(); return y > rect.top + rect.height / 2; }).length : undefined;
   };
+  const aePool = els.find((e) => e.classList.contains('aeb-block-slot') && e.dataset.aePool === '1');
+  if (aePool && visibleAe(els.indexOf(aePool))) {
+    const kind = aePool.dataset.slotKind;
+    const accepts = payload.kind === 'anim' ? kind === 'pop' && isAutoAnim(payload.id)
+      : payload.kind === 'module' && (kind === 'tr' && payload.moduleKind === 'transition' ||
+        kind === 'speed' && payload.moduleKind === 'remap' && payload.id !== 'remap-none' && payload.id !== 'remap-beat');
+    return accepts ? { kind: 'aePool', poolId: aePool.dataset.aeZone!, index: aeInsertIndex() } : null;
+  }
   if (aeJointEl && visibleAe(els.indexOf(aeJointEl)) && (payload.kind === 'anim' || payload.kind === 'module' && payload.moduleKind === 'remap')) {
     return { kind: 'aeJoint', zoneId: aeJointEl.dataset.aeJointId ?? aeJointEl.dataset.aeZone! };
   }
@@ -393,6 +401,10 @@ export async function applyDrop(payload: DragPayload, target: DropTarget, files?
   }
   if (target.kind === 'aeCanvas') {
     if (point) window.dispatchEvent(new CustomEvent('aeb-external-block-drop', { detail: { payload, point } }));
+    return;
+  }
+  if (target.kind === 'aePool') {
+    window.dispatchEvent(new CustomEvent('aeb-pool-drop', { detail: { payload, poolId: target.poolId, index: target.index, label: point?.label } }));
     return;
   }
   if (target.kind === 'aeJointMask') {

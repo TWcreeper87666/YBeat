@@ -6,15 +6,15 @@ import { peaksOf, peaksPerSecOf } from './mediaCache';
 import { animTemplate, type AnimItem } from './animation';
 import { comboItem, isCombo } from './animCombos';
 import { usedImageSlots } from './animPlace';
-import { attachedAudioIds, makeClip, projectDuration, uid, useStore, type AudioClip, type Clip, type ClipFx, type FxItem, type Media } from '../store';
-import { beatSource, mediaBeats, type Beat } from './beats';
+import { makeClip, projectDuration, uid, useStore, type AudioClip, type Clip, type FxItem, type Media } from '../store';
+import { mediaBeats, type Beat } from './beats';
 import { getAudioBuffer } from './audio';
 import { mixToMono } from './audioSamples';
 import { audioLocalTime, audioSourceEnd } from './audioFx';
 import { analyzeMusic, bandEnvelopes, type Bands, type MusicInfo } from './musicAnalysis';
 import { DEFAULT_OPTIONS, planEdit, popSlots, type AnimPresetMeta, type EditPlan, type PlanInput, type PlanMedia, type PlanOptions, type PlanZone, type Recipe, type RuleOpt, type FxRule } from './autoEdit';
 import { loadAnalysis, saveAnalysis } from './analysisStore';
-import { aeFootage, aeSong, allAeFootage, footage, jointCutout, lastTake, mediaSetFootage, resolveMediaSet, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
+import { aeFootage, aeSong, allAeFootage, footage, jointCutout, lastTake, mediaSetFootage, resolveMediaSet, resolvePool, poolWeights, trWeight, songClip, songKey, songMedia, useAutoEdit, type AeBoard, type AeSong, type AeZone, type AutoEditSettings, type Footage } from './autoEditSettings';
 import { defaultJoint, filledZone, zoneSeeds, zoneTemplate } from './aeBlocks';
 import { $t, displayName } from '../i18n';
 import { create } from 'zustand';
@@ -23,8 +23,8 @@ import { shapeMusic } from './energyShape';
 import { keepFace, LOOSE_MAX, LOOSE_MIN, popFraming, scoreMatte, traceMatte, type AutoAnimVariant, type PopVariant } from './subjectPop';
 import { DEFAULT_MASK } from './mask';
 import { CLIP_MASK_ID } from '../modules/extra';
-import { beatTimeF, SPEED_VARIANTS } from './speedRamp';
-import { beatVariantOf } from './beatRemap';
+import { beatTimeF } from './speedRamp';
+import { speedOptionIds } from './beatRemap';
 import { CURVE_ID, curveToKeys, parseCurve } from './remapCurve';
 import { ensureMatte, matteAt, MATTE_SIZE, useMatte } from './matte';
 import { editedMatte, type CutoutFix } from './cutoutEdit';
@@ -41,7 +41,6 @@ import { fxCombo, usePrefs } from '../prefs';
 import { newKey } from './keyframes';
 import { cropClip, cropWindow, fitSize, intoCrop, outOfCrop, type Crop } from './transform';
 import { isHitFx, parseDuration } from './params';
-import type { Module } from '../modules/builtin';
 import { snapFrame } from './rulerTicks';
 import { beginHistoryTransaction, endHistoryTransaction } from './history';
 import { beatLead } from '../ui/beatGrid';
@@ -708,24 +707,35 @@ export function zoneOptions(zones: AeZone[] | undefined, beats: { t: number }[],
     const blocks = filledZone(root, zoneTemplate(st));
     const set = resolveMediaSet(st, root.mediaSetId ?? st.defaultMediaSetId);
     const mediaIds = mediaSetFootage(s, set).map((m) => m.id);
-    const trW = blocks.tr.w;
+    const trPool = resolvePool(st, 'tr', root.poolIds?.tr);
+    const trW = poolWeights(st, 'tr', root.poolIds?.tr, blocks.tr.w);
     const star = trW['*'] ?? 0;
+    const trPoolIds = trPool ? Object.keys(trPool.w).filter((id) => id !== '*' && trPool.w[id] > 0) : [];
     const trIds = star > 0
-      ? s.modules.filter((m) => m.kind === 'transition').map((m) => m.id)
+      ? (trPoolIds.length ? trPoolIds : s.modules.filter((m) => m.kind === 'transition').map((m) => m.id))
       : Object.keys(trW).filter((id) => id !== '*' && trW[id] > 0);
-    const speedW = { ...blocks.speed.w };
+    const trWeights = star > 0 && trPoolIds.length
+      ? transitionOpts(st, s, trIds).map((t) => ({ ...t, weight: (trW[t.id] ?? 0) + star * (trPool!.w[t.id] ?? 0) }))
+      : transitionOpts(st, s, trIds).map((t) => ({ ...t, weight: (trW[t.id] ?? 0) + star }));
+    const speedPool = resolvePool(st, 'speed', root.poolIds?.speed);
+    const speedW = { ...(poolWeights(st, 'speed', root.poolIds?.speed, blocks.speed.w)) };
     const randomSpeed = speedW['*'] ?? 0;
     delete speedW['*'];
     if (randomSpeed > 0) {
-      const options = [...SPEED_VARIANTS, ...s.modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id)).map((m) => m.id)];
-      for (const id of options) speedW[id] = (speedW[id] ?? 0) + randomSpeed;
+      const poolSpeedEntries = speedPool ? Object.entries(speedPool.w).filter(([id, w]) => id !== '*' && w > 0) : [];
+      if (poolSpeedEntries.length) {
+        for (const [id, w] of poolSpeedEntries) speedW[id] = (speedW[id] ?? 0) + randomSpeed * w;
+      } else {
+        const options = speedOptionIds(s.modules);
+        for (const id of options) speedW[id] = (speedW[id] ?? 0) + randomSpeed;
+      }
     }
     out.push({
       b0, b1, manual: !z.id.startsWith('auto:'),
       cuts: blocks.cuts, speedBlock: { ...blocks.speed, w: speedW }, seed: { ...blocks.seeds, shots: z.seeds.shots },
       ...(mediaIds.length ? { mediaIds } : {}),
       order: set.order ?? st.order,
-      transitions: transitionOpts(st, s, trIds).map((t) => ({ ...t, weight: (trW[t.id] ?? 0) + star })),
+      transitions: trWeights,
       transitionRate: blocks.tr.rate, transitionBeats: blocks.tr.beats,
     });
     const effectIds = s.modules.filter((m) => m.kind === 'effect').map((m) => m.id);
@@ -774,7 +784,12 @@ export function planOptions(st: AutoEditSettings, s: S = useStore.getState()): P
   // 關掉（隱藏）的特效層 / 跳出 / 變速照樣編排，只是不放進這一版（見 planHide）：開關不會讓其他東西跟著變
   const rules = st.rules.map((r, lane): RuleOpt | null => { const o = ruleOpt({ ...r, on: true }, st, s); return o && { ...o, lane }; }).filter((r): r is RuleOpt => !!r);
   const presets = animPresetsMeta(s);
-  const pops = st.popVariants.length ? { variants: st.popVariants, per32: st.popsPer32, text: st.popText, ...(presets ? { presets } : {}) } : undefined;
+  const defaultPopPool = resolvePool(st, 'pop');
+  const poolPopVariants = defaultPopPool
+    ? Object.entries(defaultPopPool.w).filter(([id, w]) => id !== '*' && w > 0).map(([id]) => id as AutoAnimVariant)
+    : [];
+  const effectivePopVariants = poolPopVariants.length ? poolPopVariants : st.popVariants;
+  const pops = effectivePopVariants.length ? { variants: effectivePopVariants, per32: st.popsPer32, text: st.popText, ...(presets ? { presets } : {}) } : undefined;
   const speed = st.speedVariants.length ? { variants: st.speedVariants, per32: st.speedsPer32, intensity: st.speedIntensity, every: !!st.speedEvery, boost: st.speedBoost ?? 1 } : undefined;
   const remapMods = s.modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat');
   const remaps = remapMods.length ? Object.fromEntries(remapMods.map((m) => [m.id, { id: m.id, code: m.code }])) : undefined;
@@ -1094,8 +1109,8 @@ function prepOptions(song: AeSong, beats: { t: number }[], music: MusicInfo): Pl
       return {
         b,
         on: !!card,
-        pop: card?.pop ?? {},
-        speed: card?.speed ?? {},
+        pop: poolWeights(st, 'pop', card?.popPoolId, card?.pop ?? {}),
+        speed: poolWeights(st, 'speed', card?.speedPoolId, card?.speed ?? {}),
         seed: card?.seed ?? zoneSeeds(`${songKey(song)}:${z.id}`).cuts,
         ...(card ? (() => {
           const cuts = Array.from({ length: Math.max(card.cutouts?.length ?? 0, card.cutout ? 1 : 0) }, (_, i) => jointCutout(card, i));

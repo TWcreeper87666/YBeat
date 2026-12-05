@@ -2,6 +2,7 @@ import { newKey, type Keyframe } from './keyframes';
 import { beatTimeF, boostSpeed, speedCurve, SPEED_VARIANTS, type SpeedVariant } from './speedRamp';
 import { triggerBeats } from './trigger';
 import type { Clip } from '../store';
+import type { Module } from '../modules/builtin';
 
 export interface BeatRemap {
   variant: SpeedVariant;
@@ -19,6 +20,10 @@ export function beatVariantOf(id: string): SpeedVariant | null {
   const v = id.startsWith('remap-beat-') ? id.slice('remap-beat-'.length) as SpeedVariant : null;
   return v && SPEED_VARIANTS.includes(v) ? v : null;
 }
+
+export const speedRemapModules = (modules: Module[]) => modules.filter((m) =>
+  m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id));
+export const speedOptionIds = (modules: Module[]) => [...SPEED_VARIANTS, ...speedRemapModules(modules).map((m) => m.id)];
 
 const cache = new WeakMap<object, { duration: number; keys: Keyframe[] }>();
 

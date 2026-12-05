@@ -520,7 +520,7 @@ export function ModuleLibrary({ kind, onPick, current, allowCombos = false, excl
     const m = comboMain(c);
     return !!m && isHitFx(m) === (k === 'hit');
   };
-  const comboList = combos.filter((c) => comboInCat(c, cat) && match(displayName(c.name), q));
+  const comboList = combos.filter((c) => !excluded.has(c.id) && comboInCat(c, cat) && match(displayName(c.name), q));
   const comboCard = (c: FxCombo) => {
     const m = comboMain(c);
     const name = displayName(c.name);

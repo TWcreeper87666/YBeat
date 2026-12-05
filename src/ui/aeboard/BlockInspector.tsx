@@ -10,7 +10,7 @@ import { CommitNumber } from '../DragNumber';
 import { Seg, Switch } from '../Toggle';
 import { ALL_ANIM_TEMPLATES, ANIM_GROUPS, animDisplayName, templateName } from '../PopPicker';
 import { SPEED_NAMES, SPEED_VARIANTS } from '../../engine/speedRamp';
-import { beatVariantOf } from '../../engine/beatRemap';
+import { speedRemapModules } from '../../engine/beatRemap';
 import { fxCombo, usePrefs } from '../../prefs';
 import { moduleGroups, previewModule, WeightList } from '../AutoEditPanel';
 import { jointCutout, setJointCutout } from '../../engine/autoEditSettings';
@@ -54,7 +54,7 @@ export function BlockInspector({ selection }: { selection: Sel }) {
   const toggleLock = () => zone && void editZoneCells(() => editZones((list) => list.map((z) => z.id !== zone.id ? z : {
     ...z, locks: z.locks?.includes(row) ? z.locks.filter((v) => v !== row) : [...(z.locks ?? []), row],
   })), row);
-  const extraRemaps = modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id));
+  const extraRemaps = speedRemapModules(modules);
   const speedChoices: { id: string; label: string }[] = [
     ...SPEED_VARIANTS.map((v) => ({ id: v, label: $t(SPEED_NAMES[v]) })),
     ...extraRemaps.map((m) => ({ id: m.id, label: displayName(m.name) })),

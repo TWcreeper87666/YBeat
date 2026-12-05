@@ -5,7 +5,7 @@ import { persist } from 'zustand/middleware';
 import { RECIPES, type EditPlan, type FxRule, type PlanOptions, type Recipe, type RecipeId } from './autoEdit';
 import { STYLES } from './autoEditStyles';
 import type { MusicInfo, SectionKind } from './musicAnalysis';
-import { registerAutoEditRelink, uid, type AudioClip, type Clip, type Media, type useStore } from '../store';
+import { registerAutoEditRelink, uid, type AudioClip, type Media, type useStore } from '../store';
 import { ITEM_TYPES } from './itemTypes';
 import type { Timeline } from './projectDoc';
 import { mediaBeats } from './beats';
@@ -54,6 +54,11 @@ export interface AutoEditSettings {
   defaultMediaSetId?: string;
   /** 預設素材集合名稱 */
   defaultMediaSetName?: string;
+  /** 轉場 / 變速 / 動畫 集合（隨機池與可選池） */
+  pools?: AeBlockPool[];
+  /** 全域預設集合 id（依種類） */
+  defaultPools?: Partial<Record<AePoolKind, string>>;
+  canvas?: AeCanvasLayout;
   /** 使用者指定的主角（null = 自動找）；跟專案一起存 */
   lead: AeLead | null;
   /** 使用者調整的能量曲線（控制點的位置 = 整段音樂的比例） */
@@ -91,8 +96,12 @@ export interface AutoEditSettings {
   direction: Record<string, { roles: SectionKind[]; weight: number; highlights: number[]; use?: [number, number][]; avoid?: [number, number][]; note: string; pop?: number }> | null;
 }
 export type StyleKey = RecipeId | 'custom' | `my:${string}`;
+export type AeLooseBlock = { kind: 'tr' | 'fx' | 'speed' | 'pop'; value: string; label: string; detachedId?: string; fromZone?: string; fromJoint?: string; fromPool?: string;
+  weight?: number; percent?: number; fx?: AeZone['fx'][number]; id: string; x: number; y: number; width?: number };
+export type AeCanvasLayout = { pos?: Record<string, { x: number; y: number }>; size?: Record<string, { w?: number; h?: number }>; loose?: Record<string, AeLooseBlock[]> };
 /** 自己存的風格：鏡頭節奏、特效層、轉場權重、密度、強度 */
 export interface MyStyle { id: string; name: string; params: Recipe; rules: FxRule[]; trWeights: Record<string, number>; density: number; intensity: number; peak?: AutoEditSettings['peak']; zone?: Omit<AeZoneBlocks, 'seeds'>; peakZone?: Omit<AeZoneBlocks, 'seeds'>; joint?: Omit<AeJoint, 'seed'>;
+  pools?: AeBlockPool[]; defaultPools?: Partial<Record<AePoolKind, string>>;
   arrangement?: { a: number; b: number; zones: AeZone[]; jointCards?: AeJointCard[]; joints?: Record<string, AeJoint> } }
 
 /** 要剪的歌：素材的 a..b 秒；zones = 分段設定（沒有 = 照段落自動分；[] = 不分段） */
@@ -124,6 +133,8 @@ export interface AeJointCard {
   name?: string;
   pop: Record<string, number>;
   speed: Record<string, number>;
+  popPoolId?: string;
+  speedPoolId?: string;
   cutout?: AeJointCutout;
   cutouts?: (AeJointCutout | null)[];
   locked?: true;
@@ -181,6 +192,7 @@ export interface AeZone {
   locks?: string[];
   seeds: AeZoneBlocks['seeds'];
   mediaSetId?: string;
+  poolIds?: Partial<Record<'tr' | 'speed', string>>;
   unlinked?: boolean;
   prompt?: string;
 }
@@ -191,6 +203,15 @@ export interface AeLead { emb: number[]; thumb: string; /** 只有別人的片�
 /** 指定片段：影片的 a..b 秒（圖片 a = b = 0 = 整張） */
 export type AeFocusPoint = { t: number; x: number; y: number; w: number; h: number };
 export interface AeSeg { id: string; mediaId: string; a: number; b: number; /** 使用者取的名稱（沒有 = 素材名稱） */ name?: string; /** 裁切框（沒有 = 整個畫面） */ crop?: Crop; /** 這個素材片段可重用的對焦點，t 相對片段開頭 */ focuses?: AeFocusPoint[] }
+
+export type AePoolKind = 'tr' | 'speed' | 'pop';
+
+export interface AeBlockPool {
+  id: string;
+  kind: AePoolKind;
+  name: string;
+  w: Record<string, number>;
+}
 
 export interface AeMediaSet {
   id: string;
@@ -258,6 +279,28 @@ export function resolveMediaSet(st: AutoEditSettings, id?: string): AeMediaSet {
   return { id: 'default', name: '素材', pick: st.pick, segs: st.segs, order: st.order };
 }
 
+export const poolsOfKind = (st: Pick<AutoEditSettings, 'pools'>, kind: AePoolKind): AeBlockPool[] =>
+  (st.pools ?? []).filter((p) => p.kind === kind);
+
+export function resolvePool(st: Pick<AutoEditSettings, 'pools' | 'defaultPools'>, kind: AePoolKind, id?: string): AeBlockPool | undefined {
+  const list = poolsOfKind(st, kind);
+  if (!list.length || id === 'custom') return undefined;
+  if (id) {
+    const found = list.find((p) => p.id === id);
+    if (found) return found;
+  }
+  const defId = st.defaultPools?.[kind];
+  return (defId ? list.find((p) => p.id === defId) : undefined) ?? list[0];
+}
+
+export function poolWeights(st: Pick<AutoEditSettings, 'pools' | 'defaultPools'>, kind: AePoolKind,
+  id: string | undefined, own: Record<string, number>, exact = false): Record<string, number> {
+  const pool = id && id !== 'custom' ? exact
+    ? poolsOfKind(st, kind).find((p) => p.id === id)
+    : resolvePool(st, kind, id) : undefined;
+  return pool?.w ?? own;
+}
+
 /** 轉場的權重：沒列到的用 '*'（風格只用一個轉場時 = 0），都沒有 = 1 */
 export const trWeight = (w: Record<string, number>, id: string) => w[id] ?? w['*'] ?? 1;
 
@@ -275,7 +318,13 @@ export function styleSettings(id: RecipeId): Partial<AutoEditSettings> {
 
 /** 選自己的風格 */
 export function myStyleSettings(m: MyStyle): Partial<AutoEditSettings> {
-  return { recipe: `my:${m.id}`, params: { ...m.params }, rules: structuredClone(m.rules), trWeights: { ...m.trWeights }, peak: m.peak ? structuredClone(m.peak) : undefined, density: m.density, intensity: m.intensity };
+  const st = useAutoEdit.getState();
+  const ids = new Set((st.pools ?? []).map((pool) => pool.id));
+  const added = m.pools?.filter((pool) => !ids.has(pool.id)) ?? [];
+  const missingDefaults = Object.entries(m.defaultPools ?? {}).filter(([kind]) => !st.defaultPools?.[kind as AePoolKind]);
+  return { recipe: `my:${m.id}`, params: { ...m.params }, rules: structuredClone(m.rules), trWeights: { ...m.trWeights }, peak: m.peak ? structuredClone(m.peak) : undefined, density: m.density, intensity: m.intensity,
+    ...(added.length ? { pools: [...(st.pools ?? []), ...structuredClone(added)] } : {}),
+    ...(missingDefaults.length ? { defaultPools: { ...st.defaultPools, ...Object.fromEntries(missingDefaults) } } : {}) };
 }
 
 /** 把目前的設定存成自己的風格（同名 = 覆蓋），並選中它 */
@@ -289,6 +338,8 @@ export function saveMyStyle(name: string) {
   const m: MyStyle = {
     id: old?.id ?? uid(), name: nm, params: { ...st.params }, rules: structuredClone(st.rules), trWeights: { ...st.trWeights },
     density: st.density, intensity: st.intensity, peak: st.peak ? structuredClone(st.peak) : undefined,
+    ...(st.pools?.length ? { pools: structuredClone(st.pools) } : {}),
+    ...(st.defaultPools ? { defaultPools: { ...st.defaultPools } } : {}),
     ...(song && zones.length ? { arrangement: { a: song.a, b: song.b, zones: structuredClone(zones),
       ...(song.jointCards ? { jointCards: structuredClone(song.jointCards) } : {}),
       ...(song.joints ? { joints: structuredClone(song.joints) } : {}) } } : {}),
@@ -377,6 +428,7 @@ export function deleteMyStyle(id: string) {
 const DEFAULTS = (): Omit<AutoEditSettings, 'analysis' | 'direction' | 'myStyles'> => ({
   song: null, lastTake: null, takes: [], pick: 'all', segs: [], lead: null,
   mediaSets: undefined, defaultMediaSetId: undefined, defaultMediaSetName: undefined,
+  pools: undefined, defaultPools: undefined, canvas: undefined,
   recipe: 'rhythm', params: { ...RECIPES.rhythm }, ...styleFields('rhythm'), peak: undefined, density: 1, intensity: 0.5,
   kenBurns: true, order: 'library', analyze: true, director: false, directorNote: '', shape: FLAT_SHAPE(),
   popOn: true, popVariants: ['step'], popsPer32: 1, popText: '',
@@ -408,6 +460,11 @@ export const useAutoEdit = create<AutoEditSettings & { set(p: Partial<AutoEditSe
     {
       name: 'ybeat-autoedit',
       partialize: (s) => Object.fromEntries(PERSISTED.map((k) => [k, s[k]])) as Partial<AutoEditSettings>,
+      merge: (persisted, current) => {
+        const saved = persisted as Partial<AutoEditSettings> | null;
+        return { ...current, ...Object.fromEntries(PERSISTED.filter((key) => saved && Object.prototype.hasOwnProperty.call(saved, key))
+          .map((key) => [key, saved![key]])) };
+      },
     },
   ),
 );
@@ -455,8 +512,16 @@ registerAutoEditRelink((oldId, newId) => {
 trackHistory(
   'autoEdit',
   useAutoEdit,
-  ({ analysis: _a, direction: _d, director: _dr, set: _s, reset: _r, resetStyle: _rs, ...rest }) => rest as Record<string, unknown>,
-  (v) => useAutoEdit.setState(v as Partial<AutoEditSettings>),
+  ({ analysis: _a, direction: _d, director: _dr, canvas, set: _s, reset: _r, resetStyle: _rs, ...rest }) =>
+    ({ ...rest, canvasPos: canvas?.pos, canvasSize: canvas?.size, canvasLoose: canvas?.loose }) as Record<string, unknown>,
+  (v) => {
+    const { canvasPos, canvasSize, canvasLoose, ...rest } = v;
+    const current = useAutoEdit.getState().canvas;
+    const pos = canvasPos as AeCanvasLayout['pos'];
+    const size = canvasSize as AeCanvasLayout['size'];
+    const loose = canvasLoose as AeCanvasLayout['loose'];
+    useAutoEdit.setState({ ...rest, canvas: current || pos || size || loose ? { ...current, pos, size, loose } : undefined } as Partial<AutoEditSettings>);
+  },
 );
 
 // 正在編輯的那一版：歌 / 編排 / 風格改了就記到那一版（切到別版、載入專案時不算）

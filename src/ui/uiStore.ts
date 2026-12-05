@@ -166,6 +166,7 @@ export type DropTarget =
   | { kind: 'aeSong'; mediaId: string; whole: boolean }
   | { kind: 'aeShot'; b0: number; mediaId: string }
   | { kind: 'aeCell'; zoneId: string; row: string; index?: number }
+  | { kind: 'aePool'; poolId: string; index?: number }
   | { kind: 'aeCanvas' }
   | { kind: 'aeZoneMedia'; zoneId: string }
   | { kind: 'aeRow'; row: string }

@@ -83,11 +83,15 @@ function setAutoEditPart(p: AutoEditPart | undefined, media: { id: string }[]) {
   const ids = new Set(media.map((m) => m.id));
   const mediaSets = p?.mediaSets?.map((ms) => ({ ...ms, segs: ms.segs.filter((g) => ids.has(g.mediaId)) }));
   const hasDefaultSet = !!p?.defaultMediaSetId && (p.defaultMediaSetId === 'default' || mediaSets?.some((ms) => ms.id === p.defaultMediaSetId));
+  const poolIds = new Set(p?.pools?.map((pool) => pool.id) ?? []);
+  const defaultPools = p?.defaultPools && Object.fromEntries(Object.entries(p.defaultPools).filter(([, id]) => id && poolIds.has(id))) as AutoEditPart['defaultPools'];
   const values = aeDocOf({ ...useAutoEdit.getState(), ...p,
     pick: p?.pick ?? 'all', segs: p?.segs ?? [], lead: p?.lead ?? null,
     mediaSets,
     defaultMediaSetId: hasDefaultSet ? p!.defaultMediaSetId : undefined,
     defaultMediaSetName: p?.defaultMediaSetName,
+    pools: p?.pools, defaultPools: defaultPools && Object.keys(defaultPools).length ? defaultPools : undefined,
+    canvas: p?.canvas,
     song: p?.song ?? null, lastTake: p?.lastTake ?? null, takes: p?.takes ?? [],
   });
   useAutoEdit.setState({

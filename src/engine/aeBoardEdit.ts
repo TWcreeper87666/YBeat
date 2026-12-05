@@ -11,8 +11,7 @@ import { toast } from '../ui/uiStore';
 import { onTakeAnimEdit, onTakeFxEdit } from './itemSource';
 import { POP_VARIANTS, type PlanPop } from './subjectPop';
 import { COMBO_IDS } from './animCombos';
-import { SPEED_VARIANTS } from './speedRamp';
-import { beatVariantOf } from './beatRemap';
+import { speedOptionIds } from './beatRemap';
 import { usePrefs } from '../prefs';
 import { applyTemplate, blockLocked, mergeZone, rerollJointCard, rerollZone, zoneTemplate } from './aeBlocks';
 import { shapeMusic } from './energyShape';
@@ -383,7 +382,7 @@ export async function editBoard(next: AeBoard, reroll: BoardReroll = {}, { fresh
           zones: songBefore.zones.map((z) => rollRows.reduce((acc, row) => rerollZone(acc, row, next.locks), z)) };
         if (reroll.all) {
           const pops = [...POP_VARIANTS, ...COMBO_IDS, ...usePrefs.getState().animPresets.map((p) => `my:${p.id}`)];
-          const speeds = [...SPEED_VARIANTS, ...useStore.getState().modules.filter((m) => m.kind === 'remap' && m.id !== 'remap-none' && m.id !== 'remap-beat' && !beatVariantOf(m.id)).map((m) => m.id)];
+          const speeds = speedOptionIds(useStore.getState().modules);
           rolledSong = rerollSongJoints(rolledSong, next.locks ?? [], pops, speeds);
         }
         useAutoEdit.getState().set({ song: rolledSong });
@@ -481,7 +480,6 @@ onTakeFxEdit((take, fx) => {
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
   const { id: _i, start: _s, duration: _d, trackId: _t, take: _k, group: _g, locked: _l, link: _n, ...edit } = fx as typeof fx & { group?: string; locked?: boolean; link?: string };
   const fxEdit = edit as OverlayFxEdit;
-  const lane = song.plan.overlays.filter((o) => o.lane === target.lane);
   const plan = { ...song.plan, overlays: song.plan.overlays.map((o) => (o.lane === target.lane && near(o.b0, target.b0) ? { ...o, edit: fxEdit } : o)) };
   st.set({ song: { ...song, plan } });
 });

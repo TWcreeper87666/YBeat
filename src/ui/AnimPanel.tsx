@@ -39,7 +39,7 @@ import { confirmDialog, openMenu, promptDialog, stopPreviewFx, toast, useDrag, u
 
 // ───────────── 素材庫分頁 ─────────────
 
-export function AnimPanel() {
+export function AnimPanel({ onPick, excludeIds }: { onPick?: (id: string) => void; excludeIds?: string[] } = {}) {
   const presets = usePrefs((x) => x.animPresets);
   const view = useLayout((s) => s.libView.anim ?? 'grid');
   const cat = useLayout((s) => (s.libFilterOpen.anim ? s.modCat.anim ?? 'all' : 'all'));
@@ -59,7 +59,7 @@ export function AnimPanel() {
     ...ANIM_GROUPS.map((g) => ({ id: g.id, label: g.label() })),
     { id: 'mine', label: $t('我的動畫') },
   ].map((c) => ({ ...c, count: all.filter((x) => inCat(x, c.id)).length }));
-  const list = all.filter((c) => inCat(c, cat) && match(c.name, q));
+  const list = all.filter((c) => (!onPick || !excludeIds?.includes(c.id)) && inCat(c, cat) && match(c.name, q));
   const previewing = usePreviewFx((s) => s.anim?.source);
   const [hover, setHover] = useState<string | null>(null);
   /** 點卡片：在「預覽」循環試看（再點一次從頭播）；timeline = 用時間軸畫面 */
@@ -100,16 +100,16 @@ export function AnimPanel() {
     <div className="lib anim-lib" onContextMenu={(e) => e.preventDefault()}>
       <LibToolbar id="anim" query={q} setQuery={setQ} filter={{ active: cat !== 'all', reset: () => setCat('all') }} />
       <LibFilter id="anim" cats={cats} cur={cat} set={setCat} />
-      <div className="lib-body" onClick={onBlank(stopPreviewFx)} onDoubleClick={onBlank()}>
+      <div className="lib-body" onClick={onPick ? undefined : onBlank(stopPreviewFx)} onDoubleClick={onPick ? undefined : onBlank()}>
         {list.length === 0 && <p className="muted small center">{cat === 'mine' ? $t('還沒有我的動畫') : $t('沒有符合的動畫')}</p>}
         <div className={view === 'grid' ? 'lib-grid' : 'lib-list'}>
           {list.map((c) => (
             <div key={c.id} className={`lib-item anim-item ${previewing === c.id ? 'previewing' : ''}`} title={c.name}
-              onClick={(e) => trial(c, e.altKey)}
+              onClick={(e) => (onPick ? onPick(c.id) : trial(c, e.altKey))}
               onPointerEnter={() => setHover(c.id)} onPointerLeave={() => setHover((h) => (h === c.id ? null : h))}
               onPointerDown={(e) => startLibraryDrag(e, { kind: 'anim', id: c.id }, c.name)}
-              onDoubleClick={() => atPlayhead(c.id)}
-              onContextMenu={(e) => itemMenu(e, c)}>
+              onDoubleClick={onPick ? undefined : () => atPlayhead(c.id)}
+              onContextMenu={(e) => (onPick ? e.preventDefault() : itemMenu(e, c))}>
               <div className="lib-thumb anim-thumb"><AnimThumb source={c.id} live={hover === c.id || previewing === c.id} /></div>
               <FavButton on={fav.has(c.id)} toggle={() => useFavorites.getState().toggle('anim', c.id)} />
               <div className="lib-meta">

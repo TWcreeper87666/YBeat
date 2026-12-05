@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { Dices } from 'lucide-react';
 import { $t } from '../../i18n';
 import { useAutoEdit } from '../../engine/autoEditSettings';
@@ -16,8 +17,8 @@ import { pinBoardShot } from './trackLayout';
 import { BlockInspector } from './BlockInspector';
 
 export function AeInspector() {
-  const { selection, view, board, plan } = useAeBoardEdit();
-  const st = useAutoEdit();
+  const { selection, view, board, plan } = useAeBoardEdit(useShallow((s) => ({ selection: s.selection, view: s.view, board: s.board, plan: s.plan })));
+  const direction = useAutoEdit((s) => s.direction);
   if (!selection || !view || !board || !plan) return <div className="empty">{$t('選取項目以查看屬性')}</div>;
   if (selection.kind === 'cell' || selection.kind === 'column' || selection.kind === 'joint') return <BlockInspector selection={selection} />;
   if (selection.kind !== 'shot') return <div className="empty">{$t('選取項目以查看屬性')}</div>;
@@ -32,7 +33,7 @@ export function AeInspector() {
   const choose = (id: string, start?: number) => { if (!locked) void editBoard(pinBoardShot(board, shot.b0, id, start)); };
   const row = (label: string, node: React.ReactNode) => <div className="ec-row" key={label}><div className="ec-left ec-plain"><span className="ec-label">{label}</span><div className="ec-node">{node}</div></div></div>;
   const reroll = () => { if (!source) return; const pick = pickBoardShot(plan.shots, plan.shots.indexOf(shot), view.media,
-    beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0), st.direction);
+    beatSeconds(source, shot.b1) - beatSeconds(source, shot.b0), direction);
     if (pick) choose(pick.mediaId, pick.in); };
   return <div className="ec plain aeb-inspector"><div className="ec-row ec-header"><div className="ec-left"><div className="ec-title">
     <span className="ae-role">{$t('鏡頭')}</span><span className="ec-name">{media?.name ?? shot.mediaId}</span></div></div></div>

@@ -14,8 +14,17 @@ import { pinBoardShot } from '../src/ui/aeboard/trackLayout';
 import { keepPlanMedia, replaceJointMaskPlan, rerollSongJoints, setBoardShotPinned, splicePlanSegments, useAeBoardEdit } from '../src/engine/aeBoardEdit';
 import { buildTake } from '../src/engine/takes';
 import { seedPeaks } from './mediaCacheFixture';
+import { beginHistoryTransaction, endHistoryTransaction, undo } from '../src/engine/history';
 
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); console.log(`PASS ${message}`); };
+const originalWeights = { fade: 1, wipe: 1 };
+useAutoEdit.getState().set({ pools: [{ id: 'undo-pool', kind: 'tr', name: 'Undo', w: originalWeights }] });
+beginHistoryTransaction();
+useAutoEdit.getState().set({ pools: [{ id: 'undo-pool', kind: 'tr', name: 'Undo', w: { fade: 3, wipe: 1 } }] });
+endHistoryTransaction(true);
+undo();
+assert(useAutoEdit.getState().pools?.[0].w === originalWeights, 'pool weight undo restores original object and values');
+useAutoEdit.setState({ pools: undefined });
 const fake = { beats: Array.from({ length: 16 }, () => ({})), time: (i: number) => i * .5 } as MusicSource;
 assert(beatSeconds(fake, 2.25) === 1.125 && secondsBeat(fake, 1.125) === 2.25, 'fractional beat conversion');
 

@@ -62,7 +62,14 @@ export function AeBoardPanel() {
         if (!await confirmDialog({ title: $t('刪除這一版？'), danger: true, ok: $t('刪除'), message: t.name })) return;
         if (blocks.length) { const ids = new Set(blocks.map((c) => c.id));
           useStore.setState((s) => ({ clips: s.clips.filter((c) => !ids.has(c.id)) })); }
-        const st = useAutoEdit.getState(); st.set({ takes: st.takes.filter((x) => x.id !== t.id),
+        const st = useAutoEdit.getState();
+        const canvas = st.canvas && {
+          ...st.canvas,
+          pos: st.canvas.pos && Object.fromEntries(Object.entries(st.canvas.pos).filter(([key]) => !key.startsWith(`${t.id}:`))),
+          size: st.canvas.size && Object.fromEntries(Object.entries(st.canvas.size).filter(([key]) => !key.startsWith(`${t.id}:`))),
+          loose: st.canvas.loose && Object.fromEntries(Object.entries(st.canvas.loose).filter(([key]) => key !== t.id)),
+        };
+        st.set({ takes: st.takes.filter((x) => x.id !== t.id), canvas,
           ...(st.lastTake?.id === t.id ? { lastTake: null } : {}) });
       } },
     ] }))); };

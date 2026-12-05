@@ -33,7 +33,6 @@ let raf = 0;
 
 function canScroll(el: Element, axis: Axis): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
-  if (el.closest('.aeb-canvas-content')) return false;
   if (axis === 'v' ? el.scrollHeight <= el.clientHeight + 1 : el.scrollWidth <= el.clientWidth + 1) return false;
   const cs = getComputedStyle(el);
   const o = axis === 'v' ? cs.overflowY : cs.overflowX;
@@ -103,17 +102,19 @@ function geom(b: Bar) {
   if (!el || !el.isConnected) return null;
   const r = el.getBoundingClientRect();
   if (b.axis === 'v') {
-    const top = r.top + el.clientTop, h = el.clientHeight;
-    const th = Math.max(MIN_THUMB, (h * h) / el.scrollHeight);
-    const range = el.scrollHeight - h, room = h - th;
-    return { x: r.left + el.clientLeft + el.clientWidth - SIZE, y: top, w: SIZE, h, pos: range > 0 ? (el.scrollTop / range) * room : 0, len: th, range, room };
+    const scale = el.offsetHeight ? r.height / el.offsetHeight : 1;
+    const top = r.top + el.clientTop * scale, h = el.clientHeight * scale;
+    const th = Math.min(h, Math.max(MIN_THUMB, h * el.clientHeight / el.scrollHeight));
+    const range = el.scrollHeight - el.clientHeight, room = h - th;
+    return { x: r.right - SIZE, y: top, w: SIZE, h, pos: range > 0 ? (el.scrollTop / range) * room : 0, len: th, range, room };
   }
+  const scale = el.offsetWidth ? r.width / el.offsetWidth : 1;
   const inset = Math.min(el.clientWidth * 0.8, parseFloat(getComputedStyle(el).getPropertyValue('--osb-left')) || 0);
-  const left = r.left + el.clientLeft + inset, w = el.clientWidth - inset;
-  const tw = Math.max(MIN_THUMB, (w * el.clientWidth) / el.scrollWidth);
+  const left = r.left + (el.clientLeft + inset) * scale, w = (el.clientWidth - inset) * scale;
+  const tw = Math.min(w, Math.max(MIN_THUMB, w * el.clientWidth / el.scrollWidth));
   const range = el.scrollWidth - el.clientWidth, room = w - tw;
   const size = thin(el) ? THIN : SIZE;
-  return { x: left, y: r.top + el.clientTop + el.clientHeight - size, w, h: size, pos: range > 0 ? (el.scrollLeft / range) * room : 0, len: tw, range, room };
+  return { x: left, y: r.top + (el.clientTop + el.clientHeight) * (el.offsetHeight ? r.height / el.offsetHeight : 1) - size, w, h: size, pos: range > 0 ? (el.scrollLeft / range) * room : 0, len: tw, range, room };
 }
 
 const inside = (el: HTMLElement, p: { x: number; y: number } | null) => {
